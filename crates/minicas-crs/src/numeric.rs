@@ -1,0 +1,208 @@
+//! Checks rewrites by evaluation.
+//!
+//! A rewrite is correct if the result has the same values as the original
+//! expression. The check evaluates the two expressions at sample points and
+//! compares the values. A sample point gives a value to each variable.
+//!
+//! A rewrite can extend the domain of an expression: `a / a` is not defined
+//! for `a = 0`, but its rewrite `1` is. The check skips the points where the
+//! original expression is not defined. The rewrite must be defined at all
+//! other points.
+
+use minicas_core::TyValue;
+use minicas_core::ast::{AstNode, Node, NodeInner};
+use num::{BigInt, BigRational, ToPrimitive};
+use std::collections::BTreeSet;
+
+/// The values that a variable takes at the sample points, as numerator and
+/// denominator. The values include zero, negative values and fractions,
+/// because many rewrites fail only for these values.
+const SAMPLES: &[(i64, i64)] = &[
+    (-3, 1),
+    (-2, 1),
+    (-1, 1),
+    (-1, 2),
+    (0, 1),
+    (1, 3),
+    (1, 1),
+    (2, 1),
+    (5, 2),
+    (3, 1),
+    (7, 1),
+];
+
+/// The maximum number of sample points for one pair of expressions. If the
+/// expressions have more combinations of sample values, the check uses a
+/// spread of them.
+const MAX_POINTS: usize = 2000;
+
+/// The relative tolerance for a comparison of two values. A root that is not
+/// exact has an `f64` value, so values can differ by a rounding error.
+const TOLERANCE: f64 = 1e-9;
+
+/// A value of an expression at a sample point.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Value {
+    Number(f64),
+    Bool(bool),
+}
+
+impl Value {
+    /// Returns true if the two values are equal within [TOLERANCE].
+    fn approx_eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Number(a), Self::Number(b)) => {
+                (a - b).abs() <= TOLERANCE * a.abs().max(b.abs()).max(1.0)
+            }
+            (Self::Bool(a), Self::Bool(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl From<TyValue> for Value {
+    fn from(v: TyValue) -> Self {
+        match v {
+            TyValue::Rational(r) => Self::Number(r.to_f64().unwrap_or(f64::NAN)),
+            TyValue::Bool(b) => Self::Bool(b),
+        }
+    }
+}
+
+/// Returns the names of the variables in the expressions, in order.
+fn variables<'a>(nodes: impl IntoIterator<Item = &'a Node>) -> Vec<String> {
+    let mut names = BTreeSet::new();
+    nodes.into_iter().for_each(|n| {
+        n.walk(true, &mut |n| {
+            if let NodeInner::Var(v) = n {
+                names.insert(v.ident().to_string());
+            }
+            true
+        })
+    });
+    names.into_iter().collect()
+}
+
+/// Returns the sample points for `count` variables.
+fn points(count: usize) -> impl Iterator<Item = Vec<TyValue>> {
+    let base = SAMPLES.len();
+    let total = u32::try_from(count)
+        .ok()
+        .and_then(|c| base.checked_pow(c))
+        .unwrap_or(usize::MAX);
+    // Use each combination if there are few of them. Otherwise use a spread
+    // of them: the multiplier is a prime, so the indices are well mixed.
+    let indices: Box<dyn Iterator<Item = usize>> = if total <= MAX_POINTS {
+        Box::new(0..total)
+    } else {
+        Box::new((0..MAX_POINTS).map(move |k| k.wrapping_mul(2_654_435_761) % total))
+    };
+    indices.map(move |index| {
+        (0..count)
+            .scan(index, |rest, _| {
+                let (numer, denom) = SAMPLES[*rest % base];
+                *rest /= base;
+                Some(TyValue::Rational(BigRational::new(
+                    BigInt::from(numer),
+                    BigInt::from(denom),
+                )))
+            })
+            .collect()
+    })
+}
+
+/// Returns the set of values of the expression at the sample point, in
+/// order, or `None` if the expression is not defined at the point. The set
+/// has no duplicates: `a ± 0` has the one value `a`.
+fn values(n: &Node, ctx: &Vec<(&str, TyValue)>) -> Option<Vec<Value>> {
+    let mut values = n
+        .eval(ctx)
+        .ok()?
+        .map(|v| v.map(Value::from))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    values.sort_by(|a, b| match (a, b) {
+        (Value::Number(a), Value::Number(b)) => a.total_cmp(b),
+        (a, b) => format!("{a:?}").cmp(&format!("{b:?}")),
+    });
+    values.dedup_by(|a, b| a.approx_eq(b));
+    Some(values)
+}
+
+/// Checks that `to` has the same values as `from` at each sample point where
+/// `from` is defined.
+///
+/// # Errors
+///
+/// Returns a description of the first point where the values differ, or
+/// where `to` is not defined. Also returns an error if `from` is not defined
+/// at any sample point, because then the check proves nothing.
+pub(crate) fn check_equivalent(from: &Node, to: &Node) -> Result<(), String> {
+    let names = variables([from, to]);
+    let mut defined = 0;
+    for point in points(names.len()) {
+        let ctx: Vec<(&str, TyValue)> = names.iter().map(String::as_str).zip(point).collect();
+        let Some(expected) = values(from, &ctx) else {
+            continue;
+        };
+        defined += 1;
+        let got = values(to, &ctx);
+        let same = got.as_ref().is_some_and(|got| {
+            got.len() == expected.len() && got.iter().zip(&expected).all(|(g, e)| g.approx_eq(e))
+        });
+        if !same {
+            let point: Vec<String> = ctx
+                .iter()
+                .map(|(name, v)| format!("{name} = {v}"))
+                .collect();
+            return Err(format!(
+                "`{from}` and `{to}` differ at [{}]: {expected:?} and {got:?}",
+                point.join(", ")
+            ));
+        }
+    }
+    if defined == 0 {
+        return Err(format!("`{from}` is not defined at any sample point"));
+    }
+    Ok(())
+}
+
+#[test]
+fn check_accepts_equivalent_expressions() {
+    let check = |a: &str, b: &str| {
+        check_equivalent(&Node::try_from(a).unwrap(), &Node::try_from(b).unwrap())
+    };
+    assert_eq!(check("a + a", "2a"), Ok(()));
+    assert_eq!(check("a / a", "1"), Ok(()));
+    assert_eq!(check("sqrt(pow(a, 2))", "|a|"), Ok(()));
+    assert_eq!(check("x ± 1", "x ± 1"), Ok(()));
+    assert_eq!(check("a < b", "b > a"), Ok(()));
+}
+
+#[test]
+fn check_rejects_different_expressions() {
+    let check = |a: &str, b: &str| {
+        check_equivalent(&Node::try_from(a).unwrap(), &Node::try_from(b).unwrap())
+    };
+    assert!(check("1 / (1 / a)", "1 / a").is_err());
+    assert!(check("root(pow(b, 3), 3)", "|b|").is_err());
+    assert!(check("a - b", "b - a").is_err());
+    // The rewrite must be defined where the original is.
+    assert!(check("a", "a / a").is_err());
+    // An expression that is never defined proves nothing.
+    assert!(check("1 / 0", "1").is_err());
+}
+
+#[test]
+fn every_rule_test_has_equal_values() {
+    let failures: Vec<String> = crate::RULES
+        .iter()
+        .flat_map(|(name, rule)| {
+            rule.tests()
+                .iter()
+                .filter_map(move |(from, to)| check_equivalent(from, to).err())
+                .map(move |e| format!("{name}: {e}"))
+        })
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

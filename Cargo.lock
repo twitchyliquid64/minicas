@@ -78,6 +78,7 @@ name = "minicas-crs"
 version = "0.1.0"
 dependencies = [
  "minicas-core",
+ "num",
  "serde",
  "thiserror",
  "toml",

@@ -21,6 +21,9 @@ use toml::de;
 
 include!(concat!(env!("OUT_DIR"), "/rules.rs"));
 
+#[cfg(test)]
+mod numeric;
+
 /// Returns all CRS rules.
 fn rules() -> HashMap<String, RuleSpec> {
     de::from_str::<HashMap<String, RuleSpec>>(RULES_SRC).unwrap()
