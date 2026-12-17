@@ -1,5 +1,5 @@
 use crate::ast::{Const, Node};
-use crate::pred::{Predicate, PredicateOp};
+use crate::pred::{Predicate, PredicateOp, ValueClass};
 use serde::Deserialize;
 use std::convert::TryInto;
 
@@ -20,6 +20,10 @@ pub struct PredSpec {
 
     #[serde(alias = "const")]
     pub const_val: Option<String>,
+
+    /// The name of a [ValueClass]. The node matches if it has no variables
+    /// and its value is in the class.
+    pub is: Option<String>,
 
     #[serde(alias = "equivalent")]
     pub equal: Option<Vec<EqualPair>>,
@@ -102,6 +106,11 @@ impl TryInto<Predicate> for PredSpec {
                 },
                 None => None,
             },
+            value_class: self
+                .is
+                .map(|class| ValueClass::try_from(class.as_str()))
+                .transpose()
+                .map_err(|e| e.to_string())?,
             arity: self.arity,
             equivalent,
             children,
@@ -157,6 +166,23 @@ mod tests {
                 const_value: Some(TyValue::from(true)),
                 ..Predicate::op(PredicateOp::Const)
             })
+        );
+    }
+
+    #[test]
+    fn value_class() {
+        assert_eq!(
+            de::from_str::<PredSpec>(r#"is = 'even'"#)
+                .unwrap()
+                .try_into(),
+            Ok(Predicate {
+                value_class: Some(ValueClass::Even),
+                ..Predicate::default()
+            })
+        );
+        assert_eq!(
+            TryInto::<Predicate>::try_into(de::from_str::<PredSpec>(r#"is = 'prime'"#).unwrap()),
+            Err("unknown value class `prime`".to_string())
         );
     }
 

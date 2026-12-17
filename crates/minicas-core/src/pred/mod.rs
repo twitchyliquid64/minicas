@@ -57,6 +57,86 @@ impl TryFrom<&str> for PredicateOp {
     }
 }
 
+/// A class of constant values.
+///
+/// A [Predicate] with a value class matches an expression that has no
+/// variables and has a value in the class.
+///
+/// ```
+/// # use minicas_core::pred::ValueClass;
+/// # use minicas_core::TyValue;
+/// assert!(ValueClass::Even.contains(&TyValue::from(4)));
+/// assert!(!ValueClass::Even.contains(&TyValue::from(3)));
+/// assert_eq!(ValueClass::try_from("odd"), Ok(ValueClass::Odd));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ValueClass {
+    /// An integer.
+    Integer,
+    /// An integer that is a multiple of two.
+    Even,
+    /// An integer that is not a multiple of two.
+    Odd,
+    /// A number greater than zero.
+    Positive,
+    /// A number less than zero.
+    Negative,
+    /// A number greater than or equal to zero.
+    NonNegative,
+    /// A number that is not zero.
+    NonZero,
+}
+
+impl ValueClass {
+    /// Returns true if the value is in the class. A boolean value is in no
+    /// class.
+    ///
+    /// ```
+    /// # use minicas_core::pred::ValueClass;
+    /// # use minicas_core::TyValue;
+    /// assert!(ValueClass::Negative.contains(&TyValue::from(-2)));
+    /// assert!(!ValueClass::Integer.contains(&TyValue::from(0.5)));
+    /// assert!(!ValueClass::NonZero.contains(&TyValue::from(true)));
+    /// ```
+    pub fn contains(&self, v: &TyValue) -> bool {
+        use num::{Integer, Signed, Zero};
+        let TyValue::Rational(r) = v else {
+            return false;
+        };
+        match self {
+            Self::Integer => r.is_integer(),
+            Self::Even => r.is_integer() && r.numer().is_even(),
+            Self::Odd => r.is_integer() && r.numer().is_odd(),
+            Self::Positive => r.is_positive(),
+            Self::Negative => r.is_negative(),
+            Self::NonNegative => !r.is_negative(),
+            Self::NonZero => !r.is_zero(),
+        }
+    }
+}
+
+/// An error from parsing the name of a [ValueClass].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown value class `{0}`")]
+pub struct UnknownValueClass(pub String);
+
+impl TryFrom<&str> for ValueClass {
+    type Error = UnknownValueClass;
+
+    fn try_from(s: &str) -> Result<Self, Self::Error> {
+        match s {
+            "integer" => Ok(Self::Integer),
+            "even" => Ok(Self::Even),
+            "odd" => Ok(Self::Odd),
+            "positive" => Ok(Self::Positive),
+            "negative" => Ok(Self::Negative),
+            "nonnegative" => Ok(Self::NonNegative),
+            "nonzero" => Ok(Self::NonZero),
+            _ => Err(UnknownValueClass(s.to_string())),
+        }
+    }
+}
+
 /// Describes a predicate on an AST node.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Predicate {
@@ -67,6 +147,9 @@ pub struct Predicate {
 
     /// Match if the node is a constant with some value.
     pub const_value: Option<TyValue>,
+
+    /// Match if the node has no variables and its value is in the class.
+    pub value_class: Option<ValueClass>,
 
     /// Match if the descendant nodes specified by the two paths are equal.
     pub equivalent: Vec<(Path, Path)>,
@@ -119,6 +202,13 @@ impl Predicate {
                 }
             }
             (Some(_), _) => {
+                return false;
+            }
+        }
+        if let Some(class) = self.value_class {
+            // An expression with a variable fails to evaluate, so it does
+            // not match.
+            if !n.finite_eval(&()).is_ok_and(|v| class.contains(&v)) {
                 return false;
             }
         }
@@ -366,6 +456,68 @@ mod tests {
                 ..Default::default()
             }
             .matches(&Node::try_from("x").unwrap()),
+        );
+    }
+
+    #[test]
+    fn value_class_matches_constant_expression() {
+        let even = Predicate {
+            value_class: Some(ValueClass::Even),
+            ..Default::default()
+        };
+        assert!(even.matches(&Node::try_from("2").unwrap()));
+        assert!(even.matches(&Node::try_from("-4").unwrap()));
+        assert!(even.matches(&Node::try_from("1 + 1").unwrap()));
+        assert!(even.matches(&Node::try_from("0").unwrap()));
+        assert!(!even.matches(&Node::try_from("3").unwrap()));
+        assert!(!even.matches(&Node::try_from("2x").unwrap()));
+        assert!(!even.matches(&Node::try_from("1 / 0").unwrap()));
+    }
+
+    #[test]
+    fn value_class_odd() {
+        let odd = Predicate {
+            value_class: Some(ValueClass::Odd),
+            ..Default::default()
+        };
+        assert!(odd.matches(&Node::try_from("3").unwrap()));
+        assert!(odd.matches(&Node::try_from("-1").unwrap()));
+        assert!(!odd.matches(&Node::try_from("2").unwrap()));
+        assert!(!odd.matches(&Node::try_from("1.5").unwrap()));
+        assert!(!odd.matches(&Node::try_from("2x + 1").unwrap()));
+    }
+
+    #[test]
+    fn value_class_sign() {
+        let matches = |class, s| {
+            Predicate {
+                value_class: Some(class),
+                ..Default::default()
+            }
+            .matches(&Node::try_from(s).unwrap())
+        };
+        assert!(matches(ValueClass::Positive, "0.5"));
+        assert!(!matches(ValueClass::Positive, "0"));
+        assert!(matches(ValueClass::Negative, "-0.5"));
+        assert!(!matches(ValueClass::Negative, "0"));
+        assert!(matches(ValueClass::NonNegative, "0"));
+        assert!(!matches(ValueClass::NonNegative, "-1"));
+        assert!(matches(ValueClass::NonZero, "-1"));
+        assert!(!matches(ValueClass::NonZero, "0"));
+        assert!(matches(ValueClass::Integer, "-7"));
+        assert!(!matches(ValueClass::Integer, "1 / 2"));
+        assert!(!matches(ValueClass::Integer, "true"));
+    }
+
+    #[test]
+    fn value_class_names() {
+        assert_eq!(
+            ValueClass::try_from("nonnegative"),
+            Ok(ValueClass::NonNegative)
+        );
+        assert_eq!(
+            ValueClass::try_from("prime"),
+            Err(UnknownValueClass("prime".to_string()))
         );
     }
 
