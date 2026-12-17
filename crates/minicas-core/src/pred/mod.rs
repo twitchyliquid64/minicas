@@ -141,6 +141,18 @@ impl TryFrom<&str> for ValueClass {
     }
 }
 
+/// Returns true if the expression contains a `±` operator. Two equal
+/// expressions with a `±` do not have the same value: each `±` chooses its
+/// sign independently, so `(1 ± 1) - (1 ± 1)` has the values -2, 0 and 2.
+fn has_plus_or_minus(n: &NodeInner) -> bool {
+    let mut found = false;
+    n.walk(false, &mut |n| {
+        found |= matches!(n, NodeInner::Binary(b) if b.op == BinaryOp::PlusOrMinus);
+        !found
+    });
+    found
+}
+
 /// Describes a predicate on an AST node.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Predicate {
@@ -233,15 +245,15 @@ impl Predicate {
             }
         }
 
-        for (l, r) in self.equivalent.iter() {
-            let (l, r) = (n.get(l.iter()), n.get(r.iter()));
-            if let (Some(l), Some(r)) = (l, r) {
-                if l != r {
-                    return false;
-                }
-            } else {
-                return false;
-            }
+        let all_equivalent =
+            self.equivalent
+                .iter()
+                .all(|(l, r)| match (n.get(l.iter()), n.get(r.iter())) {
+                    (Some(l), Some(r)) => l == r && !has_plus_or_minus(l),
+                    _ => false,
+                });
+        if !all_equivalent {
+            return false;
         }
 
         if !self.children.is_empty() {
@@ -331,6 +343,17 @@ mod tests {
             }
             .matches(&Node::try_from("a * (a + 1)").unwrap()),
         );
+    }
+
+    #[test]
+    fn expressions_with_plus_or_minus_are_not_equivalent() {
+        let same_operands = Predicate {
+            equivalent: vec![(vec![0].into(), vec![1].into())],
+            ..Default::default()
+        };
+        assert!(!same_operands.matches(&Node::try_from("(1 ± x) - (1 ± x)").unwrap()));
+        assert!(!same_operands.matches(&Node::try_from("pow(x ± 1, 2) - pow(x ± 1, 2)").unwrap()));
+        assert!(same_operands.matches(&Node::try_from("(1 + x) - (1 + x)").unwrap()));
     }
 
     #[test]
