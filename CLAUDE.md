@@ -133,7 +133,8 @@ Example:
 - Testing: test behaviour, not implementation; one concept per test;
   integration tests under `tests/` for cross-crate flows. A new rewrite rule
   needs `tests` entries in its TOML file. Public items need a doc example
-  that runs as a doctest.
+  that runs as a doctest. The examples in `README.md` also run as doctests
+  (`ReadmeDoctests` in `crates/minicas/src/lib.rs`), so keep them correct.
 - Dependencies: prefer std, then crates already in the workspace, then crates
   listed on <https://blessed.rs>. Pin versions in the workspace
   `Cargo.toml`; crate-level `Cargo.toml` files inherit with

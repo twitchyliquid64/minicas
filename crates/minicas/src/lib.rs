@@ -73,6 +73,11 @@ pub mod algs {
     pub use crate::crs::simplify;
 }
 
+/// Runs the examples in the README as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../../../README.md")]
+pub struct ReadmeDoctests;
+
 #[cfg(test)]
 #[test]
 fn smoke_test() {
