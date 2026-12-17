@@ -680,56 +680,65 @@ impl Binary {
         )))
     }
 
-    pub(crate) fn pretty_str(&self, parent_precedence: Option<usize>) -> String {
-        // Special-case: multiplication of coefficient and variable
-        if self.op == BinaryOp::Mul {
-            if let (NodeInner::Const(c), NodeInner::Var(v)) = (&**self.lhs, &**self.rhs) {
-                return format!("{}{}", c, v);
-            }
+    /// Returns true if the node is a product of a non-negative integer
+    /// constant and a variable. The parser reads `2x` as such a product.
+    fn is_coefficient_form(&self) -> bool {
+        use num::Signed;
+        self.op == BinaryOp::Mul
+            && matches!(&**self.rhs, NodeInner::Var(_))
+            && matches!(
+                self.lhs.as_const().map(|c| c.value()),
+                Some(TyValue::Rational(r)) if r.is_integer() && !r.is_negative()
+            )
+    }
+
+    /// Returns the binding power of the node when it is printed. See
+    /// [NodeInner::binding_power].
+    pub(crate) fn binding_power(&self) -> usize {
+        use crate::ast::print::*;
+        use BinaryOp::*;
+        if self.is_coefficient_form() {
+            return ATOM;
         }
+        match self.op {
+            Cmp(_) => COMPARISON,
+            Add | Sub | PlusOrMinus => SUM,
+            Mul | Div => PRODUCT,
+            Pow | Root | Min | Max => ATOM,
+        }
+    }
 
-        match self.op.parsing_precedence() {
-            Some((left_assoc, prec)) => {
-                let left_needs_parens = match (self.lhs.parsing_precedence(), left_assoc) {
-                    (None, _) => false,
-                    (Some((_, _lhs_prec)), false) => todo!(),
-                    (Some((_, lhs_prec)), true) => lhs_prec < prec,
-                };
-                let right_needs_parens = match (self.rhs.parsing_precedence(), left_assoc) {
-                    (None, _) => false,
-                    (Some((_, _rhs_prec)), false) => todo!(),
-                    (Some((_, rhs_prec)), true) => rhs_prec < prec,
-                };
-
-                let tmp = format!(
-                    "{} {} {}",
-                    if left_needs_parens {
-                        format!("({})", self.lhs.pretty_str(None))
-                    } else {
-                        self.lhs.pretty_str(Some(prec))
-                    },
-                    self.op,
-                    if right_needs_parens {
-                        format!("({})", self.rhs.pretty_str(None))
-                    } else {
-                        self.rhs.pretty_str(Some(prec))
-                    }
-                );
-
-                if let Some(parent_precedence) = parent_precedence {
-                    if parent_precedence > prec {
-                        return format!("({})", tmp);
-                    }
-                }
-                tmp
-            }
-            None => format!(
+    /// Returns the expression as text. The text has parentheses if the
+    /// binding power of the node is less than `min_power`.
+    pub(crate) fn pretty_str(&self, min_power: Option<usize>) -> String {
+        let power = self.binding_power();
+        let text = if self.is_coefficient_form() {
+            format!("{}{}", self.lhs.pretty_str(None), self.rhs.pretty_str(None))
+        } else if self.op.parsing_precedence().is_some() {
+            // The infix operators are left-associative, so the right operand
+            // needs parentheses if its binding power is equal. A negated
+            // right operand also has parentheses, because `3 - (-5)` is
+            // easier to read than `3 - -5`.
+            let rhs_min = if self.rhs.binding_power() == crate::ast::print::NEGATION {
+                crate::ast::print::ATOM
+            } else {
+                power + 1
+            };
+            format!(
+                "{} {} {}",
+                self.lhs.pretty_str(Some(power)),
+                self.op,
+                self.rhs.pretty_str(Some(rhs_min))
+            )
+        } else {
+            format!(
                 "{}({}, {})",
                 self.op,
                 self.lhs.pretty_str(None),
                 self.rhs.pretty_str(None)
-            ),
-        }
+            )
+        };
+        crate::ast::print::parenthesize(text, power, min_power)
     }
 }
 

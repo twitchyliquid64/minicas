@@ -173,26 +173,25 @@ impl Unary {
         })))
     }
 
-    pub(crate) fn pretty_str(&self, parent_precedence: Option<usize>) -> String {
-        match self.op.parsing_precedence() {
-            Some((_left_assoc, prec)) => {
-                let tmp = match self.op {
-                    UnaryOp::Negate => format!("{}{}", self.op, self.val.pretty_str(Some(prec))),
-                    _ => unreachable!(),
-                };
-
-                if let Some(parent_precedence) = parent_precedence {
-                    if parent_precedence > prec {
-                        return format!("({})", tmp);
-                    }
-                }
-                tmp
-            }
-            None => match self.op {
-                UnaryOp::Abs => format!("|{}|", self.val.pretty_str(None)),
-                _ => unreachable!(),
-            },
+    /// Returns the binding power of the node when it is printed. See
+    /// [NodeInner::binding_power].
+    pub(crate) fn binding_power(&self) -> usize {
+        use crate::ast::print::*;
+        match self.op {
+            UnaryOp::Negate => NEGATION,
+            UnaryOp::Abs => ATOM,
         }
+    }
+
+    /// Returns the expression as text. The text has parentheses if the
+    /// binding power of the node is less than `min_power`.
+    pub(crate) fn pretty_str(&self, min_power: Option<usize>) -> String {
+        let power = self.binding_power();
+        let text = match self.op {
+            UnaryOp::Negate => format!("{}{}", self.op, self.val.pretty_str(Some(power))),
+            UnaryOp::Abs => format!("|{}|", self.val.pretty_str(None)),
+        };
+        crate::ast::print::parenthesize(text, power, min_power)
     }
 }
 

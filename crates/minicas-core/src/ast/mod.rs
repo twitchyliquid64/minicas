@@ -29,6 +29,7 @@ mod parse;
 mod ac_collect;
 pub use ac_collect::{AcError, ac_collect};
 mod fold;
+mod print;
 pub use fold::fold;
 mod typecheck;
 pub use typecheck::{TypeError, typecheck};
@@ -571,13 +572,51 @@ impl NodeInner {
     }
 
     /// Returns a neatly-formatted string representation of the AST.
-    pub fn pretty_str(&self, parent_precedence: Option<usize>) -> String {
+    ///
+    /// The text has parentheses if the binding power of the node is less
+    /// than `min_power`. See [NodeInner::binding_power]. Give `None` for
+    /// text with no outer parentheses.
+    ///
+    /// ```
+    /// # use minicas_core::ast::Node;
+    /// let n = Node::try_from("-(x + 3)").unwrap();
+    /// assert_eq!(n.to_string(), "-(x + 3)");
+    /// ```
+    pub fn pretty_str(&self, min_power: Option<usize>) -> String {
         match self {
-            Self::Const(c) => format!("{}", c),
-            Self::Unary(u) => u.pretty_str(parent_precedence),
-            Self::Binary(b) => b.pretty_str(parent_precedence),
+            Self::Const(c) => print::parenthesize(c.to_string(), self.binding_power(), min_power),
+            Self::Unary(u) => u.pretty_str(min_power),
+            Self::Binary(b) => b.pretty_str(min_power),
             Self::Var(v) => format!("{}", v),
             Self::Piecewise(p) => format!("{}", p),
+        }
+    }
+
+    /// Returns the binding power of the node when it is printed. A node with
+    /// a higher binding power binds more tightly. An operand needs
+    /// parentheses if its binding power is less than the binding power of
+    /// its position.
+    ///
+    /// ```
+    /// # use minicas_core::ast::Node;
+    /// # use minicas_core::ast::AstNode;
+    /// let sum = Node::try_from("a + b").unwrap();
+    /// let product = Node::try_from("a * b").unwrap();
+    /// assert!(sum.as_inner().binding_power() < product.as_inner().binding_power());
+    /// ```
+    pub fn binding_power(&self) -> usize {
+        use num::Signed;
+        match self {
+            Self::Const(c) => match c.value() {
+                // A negative number prints with a minus sign.
+                TyValue::Rational(r) if r.is_negative() => print::NEGATION,
+                // A fraction prints as a quotient.
+                TyValue::Rational(r) if !r.is_integer() => print::PRODUCT,
+                _ => print::ATOM,
+            },
+            Self::Unary(u) => u.binding_power(),
+            Self::Binary(b) => b.binding_power(),
+            Self::Var(_) | Self::Piecewise(_) => print::ATOM,
         }
     }
 }
