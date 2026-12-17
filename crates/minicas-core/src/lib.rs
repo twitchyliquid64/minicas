@@ -20,15 +20,15 @@
 //! # use minicas_core::ast::*;
 //! // EG: Evaluating an expression with variables
 //! assert_eq!(
-//! 	Node::try_from("{x if x > y; otherwise y}")
-//! 		.unwrap()
-//! 		.finite_eval(&vec![("x", 42.into()), ("y", 4.into())]),
-//! 	Ok(42.into()),
+//!     Node::try_from("{x if x > y; otherwise y}")
+//!         .unwrap()
+//!         .finite_eval(&vec![("x", 42.into()), ("y", 4.into())]),
+//!     Ok(42.into()),
 //! );
 //!
 //! // EG: Interval arithmetic
 //! assert_eq!(
-//! 	Node::try_from("x - 2y")
+//!     Node::try_from("x - 2y")
 //!         .unwrap()
 //!         .eval_interval(&vec![
 //!             ("x", (1.into(), 2.into())),

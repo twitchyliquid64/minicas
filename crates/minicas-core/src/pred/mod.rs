@@ -147,7 +147,7 @@ impl Predicate {
             }
         }
 
-        if self.children.len() > 0 {
+        if !self.children.is_empty() {
             // TODO: piecewise shouldnt be special-cased, but supported via
             // iter_children() path.
             if let NodeInner::Piecewise(_) = n.as_inner() {
@@ -189,97 +189,70 @@ mod tests {
 
     #[test]
     fn predicate_op_matches() {
-        assert_eq!(
-            PredicateOp::Binary(BinaryOp::Add).matches(&Node::try_from("3 + 5").unwrap()),
-            true,
-        );
-        assert_eq!(
-            PredicateOp::Binary(BinaryOp::Add).matches(&Node::try_from("3 - 5").unwrap()),
-            false,
-        );
-        assert_eq!(
-            PredicateOp::Binary(BinaryOp::Add).matches(&Node::try_from("-5").unwrap()),
-            false,
-        );
+        assert!(PredicateOp::Binary(BinaryOp::Add).matches(&Node::try_from("3 + 5").unwrap()),);
+        assert!(!PredicateOp::Binary(BinaryOp::Add).matches(&Node::try_from("3 - 5").unwrap()),);
+        assert!(!PredicateOp::Binary(BinaryOp::Add).matches(&Node::try_from("-5").unwrap()),);
 
-        assert_eq!(
-            PredicateOp::Unary(UnaryOp::Negate).matches(&Node::try_from("-5").unwrap()),
-            true,
-        );
-        assert_eq!(
-            PredicateOp::Const.matches(&Node::try_from("-5").unwrap()),
-            false,
-        );
-        assert_eq!(
-            PredicateOp::Const.matches(&Node::try_from("5").unwrap()),
-            true,
-        );
-        assert_eq!(
-            PredicateOp::Piecewise.matches(&Node::try_from("{otherwise 5}").unwrap()),
-            true,
-        );
+        assert!(PredicateOp::Unary(UnaryOp::Negate).matches(&Node::try_from("-5").unwrap()),);
+        assert!(!PredicateOp::Const.matches(&Node::try_from("-5").unwrap()),);
+        assert!(PredicateOp::Const.matches(&Node::try_from("5").unwrap()),);
+        assert!(PredicateOp::Piecewise.matches(&Node::try_from("{otherwise 5}").unwrap()),);
     }
 
     #[test]
     fn equivalent_matches() {
-        assert_eq!(
+        assert!(
             Predicate {
                 equivalent: vec![(vec![0].into(), vec![1].into())],
                 ..Default::default()
             }
             .matches(&Node::try_from("x + x").unwrap()),
-            true,
         );
-        assert_eq!(
-            Predicate {
+        assert!(
+            !Predicate {
                 equivalent: vec![(vec![0].into(), vec![1].into())],
                 ..Default::default()
             }
             .matches(&Node::try_from("x + 2x").unwrap()),
-            false,
         );
 
-        assert_eq!(
+        assert!(
             Predicate {
                 equivalent: vec![(vec![0].into(), vec![1, 0].into())],
                 ..Default::default()
             }
             .matches(&Node::try_from("a * (a + 1)").unwrap()),
-            true,
         );
     }
 
     #[test]
     fn children_matches() {
-        assert_eq!(
+        assert!(
             Predicate {
                 children: vec![],
                 ..Default::default()
             }
             .matches(&Node::try_from("3 + 5").unwrap()),
-            true,
         );
-        assert_eq!(
+        assert!(
             Predicate {
                 children: vec![None, None],
                 ..Default::default()
             }
             .matches(&Node::try_from("3 + 5").unwrap()),
-            true,
         );
 
-        assert_eq!(
+        assert!(
             Predicate {
                 op: Some(PredicateOp::Binary(BinaryOp::Add)),
                 children: vec![Some(Predicate::op(PredicateOp::Const))],
                 ..Default::default()
             }
             .matches(&Node::try_from("3 + 5").unwrap()),
-            true,
         );
 
-        assert_eq!(
-            Predicate {
+        assert!(
+            !Predicate {
                 op: Some(PredicateOp::Binary(BinaryOp::Add)),
                 children: vec![
                     Some(Predicate::op(PredicateOp::Const)),
@@ -288,9 +261,8 @@ mod tests {
                 ..Default::default()
             }
             .matches(&Node::try_from("5 + 3 * 4").unwrap()),
-            false,
         );
-        assert_eq!(
+        assert!(
             Predicate {
                 op: Some(PredicateOp::Binary(BinaryOp::Add)),
                 children: vec![
@@ -300,44 +272,39 @@ mod tests {
                 ..Default::default()
             }
             .matches(&Node::try_from("5 + 3 * 4").unwrap()),
-            true,
         );
-        assert_eq!(
+        assert!(
             Predicate {
                 children: vec![Some(Predicate::op(PredicateOp::Const)), None],
                 ..Default::default()
             }
             .matches(&Node::try_from("5 + 3 * 5").unwrap()),
-            true,
         );
 
-        assert_eq!(
-            Predicate {
+        assert!(
+            !Predicate {
                 children: vec![Some(Predicate::op(PredicateOp::Unary(UnaryOp::Negate)))],
                 ..Default::default()
             }
             .matches(&Node::try_from("3 + 5").unwrap()),
-            false,
         );
-        assert_eq!(
+        assert!(
             Predicate {
                 children: vec![Some(Predicate::op(PredicateOp::Unary(UnaryOp::Negate)))],
                 ..Default::default()
             }
             .matches(&Node::try_from("-3 + 5").unwrap()),
-            true,
         );
 
         // Test matching piecewise function arms / else case
-        assert_eq!(
+        assert!(
             Predicate {
                 children: vec![Some(Predicate::op(PredicateOp::Unary(UnaryOp::Negate)))],
                 ..Default::default()
             }
             .matches(&Node::try_from("{otherwise -2}").unwrap()),
-            true,
         );
-        assert_eq!(
+        assert!(
             Predicate {
                 children: vec![
                     Some(Predicate::op(PredicateOp::Const)),
@@ -349,11 +316,10 @@ mod tests {
                 ..Default::default()
             }
             .matches(&Node::try_from("{1 if x < 0; otherwise -2}").unwrap()),
-            true,
         );
 
         // Test some deeper nesting
-        assert_eq!(
+        assert!(
             Predicate {
                 children: vec![
                     Some(Predicate::children(vec![Some(Predicate::op(
@@ -368,10 +334,9 @@ mod tests {
                 ..Default::default()
             }
             .matches(&Node::try_from("-4 + 2 * 3").unwrap()),
-            true,
         );
-        assert_eq!(
-            Predicate {
+        assert!(
+            !Predicate {
                 children: vec![
                     Some(Predicate::children(vec![Some(Predicate::op(
                         PredicateOp::Const
@@ -383,63 +348,56 @@ mod tests {
                 ..Default::default()
             }
             .matches(&Node::try_from("-4 + 2 * 3").unwrap()),
-            false,
         );
     }
 
     #[test]
     fn not_op() {
-        assert_eq!(
+        assert!(
             Predicate {
                 not_op: Some(PredicateOp::Binary(BinaryOp::Mul)),
                 ..Default::default()
             }
             .matches(&Node::try_from("3 + 5").unwrap()),
-            true,
         );
-        assert_eq!(
-            Predicate {
+        assert!(
+            !Predicate {
                 not_op: Some(PredicateOp::Var),
                 ..Default::default()
             }
             .matches(&Node::try_from("x").unwrap()),
-            false,
         );
     }
 
     #[test]
     fn const_value() {
-        assert_eq!(
-            Predicate {
+        assert!(
+            !Predicate {
                 const_value: Some(TyValue::Bool(true)),
                 ..Default::default()
             }
             .matches(&Node::try_from("3").unwrap()),
-            false,
         );
-        assert_eq!(
-            Predicate {
+        assert!(
+            !Predicate {
                 const_value: Some(TyValue::from(3.5)),
                 ..Default::default()
             }
             .matches(&Node::try_from("3.5 + 2").unwrap()),
-            false,
         );
-        assert_eq!(
+        assert!(
             Predicate {
                 const_value: Some(TyValue::from(3)),
                 ..Default::default()
             }
             .matches(&Node::try_from("3").unwrap()),
-            true,
         );
-        assert_eq!(
-            Predicate {
+        assert!(
+            !Predicate {
                 const_value: Some(TyValue::from(4)),
                 ..Default::default()
             }
             .matches(&Node::try_from("3").unwrap()),
-            false,
         );
     }
 }

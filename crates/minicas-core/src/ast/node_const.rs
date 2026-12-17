@@ -13,7 +13,7 @@ impl Const {
 
     /// Returns the type of the constant value.
     pub fn returns(&self) -> Ty {
-        return self.0.ty();
+        self.0.ty()
     }
 
     /// Returns the constant value.

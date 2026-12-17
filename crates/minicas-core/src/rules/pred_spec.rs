@@ -50,7 +50,7 @@ impl TryInto<Predicate> for PredSpec {
             ],
             (None, None) => vec![],
         };
-        if children.len() > 0 && self.children.is_some() {
+        if !children.is_empty() && self.children.is_some() {
             return Err("both lhs/rhs/operand and children[] specified".into());
         }
         if let Some(c) = self.children {
@@ -105,7 +105,6 @@ impl TryInto<Predicate> for PredSpec {
             arity: self.arity,
             equivalent,
             children,
-            ..Predicate::default()
         })
     }
 }

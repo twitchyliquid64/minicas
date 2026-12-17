@@ -14,24 +14,13 @@ pub fn fold<N: AstNode>(n: &mut N) -> Result<(), EvalError> {
     let mut err = Ok(());
     n.walk_mut(true, &mut |n| {
         let is_const_expr = match n {
-            NodeInner::Unary(Unary { val, .. }) => {
-                if val.as_const().is_some() {
-                    true
-                } else {
-                    false
-                }
-            }
+            NodeInner::Unary(Unary { val, .. }) => val.as_const().is_some(),
             NodeInner::Binary(Binary { lhs, rhs, .. }) => {
-                if lhs.as_const().is_some() && rhs.as_const().is_some() {
-                    true
-                } else {
-                    false
-                }
+                lhs.as_const().is_some() && rhs.as_const().is_some()
             }
             NodeInner::Piecewise(p) => {
                 p.iter_branches()
-                    .map(|e| e.0.as_const().is_some() && e.1.as_const().is_some())
-                    .all(|b| b)
+                    .all(|e| e.0.as_const().is_some() && e.1.as_const().is_some())
                     && p.else_branch().as_const().is_some()
             }
 

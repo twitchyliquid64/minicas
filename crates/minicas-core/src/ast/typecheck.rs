@@ -20,7 +20,7 @@ pub fn typecheck<N: AstNode>(n: &N) -> Result<(), TypeError> {
 
         NodeInner::Unary(Unary { op, val }) => {
             if !op.descendant_compatible(val.returns()) {
-                err = Err(TypeError::UnaryIncompatible(op.clone(), val.returns()));
+                err = Err(TypeError::UnaryIncompatible(*op, val.returns()));
                 false
             } else {
                 true
@@ -30,7 +30,7 @@ pub fn typecheck<N: AstNode>(n: &N) -> Result<(), TypeError> {
         NodeInner::Binary(Binary { op, lhs, rhs }) => {
             if !op.descendant_compatible(lhs.returns(), rhs.returns()) {
                 err = Err(TypeError::BinaryIncompatible(
-                    op.clone(),
+                    *op,
                     lhs.returns(),
                     rhs.returns(),
                 ));
@@ -53,24 +53,19 @@ pub fn typecheck<N: AstNode>(n: &N) -> Result<(), TypeError> {
                     (None, Some(b_ty)) => {
                         arm_ty = Some(b_ty);
                     }
-                    (Some(last_ty), Some(b_ty)) => {
-                        if last_ty != b_ty {
-                            err = Err(TypeError::PiecewiseDifferentBranchTypes(last_ty, b_ty));
-                            return false;
-                        }
+                    (Some(last_ty), Some(b_ty)) if last_ty != b_ty => {
+                        err = Err(TypeError::PiecewiseDifferentBranchTypes(last_ty, b_ty));
+                        return false;
                     }
                     _ => {}
                 };
             }
 
-            match (arm_ty, p.else_branch().returns()) {
-                (Some(arm_ty), Some(else_ty)) => {
-                    if arm_ty != else_ty {
-                        err = Err(TypeError::PiecewiseDifferentBranchTypes(arm_ty, else_ty));
-                        return false;
-                    }
+            if let (Some(arm_ty), Some(else_ty)) = (arm_ty, p.else_branch().returns()) {
+                if arm_ty != else_ty {
+                    err = Err(TypeError::PiecewiseDifferentBranchTypes(arm_ty, else_ty));
+                    return false;
                 }
-                _ => {}
             }
             true
         }

@@ -1,4 +1,6 @@
-use crate::ast::{AstNode, EvalContext, EvalContextInterval, EvalError, HN};
+use crate::ast::{
+    AstNode, EvalContext, EvalContextInterval, EvalError, EvalIter, HN, IntervalIter,
+};
 use crate::{Ty, TyValue};
 use std::fmt;
 
@@ -75,21 +77,21 @@ impl Unary {
 
     /// Returns the type of the value execution yields.
     pub fn returns(&self) -> Option<Ty> {
-        return self.val.returns();
+        self.val.returns()
     }
 
     /// Returns the unary operation this node represents.
     pub fn op(&self) -> UnaryOp {
-        return self.op;
+        self.op
     }
 
     /// Returns a reference to the operand.
     pub fn operand(&self) -> &HN {
-        return &self.val;
+        &self.val
     }
     /// Returns a mutable reference to the operand.
     pub fn operand_mut(&mut self) -> &mut HN {
-        return &mut self.val;
+        &mut self.val
     }
 
     /// Computes a single finite solution, if possible.
@@ -110,10 +112,7 @@ impl Unary {
         }
     }
 
-    pub fn eval<C: EvalContext>(
-        &self,
-        ctx: &C,
-    ) -> Result<Box<dyn Iterator<Item = Result<TyValue, EvalError>> + '_>, EvalError> {
+    pub fn eval<C: EvalContext>(&self, ctx: &C) -> Result<EvalIter<'_>, EvalError> {
         use UnaryOp::*;
         let iter = self.val.eval(ctx)?;
         Ok(Box::new(iter.map(|v| match self.op {
@@ -136,8 +135,7 @@ impl Unary {
     pub fn eval_interval<C: EvalContextInterval>(
         &self,
         ctx: &C,
-    ) -> Result<Box<dyn Iterator<Item = Result<(TyValue, TyValue), EvalError>> + '_>, EvalError>
-    {
+    ) -> Result<IntervalIter<'_>, EvalError> {
         use UnaryOp::*;
         let iter = self.val.eval_interval(ctx)?;
         Ok(Box::new(iter.map(|res| match res {

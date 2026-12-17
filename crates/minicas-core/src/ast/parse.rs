@@ -37,11 +37,11 @@ pub enum ParseNode<'a> {
     },
 }
 
-pub fn parse(i: &str) -> IResult<&str, ParseNode> {
+pub fn parse(i: &str) -> IResult<&str, ParseNode<'_>> {
     parser(i)
 }
 
-fn parser(i: &str) -> IResult<&str, ParseNode> {
+fn parser(i: &str) -> IResult<&str, ParseNode<'_>> {
     precedence(
         unary_op(1, preceded(multispace0, tag("-"))),
         fail(),
@@ -65,7 +65,7 @@ fn parser(i: &str) -> IResult<&str, ParseNode> {
                 preceded(multispace0, (digit1, tag("."), digit1)),
                 |(major, _dot, minor): (&str, &str, &str)| {
                     let mut s = String::from(major);
-                    s.push_str(".");
+                    s.push('.');
                     s.push_str(minor);
 
                     if let Ok(f) = s.parse::<f64>() {
@@ -213,7 +213,7 @@ fn parser(i: &str) -> IResult<&str, ParseNode> {
                     operand: Box::new(o),
                 }),
                 Binary(lhs, op, rhs) => Ok(ParseNode::Binary {
-                    op: op,
+                    op,
                     lhs: Box::new(lhs),
                     rhs: Box::new(rhs),
                 }),
@@ -266,7 +266,7 @@ fn parenthesis() {
         Ok((
             "",
             ParseNode::Unary {
-                op: &"-",
+                op: "-",
                 operand: Box::new(ParseNode::Int(3)),
             }
         ))
@@ -277,7 +277,7 @@ fn parenthesis() {
         Ok((
             "",
             ParseNode::Unary {
-                op: &"-",
+                op: "-",
                 operand: Box::new(ParseNode::Int(3)),
             }
         ))
@@ -287,11 +287,11 @@ fn parenthesis() {
         Ok((
             "",
             ParseNode::Unary {
-                op: &"-",
+                op: "-",
                 operand: Box::new(ParseNode::Binary {
-                    op: &"+",
+                    op: "+",
                     lhs: Box::new(ParseNode::Binary {
-                        op: &"-",
+                        op: "-",
                         lhs: Box::new(ParseNode::Int(4)),
                         rhs: Box::new(ParseNode::Int(3)),
                     }),
@@ -305,10 +305,10 @@ fn parenthesis() {
         Ok((
             "",
             ParseNode::Binary {
-                op: &"+",
+                op: "+",
                 lhs: Box::new(ParseNode::Int(3)),
                 rhs: Box::new(ParseNode::Binary {
-                    op: &"+",
+                    op: "+",
                     lhs: Box::new(ParseNode::Int(2)),
                     rhs: Box::new(ParseNode::Int(3)),
                 }),
@@ -324,10 +324,10 @@ fn op_precedence() {
         Ok((
             "",
             ParseNode::Binary {
-                op: &"-",
+                op: "-",
                 lhs: Box::new(ParseNode::Int(2)),
                 rhs: Box::new(ParseNode::Binary {
-                    op: &"*",
+                    op: "*",
                     lhs: Box::new(ParseNode::Int(3)),
                     rhs: Box::new(ParseNode::Int(2)),
                 }),
@@ -343,7 +343,7 @@ fn basic() {
         Ok((
             "",
             ParseNode::Unary {
-                op: &"-",
+                op: "-",
                 operand: Box::new(ParseNode::Int(3)),
             }
         ))
@@ -354,7 +354,7 @@ fn basic() {
         Ok((
             "",
             ParseNode::Binary {
-                op: &"-",
+                op: "-",
                 lhs: Box::new(ParseNode::Int(4)),
                 rhs: Box::new(ParseNode::Int(3)),
             }
@@ -365,7 +365,7 @@ fn basic() {
         Ok((
             "",
             ParseNode::Binary {
-                op: &"-",
+                op: "-",
                 lhs: Box::new(ParseNode::Int(4)),
                 rhs: Box::new(ParseNode::Int(3)),
             }
@@ -376,10 +376,10 @@ fn basic() {
         Ok((
             "",
             ParseNode::Binary {
-                op: &"-",
+                op: "-",
                 lhs: Box::new(ParseNode::Int(4)),
                 rhs: Box::new(ParseNode::Binary {
-                    op: &"*",
+                    op: "*",
                     lhs: Box::new(ParseNode::Int(3)),
                     rhs: Box::new(ParseNode::Int(4)),
                 }),
@@ -391,9 +391,9 @@ fn basic() {
         Ok((
             "  ",
             ParseNode::Binary {
-                op: &"*",
+                op: "*",
                 lhs: Box::new(ParseNode::Binary {
-                    op: &"-",
+                    op: "-",
                     lhs: Box::new(ParseNode::Int(4)),
                     rhs: Box::new(ParseNode::Int(3)),
                 }),
@@ -407,7 +407,7 @@ fn basic() {
         Ok((
             "",
             ParseNode::Binary {
-                op: &"==",
+                op: "==",
                 lhs: Box::new(ParseNode::Int(4)),
                 rhs: Box::new(ParseNode::Int(3)),
             }
@@ -425,11 +425,11 @@ fn piecewise() {
                 arms: vec![
                     (
                         Box::new(ParseNode::Unary {
-                            op: &"-",
+                            op: "-",
                             operand: Box::new(ParseNode::Int(1)),
                         }),
                         Box::new(ParseNode::Binary {
-                            op: &"<",
+                            op: "<",
                             lhs: Box::new(ParseNode::Ident("x".into())),
                             rhs: Box::new(ParseNode::Int(0)),
                         }),
@@ -437,7 +437,7 @@ fn piecewise() {
                     (
                         Box::new(ParseNode::Int(1)),
                         Box::new(ParseNode::Binary {
-                            op: &">",
+                            op: ">",
                             lhs: Box::new(ParseNode::Ident("x".into())),
                             rhs: Box::new(ParseNode::Int(0)),
                         }),

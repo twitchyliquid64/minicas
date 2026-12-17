@@ -1,4 +1,6 @@
-use crate::ast::{AstNode, EvalContext, EvalContextInterval, EvalError, HN, NodeInner};
+use crate::ast::{
+    AstNode, EvalContext, EvalContextInterval, EvalError, EvalIter, HN, IntervalIter, NodeInner,
+};
 use crate::{Ty, TyValue};
 use itertools::Itertools;
 use num::{BigRational, CheckedDiv};
@@ -85,20 +87,13 @@ impl BinaryOp {
     /// Returns true if the operation is associative, or false otherwise.
     pub fn associative(&self) -> bool {
         use BinaryOp::*;
-        match self {
-            Add | Mul => true,
-            _ => false,
-        }
+        matches!(self, Add | Mul)
     }
 
     /// Returns true if the operation is commutative, or false otherwise.
     pub fn commutative(&self) -> bool {
         use BinaryOp::*;
-        match self {
-            Add | Mul => true,
-            Min | Max => true,
-            _ => false,
-        }
+        matches!(self, Add | Mul | Min | Max)
     }
 }
 
@@ -275,24 +270,24 @@ impl Binary {
 
     /// Returns the binary operation this node represents.
     pub fn op(&self) -> BinaryOp {
-        return self.op;
+        self.op
     }
 
     /// Returns a reference to the left operand.
     pub fn lhs(&self) -> &HN {
-        return &self.lhs;
+        &self.lhs
     }
     /// Returns a reference to the right operand.
     pub fn rhs(&self) -> &HN {
-        return &self.rhs;
+        &self.rhs
     }
     /// Returns a mutable reference to the left operand.
     pub fn lhs_mut(&mut self) -> &mut HN {
-        return &mut self.lhs;
+        &mut self.lhs
     }
     /// Returns a mutable reference to the right operand.
     pub fn rhs_mut(&mut self) -> &mut HN {
-        return &mut self.rhs;
+        &mut self.rhs
     }
 
     #[inline]
@@ -351,7 +346,7 @@ impl Binary {
                 Ok(TyValue::Bool(l < r))
             }
             (Cmp(CmpOp::LessThan(false)), TyValue::Bool(l), TyValue::Bool(r)) => {
-                Ok(TyValue::Bool(l < r))
+                Ok(TyValue::Bool(!l & r))
             }
             (Cmp(CmpOp::LessThan(false)), lv, rv) => {
                 Err(EvalError::UnexpectedType(vec![lv.ty(), rv.ty()]))
@@ -371,7 +366,7 @@ impl Binary {
                 Ok(TyValue::Bool(l > r))
             }
             (Cmp(CmpOp::GreaterThan(false)), TyValue::Bool(l), TyValue::Bool(r)) => {
-                Ok(TyValue::Bool(l > r))
+                Ok(TyValue::Bool(l & !r))
             }
             (Cmp(CmpOp::GreaterThan(false)), lv, rv) => {
                 Err(EvalError::UnexpectedType(vec![lv.ty(), rv.ty()]))
@@ -394,10 +389,7 @@ impl Binary {
         Binary::eval_op(&self.op, self.lhs.finite_eval(c)?, self.rhs.finite_eval(c)?)
     }
 
-    pub fn eval<C: EvalContext>(
-        &self,
-        ctx: &C,
-    ) -> Result<Box<dyn Iterator<Item = Result<TyValue, EvalError>> + '_>, EvalError> {
+    pub fn eval<C: EvalContext>(&self, ctx: &C) -> Result<EvalIter<'_>, EvalError> {
         let (l, r) = (
             self.lhs.eval(ctx)?.collect::<Result<Vec<_>, _>>()?,
             self.rhs.eval(ctx)?.collect::<Result<Vec<_>, _>>()?,
@@ -405,34 +397,28 @@ impl Binary {
 
         use BinaryOp::*;
         match self.op {
-            PlusOrMinus => Ok(Box::new(
-                l.into_iter()
-                    .cartesian_product(r.into_iter())
-                    .map(|(l, r)| {
-                        [
-                            Binary::eval_op(&BinaryOp::Add, l.clone(), r.clone()),
-                            Binary::eval_op(&BinaryOp::Sub, l, r),
-                        ]
-                    })
-                    .flatten(),
-            )),
+            PlusOrMinus => Ok(Box::new(l.into_iter().cartesian_product(r).flat_map(
+                |(l, r)| {
+                    [
+                        Binary::eval_op(&BinaryOp::Add, l.clone(), r.clone()),
+                        Binary::eval_op(&BinaryOp::Sub, l, r),
+                    ]
+                },
+            ))),
 
-            _ => Ok(Box::new(
-                l.into_iter()
-                    .cartesian_product(r.into_iter())
-                    .map(|(l, r)| match Binary::eval_op(&self.op, l, r) {
-                        Ok(v) => Ok(v),
-                        Err(e) => Err(e),
-                    }),
-            )),
+            _ => Ok(Box::new(l.into_iter().cartesian_product(r).map(
+                |(l, r)| match Binary::eval_op(&self.op, l, r) {
+                    Ok(v) => Ok(v),
+                    Err(e) => Err(e),
+                },
+            ))),
         }
     }
 
     pub fn eval_interval<C: EvalContextInterval>(
         &self,
         ctx: &C,
-    ) -> Result<Box<dyn Iterator<Item = Result<(TyValue, TyValue), EvalError>> + '_>, EvalError>
-    {
+    ) -> Result<IntervalIter<'_>, EvalError> {
         let (l, r) = (
             self.lhs
                 .eval_interval(ctx)?
@@ -443,10 +429,9 @@ impl Binary {
         );
 
         use BinaryOp::*;
-        Ok(Box::new(
-            l.into_iter()
-                .cartesian_product(r.into_iter())
-                .map(|(l, r)| match (self.op, l, r) {
+        Ok(Box::new(l.into_iter().cartesian_product(r).map(
+            |(l, r)| {
+                match (self.op, l, r) {
                     (
                         Add,
                         (TyValue::Rational(l_min), TyValue::Rational(l_max)),
@@ -603,7 +588,7 @@ impl Binary {
                         } else {
                             l_max <= r_min
                         };
-                        return Ok((res.into(), res.into()));
+                        Ok((res.into(), res.into()))
                     }
                     (
                         Cmp(CmpOp::GreaterThan(include_eq)),
@@ -619,7 +604,7 @@ impl Binary {
                         } else {
                             l_max >= r_min
                         };
-                        return Ok((res.into(), res.into()));
+                        Ok((res.into(), res.into()))
                     }
                     (
                         Cmp(CmpOp::Equals),
@@ -631,12 +616,13 @@ impl Binary {
                             return Err(EvalError::IndeterminatePredicate);
                         }
                         let res = l_max == r_min;
-                        return Ok((res.into(), res.into()));
+                        Ok((res.into(), res.into()))
                     }
 
                     _ => todo!(),
-                }),
-        ))
+                }
+            },
+        )))
     }
 
     pub(crate) fn pretty_str(&self, parent_precedence: Option<usize>) -> String {

@@ -16,6 +16,14 @@ pub use node_variable::Var;
 mod node_piecewise;
 pub use node_piecewise::Piecewise;
 
+/// An iterator over the values of an expression, as [AstNode::eval] returns it.
+pub type EvalIter<'a> = Box<dyn Iterator<Item = Result<TyValue, EvalError>> + 'a>;
+
+/// An iterator over the intervals of an expression, as
+/// [AstNode::eval_interval] returns it. Each item is a pair of a lower bound
+/// and an upper bound.
+pub type IntervalIter<'a> = Box<dyn Iterator<Item = Result<(TyValue, TyValue), EvalError>> + 'a>;
+
 mod parse;
 
 mod ac_collect;
@@ -92,15 +100,10 @@ pub trait AstNode: Clone + Sized + std::fmt::Debug {
     /// Attempts to evaluate the AST to a single finite value.
     fn finite_eval<C: EvalContext>(&self, ctx: &C) -> Result<TyValue, EvalError>;
     /// Evaluates all possible values of the AST.
-    fn eval<C: EvalContext>(
-        &self,
-        ctx: &C,
-    ) -> Result<Box<dyn Iterator<Item = Result<TyValue, EvalError>> + '_>, EvalError>;
+    fn eval<C: EvalContext>(&self, ctx: &C) -> Result<EvalIter<'_>, EvalError>;
     /// Interval variant of [AstNode::eval].
-    fn eval_interval<C: EvalContextInterval>(
-        &self,
-        ctx: &C,
-    ) -> Result<Box<dyn Iterator<Item = Result<(TyValue, TyValue), EvalError>> + '_>, EvalError>;
+    fn eval_interval<C: EvalContextInterval>(&self, ctx: &C)
+    -> Result<IntervalIter<'_>, EvalError>;
 
     /// Recursively executes the given function on every node in the AST.
     /// The walk will end early if the given function returns false and
@@ -159,17 +162,13 @@ impl AstNode for Node {
     fn finite_eval<C: EvalContext>(&self, ctx: &C) -> Result<TyValue, EvalError> {
         self.n.finite_eval(ctx)
     }
-    fn eval<C: EvalContext>(
-        &self,
-        ctx: &C,
-    ) -> Result<Box<dyn Iterator<Item = Result<TyValue, EvalError>> + '_>, EvalError> {
+    fn eval<C: EvalContext>(&self, ctx: &C) -> Result<EvalIter<'_>, EvalError> {
         self.n.eval(ctx)
     }
     fn eval_interval<C: EvalContextInterval>(
         &self,
         ctx: &C,
-    ) -> Result<Box<dyn Iterator<Item = Result<(TyValue, TyValue), EvalError>> + '_>, EvalError>
-    {
+    ) -> Result<IntervalIter<'_>, EvalError> {
         self.n.eval_interval(ctx)
     }
     fn walk(&self, depth_first: bool, cb: &mut impl FnMut(&NodeInner) -> bool) {
@@ -361,17 +360,13 @@ impl AstNode for HN {
     fn finite_eval<C: EvalContext>(&self, ctx: &C) -> Result<TyValue, EvalError> {
         self.0.finite_eval(ctx)
     }
-    fn eval<C: EvalContext>(
-        &self,
-        ctx: &C,
-    ) -> Result<Box<dyn Iterator<Item = Result<TyValue, EvalError>> + '_>, EvalError> {
+    fn eval<C: EvalContext>(&self, ctx: &C) -> Result<EvalIter<'_>, EvalError> {
         self.0.eval(ctx)
     }
     fn eval_interval<C: EvalContextInterval>(
         &self,
         ctx: &C,
-    ) -> Result<Box<dyn Iterator<Item = Result<(TyValue, TyValue), EvalError>> + '_>, EvalError>
-    {
+    ) -> Result<IntervalIter<'_>, EvalError> {
         self.0.eval_interval(ctx)
     }
     fn walk(&self, depth_first: bool, cb: &mut impl FnMut(&NodeInner) -> bool) {
@@ -498,9 +493,9 @@ impl NodeInner {
     fn get<I: Iterator<Item = usize>>(&self, i: &mut I) -> Option<&NodeInner> {
         match i.next() {
             Some(idx) => match (self, idx) {
-                (Self::Unary(u), 0) => (*u.operand()).n.get(i),
-                (Self::Binary(b), 0) => (*b.lhs()).n.get(i),
-                (Self::Binary(b), 1) => (*b.rhs()).n.get(i),
+                (Self::Unary(u), 0) => u.operand().n.get(i),
+                (Self::Binary(b), 0) => b.lhs().n.get(i),
+                (Self::Binary(b), 1) => b.rhs().n.get(i),
                 (Self::Piecewise(p), idx) => {
                     let num_branches = p.r#if.len();
                     if idx == num_branches * 2 {
@@ -529,9 +524,9 @@ impl NodeInner {
     fn get_mut<I: Iterator<Item = usize>>(&mut self, i: &mut I) -> Option<&mut NodeInner> {
         match i.next() {
             Some(idx) => match (self, idx) {
-                (Self::Unary(u), 0) => (*u.operand_mut()).n.get_mut(i),
-                (Self::Binary(b), 0) => (*b.lhs_mut()).n.get_mut(i),
-                (Self::Binary(b), 1) => (*b.rhs_mut()).n.get_mut(i),
+                (Self::Unary(u), 0) => u.operand_mut().n.get_mut(i),
+                (Self::Binary(b), 0) => b.lhs_mut().n.get_mut(i),
+                (Self::Binary(b), 1) => b.rhs_mut().n.get_mut(i),
                 (Self::Piecewise(p), idx) => {
                     let num_branches = p.r#if.len();
                     if idx == num_branches * 2 {
@@ -598,10 +593,7 @@ impl AstNode for NodeInner {
             },
         }
     }
-    fn eval<C: EvalContext>(
-        &self,
-        ctx: &C,
-    ) -> Result<Box<dyn Iterator<Item = Result<TyValue, EvalError>> + '_>, EvalError> {
+    fn eval<C: EvalContext>(&self, ctx: &C) -> Result<EvalIter<'_>, EvalError> {
         match self {
             Self::Const(c) => Ok(Box::new(once(Ok(c.value().clone())))),
             Self::Unary(u) => u.eval(ctx),
@@ -616,8 +608,7 @@ impl AstNode for NodeInner {
     fn eval_interval<C: EvalContextInterval>(
         &self,
         ctx: &C,
-    ) -> Result<Box<dyn Iterator<Item = Result<(TyValue, TyValue), EvalError>> + '_>, EvalError>
-    {
+    ) -> Result<IntervalIter<'_>, EvalError> {
         match self {
             Self::Const(c) => Ok(Box::new(once(Ok((c.value().clone(), c.value().clone()))))),
             Self::Unary(u) => u.eval_interval(ctx),
@@ -631,10 +622,8 @@ impl AstNode for NodeInner {
     }
 
     fn walk(&self, depth_first: bool, cb: &mut impl FnMut(&NodeInner) -> bool) {
-        if !depth_first {
-            if !cb(self) {
-                return;
-            }
+        if !depth_first && !cb(self) {
+            return;
         }
 
         // recurse to sub-expressions
@@ -658,17 +647,11 @@ impl AstNode for NodeInner {
             Self::Const(_) | Self::Var(_) => {}
         }
 
-        if depth_first {
-            if !cb(self) {
-                return;
-            }
-        }
+        if depth_first && !cb(self) {}
     }
     fn walk_mut(&mut self, depth_first: bool, cb: &mut impl FnMut(&mut NodeInner) -> bool) {
-        if !depth_first {
-            if !cb(self) {
-                return;
-            }
+        if !depth_first && !cb(self) {
+            return;
         }
 
         // recurse to sub-expressions
@@ -692,11 +675,7 @@ impl AstNode for NodeInner {
             Self::Const(_) | Self::Var(_) => {}
         }
 
-        if depth_first {
-            if !cb(self) {
-                return;
-            }
-        }
+        if depth_first && !cb(self) {}
     }
 
     fn as_inner(&self) -> &NodeInner {
@@ -757,7 +736,7 @@ impl From<Piecewise> for NodeInner {
 }
 impl From<Node> for NodeInner {
     fn from(n: Node) -> Self {
-        Self::from(n.n)
+        n.n
     }
 }
 

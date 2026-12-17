@@ -44,6 +44,9 @@ static RULES: LazyLock<HashMap<String, Rule>> = LazyLock::new(|| {
 /// simplify(&mut n, false).unwrap();
 /// assert_eq!(n, Node::try_from("0").unwrap());
 /// ```
+// TODO: Real error type.
+// Changing the error type changes the public API. Allow the unit error until then.
+#[allow(clippy::result_unit_err)]
 pub fn simplify(n: &mut Node, all: bool) -> Result<(), ()> {
     let (mut rule_matched, mut i) = (true, 0usize);
     while rule_matched && i < 50 {
@@ -51,7 +54,7 @@ pub fn simplify(n: &mut Node, all: bool) -> Result<(), ()> {
         i += 1;
 
         n.walk_mut(true, &mut |n| {
-            for (_name, rule) in RULES.iter() {
+            for rule in RULES.values() {
                 if (all && !rule.meta.alt_form) || rule.meta.is_simplify {
                     rule_matched |= rule.eval(n).unwrap(); // TODO: dont just unwrap
                 }

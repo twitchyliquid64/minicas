@@ -4,7 +4,7 @@ use std::io::Write;
 use std::path::Path;
 
 use minicas_core::rules::RuleSpec;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use toml::de;
 
 fn main() {
@@ -19,9 +19,8 @@ fn main() {
         return;
     }
 
-    out.write(b"const RULES_SRC: &'static str = r#\"\n")
-        .unwrap();
-    let mut rule_names = BTreeMap::<String, ()>::new();
+    out.write_all(b"const RULES_SRC: &str = r#\"\n").unwrap();
+    let mut rule_names = BTreeSet::<String>::new();
     for entry in fs::read_dir(rules_dir).expect("Failed to read rules directory") {
         match entry {
             Ok(entry) => {
@@ -34,14 +33,12 @@ fn main() {
                     let rules = de::from_str::<BTreeMap<String, RuleSpec>>(s)
                         .expect("failed parsing TOML to a rule spec");
 
-                    out.write(&data).unwrap();
-                    out.write(b"\n").unwrap();
+                    out.write_all(&data).unwrap();
+                    out.write_all(b"\n").unwrap();
 
                     for name in rules.keys() {
-                        if rule_names.get(name).is_some() {
-                            println!("cargo::error=Duplicate rule with name {}", name);
-                        } else {
-                            rule_names.insert(name.clone(), ());
+                        if !rule_names.insert(name.clone()) {
+                            println!("cargo::error=Duplicate rule with name {name}");
                         }
                     }
                 }
@@ -51,10 +48,10 @@ fn main() {
             }
         }
     }
-    out.write(b"\n\"#;\n\n").unwrap();
+    out.write_all(b"\n\"#;\n\n").unwrap();
 
-    for name in rule_names.keys() {
-        out.write(
+    for name in &rule_names {
+        out.write_all(
             format!(
                 r"
             #[test]
@@ -65,9 +62,9 @@ fn main() {
             .as_bytes(),
         )
         .unwrap();
-        out.write(format!(r#"do_test_rule("{}");"#, name).as_bytes())
+        out.write_all(format!(r#"do_test_rule("{}");"#, name).as_bytes())
             .unwrap();
-        out.write(b"\n}\n").unwrap();
+        out.write_all(b"\n}\n").unwrap();
     }
 
     println!("cargo::rerun-if-changed=build.rs");

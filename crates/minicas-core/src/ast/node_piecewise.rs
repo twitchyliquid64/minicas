@@ -1,4 +1,6 @@
-use crate::ast::{AstNode, EvalContext, EvalContextInterval, EvalError, HN};
+use crate::ast::{
+    AstNode, EvalContext, EvalContextInterval, EvalError, EvalIter, HN, IntervalIter,
+};
 use crate::{Ty, TyValue};
 use std::fmt;
 
@@ -55,10 +57,7 @@ impl Piecewise {
         self.r#else.finite_eval(c)
     }
 
-    pub fn eval<C: EvalContext>(
-        &self,
-        ctx: &C,
-    ) -> Result<Box<dyn Iterator<Item = Result<TyValue, EvalError>> + '_>, EvalError> {
+    pub fn eval<C: EvalContext>(&self, ctx: &C) -> Result<EvalIter<'_>, EvalError> {
         for (e, cond) in self.r#if.iter() {
             match cond.finite_eval(ctx)? {
                 TyValue::Bool(true) => {
@@ -76,8 +75,7 @@ impl Piecewise {
     pub fn eval_interval<C: EvalContextInterval>(
         &self,
         ctx: &C,
-    ) -> Result<Box<dyn Iterator<Item = Result<(TyValue, TyValue), EvalError>> + '_>, EvalError>
-    {
+    ) -> Result<IntervalIter<'_>, EvalError> {
         for (e, cond) in self.r#if.iter() {
             match cond.eval_interval(ctx)?.next().unwrap() {
                 Ok((TyValue::Bool(true), _)) => {

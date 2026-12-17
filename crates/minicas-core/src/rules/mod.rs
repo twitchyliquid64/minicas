@@ -66,22 +66,24 @@ pub enum RuleActionSpec {
 impl RuleActionSpec {
     /// Applies the action to the given node.
     // TODO: Real error type.
+    // Changing the error type changes the public API. Allow the unit error until then.
+    #[allow(clippy::result_unit_err)]
     pub fn apply<N: AstNode + From<Node>>(&self, n: &mut N) -> Result<(), ()> {
         match self {
             Self::Replace { from, to } => {
-                let from = n.get(from.iter().map(|i| *i)).ok_or(())?.clone();
-                let to = n.get_mut(to.iter().map(|i| *i)).ok_or(())?;
+                let from = n.get(from.iter().copied()).ok_or(())?.clone();
+                let to = n.get_mut(to.iter().copied()).ok_or(())?;
                 *to = from;
             }
             Self::Swap { swap: (a, b) } => {
                 let mut tmp = NodeInner::new_const(false);
-                let a_mut = n.get_mut(a.iter().map(|i| *i)).ok_or(())?;
+                let a_mut = n.get_mut(a.iter().copied()).ok_or(())?;
                 std::mem::swap(&mut tmp, a_mut);
 
-                let b_mut = n.get_mut(b.iter().map(|i| *i)).ok_or(())?;
+                let b_mut = n.get_mut(b.iter().copied()).ok_or(())?;
                 std::mem::swap(&mut tmp, b_mut);
 
-                let a_mut = n.get_mut(a.iter().map(|i| *i)).ok_or(())?;
+                let a_mut = n.get_mut(a.iter().copied()).ok_or(())?;
                 std::mem::swap(&mut tmp, a_mut);
             }
             Self::Rewrite {
@@ -92,12 +94,12 @@ impl RuleActionSpec {
                 let mut out: N = N::from(base.clone());
 
                 for (from, to) in replace {
-                    let from = n.get(from.iter().map(|i| *i)).ok_or(())?.clone();
-                    let to = out.get_mut(to.iter().map(|i| *i)).ok_or(())?;
+                    let from = n.get(from.iter().copied()).ok_or(())?.clone();
+                    let to = out.get_mut(to.iter().copied()).ok_or(())?;
                     *to = from;
                 }
                 for path in fold {
-                    let target = out.get_mut(path.iter().map(|i| *i)).ok_or(())?;
+                    let target = out.get_mut(path.iter().copied()).ok_or(())?;
                     crate::ast::fold(target).map_err(|_| ())?;
                 }
 
@@ -167,6 +169,9 @@ pub struct Rule {
 impl Rule {
     /// Applies the rule to the specified node. True is returned if
     /// the rule matched & an action was taken.
+    // TODO: Real error type.
+    // Changing the error type changes the public API. Allow the unit error until then.
+    #[allow(clippy::result_unit_err)]
     pub fn eval<N: AstNode + From<Node>>(&self, n: &mut N) -> Result<bool, ()> {
         if self.pred.matches(n) {
             self.action.apply(n)?;
@@ -204,7 +209,7 @@ impl TryFrom<RuleSpec> for Rule {
             tests: s
                 .tests
                 .into_iter()
-                .map(|s| <TestSpec as TryInto<(Node, Node)>>::try_into(s))
+                .map(<TestSpec as TryInto<(Node, Node)>>::try_into)
                 .collect::<Result<Vec<(Node, Node)>, String>>()?,
         })
     }
