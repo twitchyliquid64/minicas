@@ -1,76 +1,83 @@
-//! A smol Computer Algebra System.
+//! A small computer algebra system. It parses, evaluates, simplifies and
+//! rearranges algebraic expressions. Values are exact rational numbers or
+//! booleans.
 //!
-//! Creating an AST is easiest done by parsing it from a string:
-//!
-//! ```
-//! use minicas_core::ast::*;
-//! let mut n = Node::try_from("5x * 2x").unwrap();
-//! ```
-//! Though an AST may be constructed manually (see [minicas_core] tests for examples of this).
-//!
-//! Once you have an AST, you can typically work with it by calling methods on it, such as [finite_eval()](prelude::Node::finite_eval):
+//! An expression is a [Node](prelude::Node). Parse an expression from text,
+//! or build it with the constructors and the arithmetic operators:
 //!
 //! ```
-//! # use minicas_core::ast::*;
-//! // EG: Evaluating an expression with variables
-//! assert_eq!(
-//!     Node::try_from("{x if x > y; otherwise y}")
-//!         .unwrap()
-//!         .finite_eval(&vec![("x", 42.into()), ("y", 4.into())]),
-//!     Ok(42.into()),
-//! );
+//! use minicas::prelude::*;
 //!
-//! // EG: Interval arithmetic
-//! assert_eq!(
-//!     Node::try_from("x - 2y")
-//!         .unwrap()
-//!         .eval_interval(&vec![
-//!             ("x", (1.into(), 2.into())),
-//!             ("y", (5.into(), 6.into()))
-//!         ])
-//!         .unwrap()
-//!         .collect::<Result<Vec<_>, _>>(),
-//!     Ok(vec![((-11).into(), (-8).into())]),
-//! );
+//! let parsed: Node = "3 * (x + 1)".parse().unwrap();
+//! let built = 3 * (Node::var("x") + 1);
+//! assert_eq!(parsed, built);
 //! ```
 //!
-//! Theres also a number of algorithm modules in [core::ast]:
+//! Evaluate an expression with values for its variables, or with intervals
+//! for its variables:
 //!
 //! ```
-//! # use minicas::prelude::*;
-//! use minicas::algs::*;
+//! use minicas::prelude::*;
 //!
-//! // EG: Rearrange the equation
+//! let n: Node = "{x if x > y; otherwise y}".parse().unwrap();
+//! assert_eq!(n.finite_eval(&[("x", 42.into()), ("y", 4.into())]), Ok(42.into()));
+//!
+//! let n: Node = "x - 2y".parse().unwrap();
+//! let intervals: Result<Vec<_>, _> = n
+//!     .eval_interval(&[("x", (1.into(), 2.into())), ("y", (5.into(), 6.into()))])
+//!     .unwrap()
+//!     .collect();
+//! assert_eq!(intervals, Ok(vec![((-11).into(), (-8).into())]));
+//! ```
+//!
+//! Simplify an expression, and use the other algorithms in [algs]:
+//!
+//! ```
+//! use minicas::prelude::*;
+//! use minicas::algs::{fold, make_subject};
+//!
+//! let mut n: Node = "x + 3x - 2 + 5".parse().unwrap();
+//! simplify(&mut n).unwrap();
+//! assert_eq!(n, "4x + 3".parse().unwrap());
+//!
+//! // Rearrange d = sqrt(pow(x2 - x1, 2) + pow(y2 - y1, 2)) for x2.
 //! let mut lhs = Node::var("d");
 //! make_subject(
 //!     &mut lhs,
-//!     &Node::try_from("sqrt(pow(x2 - x1, 2) + pow(y2 - y1, 2))").unwrap(),
-//!     &Node::try_from("x2").unwrap() // rearrange for x2
-//! );
-//! assert_eq!(
-//!     lhs,
-//!     Node::try_from("0 ± sqrt(pow(d, 2) - pow(y2 - y1, 2)) + x1")
-//!         .unwrap()
-//!         ,
-//! );
+//!     &"sqrt(pow(x2 - x1, 2) + pow(y2 - y1, 2))".parse().unwrap(),
+//!     &Node::var("x2"),
+//! )
+//! .unwrap();
+//! assert_eq!(lhs, "0 ± sqrt(pow(d, 2) - pow(y2 - y1, 2)) + x1".parse().unwrap());
 //!
-//! // EG: Constant folding
-//! let mut n = Node::try_from("x + (3 * --2)").unwrap();
-//! assert_eq!(fold(&mut n), Ok(()),);
-//! assert_eq!(n, Node::try_from("x + 6").unwrap());
+//! // Constant folding.
+//! let mut n: Node = "x + (3 * --2)".parse().unwrap();
+//! fold(&mut n).unwrap();
+//! assert_eq!(n, "x + 6".parse().unwrap());
 //! ```
-pub use minicas_core as core;
-pub use minicas_crs as crs;
+//!
+//! [core] is the `minicas-core` crate: the expression type, evaluation and
+//! the rule engine. [rules] is the `minicas-crs` crate: the rewrite rules
+//! and [simplify](rules::simplify).
 
+pub use minicas_core as core;
+pub use minicas_crs as rules;
+
+/// The items that most programs use: the expression type, its values and
+/// simplification.
 pub mod prelude {
+    pub use crate::core::TyValue;
     pub use crate::core::ast::Node;
-    pub use crate::crs::{RuleSet, simplify, simplify_with};
+    pub use crate::rules::{RuleSet, simplify, simplify_with};
 }
 
-/// Re-exports of common algorithms and their errors.
+/// The algorithms that change or check an expression, and their errors.
 pub mod algs {
-    pub use crate::core::ast::{EvalError, RaiseError, fold, make_subject};
-    pub use crate::crs::{RuleSet, SimplifyError, simplify, simplify_with};
+    pub use crate::core::ast::{
+        EvalError, FoldError, ParseError, RaiseError, TypeError, collect_like_terms, fold,
+        make_subject, typecheck,
+    };
+    pub use crate::rules::{RuleSet, SimplifyError, simplify, simplify_with};
 }
 
 /// Runs the examples in the README as doctests.

@@ -10,7 +10,7 @@ numbers or booleans.
 
 | Crate | Role |
 |-------|------|
-| `minicas` (`crates/minicas`) | The user-facing crate. It re-exports the other two crates, with a `prelude` and an `algs` module. |
+| `minicas` (`crates/minicas`) | The user-facing crate. It re-exports `minicas-core` as `minicas::core` and `minicas-crs` as `minicas::rules`, with a `prelude` and an `algs` module. |
 | `minicas-core` (`crates/minicas-core`) | The expression AST: parsing, evaluation with values and with intervals, type checking, constant folding, rearrangement, predicates and the rule engine. |
 | `minicas-crs` (`crates/minicas-crs`) | The rewrite rules for simplification and factorisation, as TOML files. |
 
