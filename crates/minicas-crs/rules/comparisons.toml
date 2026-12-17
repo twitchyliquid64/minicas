@@ -1,0 +1,315 @@
+# Rules for comparisons.
+
+# A term is equal to itself.
+[eq-same-operands]
+meta = {is_simplify = true}
+match.op = '=='
+match.equal = [{l = [0], r = [1]}]
+tests = [
+	{from = 'x == x', to = 'true'},
+	{from = '(x + 1) == (x + 1)', to = 'true'},
+]
+no_match = ['x == y', 'x == -x']
+[eq-same-operands.rewrite]
+base = "true"
+replace = []
+
+# A term is less than or equal to itself.
+[le-same-operands]
+meta = {is_simplify = true}
+match.op = '<='
+match.equal = [{l = [0], r = [1]}]
+tests = [
+	{from = 'x <= x', to = 'true'},
+	{from = '(x + 1) <= (x + 1)', to = 'true'},
+]
+no_match = ['x <= y', 'x <= -x']
+[le-same-operands.rewrite]
+base = "true"
+replace = []
+
+# A term is greater than or equal to itself.
+[ge-same-operands]
+meta = {is_simplify = true}
+match.op = '>='
+match.equal = [{l = [0], r = [1]}]
+tests = [
+	{from = 'x >= x', to = 'true'},
+	{from = '(x + 1) >= (x + 1)', to = 'true'},
+]
+no_match = ['x >= y', 'x >= -x']
+[ge-same-operands.rewrite]
+base = "true"
+replace = []
+
+# A term is not less than itself.
+[lt-same-operands]
+meta = {is_simplify = true}
+match.op = '<'
+match.equal = [{l = [0], r = [1]}]
+tests = [
+	{from = 'x < x', to = 'false'},
+	{from = '(x + 1) < (x + 1)', to = 'false'},
+]
+no_match = ['x < y', 'x < -x']
+[lt-same-operands.rewrite]
+base = "false"
+replace = []
+
+# A term is not greater than itself.
+[gt-same-operands]
+meta = {is_simplify = true}
+match.op = '>'
+match.equal = [{l = [0], r = [1]}]
+tests = [
+	{from = 'x > x', to = 'false'},
+	{from = '(x + 1) > (x + 1)', to = 'false'},
+]
+no_match = ['x > y', 'x > -x']
+[gt-same-operands.rewrite]
+base = "false"
+replace = []
+
+# A comparison does not change if both sides have the same term added.
+[cmp-cancel-common-addend-rhs]
+meta = {is_simplify = true}
+match.op = 'cmp'
+match.lhs = {op = '+'}
+match.rhs = {op = '+'}
+match.equal = [{l = [0, 1], r = [1, 1]}]
+tests = [
+	{from = 'x + c < y + c', to = 'x < y'},
+	{from = 'x + 2 == y + 2', to = 'x == y'},
+	{from = '2a + b >= a + b', to = '2a >= a'},
+]
+no_match = ['x + c < y + d', 'x + c < c + y', 'x + c + y + c']
+actions = [
+    {from = [0, 0], to = [0]},
+    {from = [1, 0], to = [1]},
+]
+
+# A comparison does not change if both sides have the same term added.
+[cmp-cancel-common-addend-lhs]
+meta = {is_simplify = true}
+match.op = 'cmp'
+match.lhs = {op = '+'}
+match.rhs = {op = '+'}
+match.equal = [{l = [0, 0], r = [1, 0]}]
+tests = [
+	{from = 'c + x < c + y', to = 'x < y'},
+	{from = 'c + x > c + y', to = 'x > y'},
+]
+no_match = ['c + x < d + y', 'x + c < c + y']
+actions = [
+    {from = [0, 1], to = [0]},
+    {from = [1, 1], to = [1]},
+]
+
+# A comparison does not change if both sides have the same term added.
+[cmp-cancel-common-addend-cross-rhs-lhs]
+meta = {is_simplify = true}
+match.op = 'cmp'
+match.lhs = {op = '+'}
+match.rhs = {op = '+'}
+match.equal = [{l = [0, 1], r = [1, 0]}]
+tests = [
+	{from = 'x + c <= c + y', to = 'x <= y'},
+]
+no_match = ['x + c <= y + c', 'c + x <= c + y']
+actions = [
+    {from = [0, 0], to = [0]},
+    {from = [1, 1], to = [1]},
+]
+
+# A comparison does not change if both sides have the same term added.
+[cmp-cancel-common-addend-cross-lhs-rhs]
+meta = {is_simplify = true}
+match.op = 'cmp'
+match.lhs = {op = '+'}
+match.rhs = {op = '+'}
+match.equal = [{l = [0, 0], r = [1, 1]}]
+tests = [
+	{from = 'c + x <= y + c', to = 'x <= y'},
+]
+no_match = ['x + c <= y + c', 'c + x <= c + y']
+actions = [
+    {from = [0, 1], to = [0]},
+    {from = [1, 0], to = [1]},
+]
+
+# A comparison does not change if the same term is subtracted from both sides.
+[cmp-cancel-common-subtrahend]
+meta = {is_simplify = true}
+match.op = 'cmp'
+match.lhs = {op = '-'}
+match.rhs = {op = '-'}
+match.equal = [{l = [0, 1], r = [1, 1]}]
+tests = [
+	{from = 'x - c < y - c', to = 'x < y'},
+	{from = 'x - 3 == y - 3', to = 'x == y'},
+]
+no_match = ['x - c < y - d', 'c - x < c - y']
+actions = [
+    {from = [0, 0], to = [0]},
+    {from = [1, 0], to = [1]},
+]
+
+# Two differences from the same term compare in the other order of the
+# subtrahends: c - x < c - y is y < x.
+[cmp-cancel-common-minuend]
+meta = {is_simplify = true}
+match.op = 'cmp'
+match.lhs = {op = '-'}
+match.rhs = {op = '-'}
+match.equal = [{l = [0, 0], r = [1, 0]}]
+tests = [
+	{from = 'c - x < c - y', to = 'y < x'},
+	{from = '5 - x >= 5 - y', to = 'y >= x'},
+	{from = 'c - x == c - y', to = 'y == x'},
+]
+no_match = ['c - x < d - y', 'x - c < y - c']
+actions = [
+    {from = [0, 1], to = [0]},
+    {from = [1, 1], to = [1]},
+    {swap = [[0], [1]]},
+]
+
+# A comparison does not change if both sides have the same positive
+# coefficient.
+[cmp-cancel-positive-coefficient]
+meta = {is_simplify = true}
+match.op = 'cmp'
+match.lhs = {op = '*', lhs = {is = 'positive'}}
+match.rhs = {op = '*'}
+match.equal = [{l = [0, 0], r = [1, 0]}]
+tests = [
+	{from = '2x < 2y', to = 'x < y'},
+	{from = '3 * (x + 1) >= 3y', to = 'x + 1 >= y'},
+]
+no_match = ['2x < 3y', '0 * x < 0 * y', '-2 * x < -2 * y', 'c * x < c * y']
+actions = [
+    {from = [0, 1], to = [0]},
+    {from = [1, 1], to = [1]},
+]
+
+# Two negations compare in the other order of their operands: -x < -y is
+# y < x.
+[cmp-of-negations]
+meta = {is_simplify = true}
+match.op = 'cmp'
+match.lhs = {op = 'neg'}
+match.rhs = {op = 'neg'}
+tests = [
+	{from = '-x < -y', to = 'y < x'},
+	{from = '-x >= -y', to = 'y >= x'},
+	{from = '-x == -y', to = 'y == x'},
+]
+no_match = ['-x < y', 'x < -y']
+actions = [
+    {from = [0, 0], to = [0]},
+    {from = [1, 0], to = [1]},
+    {swap = [[0], [1]]},
+]
+
+# A difference compares with zero as the minuend compares with the
+# subtrahend: x - y < 0 is x < y.
+[cmp-difference-with-zero]
+meta = {is_simplify = true}
+match.op = 'cmp'
+match.lhs = {op = '-'}
+match.rhs = {const = '0'}
+tests = [
+	{from = 'x - y < 0', to = 'x < y'},
+	{from = 'x - y == 0', to = 'x == y'},
+	{from = 'x - 1 >= 0', to = 'x >= 1'},
+]
+no_match = ['x - y < 1', 'x + y < 0', '0 < x - y']
+actions = [
+    {from = [0, 1], to = [1]},
+    {from = [0, 0], to = [0]},
+]
+
+# Zero compares with a difference as the subtrahend compares with the
+# minuend: 0 < x - y is y < x.
+[cmp-zero-with-difference]
+meta = {is_simplify = true}
+match.op = 'cmp'
+match.lhs = {const = '0'}
+match.rhs = {op = '-'}
+tests = [
+	{from = '0 < x - y', to = 'y < x'},
+	{from = '0 == x - y', to = 'y == x'},
+]
+no_match = ['1 < x - y', 'x - y < 0']
+actions = [
+    {from = [1, 1], to = [0]},
+    {from = [1, 0], to = [1]},
+]
+
+# The logical negation of a < b is a >= b.
+[not-lt]
+meta = {is_simplify = true}
+match.op = 'neg'
+match.operand = {op = '<'}
+tests = [
+	{from = '-(x < y)', to = 'x >= y'},
+	{from = '-(x + 1 < 2y)', to = 'x + 1 >= 2y'},
+]
+no_match = ['x < y', '-(x == y)']
+[not-lt.rewrite]
+base = "1 >= 1"
+replace = [
+    [[0, 0], [0]],
+    [[0, 1], [1]],
+]
+
+# The logical negation of a <= b is a > b.
+[not-le]
+meta = {is_simplify = true}
+match.op = 'neg'
+match.operand = {op = '<='}
+tests = [
+	{from = '-(x <= y)', to = 'x > y'},
+	{from = '-(x + 1 <= 2y)', to = 'x + 1 > 2y'},
+]
+no_match = ['x <= y', '-(x == y)']
+[not-le.rewrite]
+base = "1 > 1"
+replace = [
+    [[0, 0], [0]],
+    [[0, 1], [1]],
+]
+
+# The logical negation of a > b is a <= b.
+[not-gt]
+meta = {is_simplify = true}
+match.op = 'neg'
+match.operand = {op = '>'}
+tests = [
+	{from = '-(x > y)', to = 'x <= y'},
+	{from = '-(x + 1 > 2y)', to = 'x + 1 <= 2y'},
+]
+no_match = ['x > y', '-(x == y)']
+[not-gt.rewrite]
+base = "1 <= 1"
+replace = [
+    [[0, 0], [0]],
+    [[0, 1], [1]],
+]
+
+# The logical negation of a >= b is a < b.
+[not-ge]
+meta = {is_simplify = true}
+match.op = 'neg'
+match.operand = {op = '>='}
+tests = [
+	{from = '-(x >= y)', to = 'x < y'},
+	{from = '-(x + 1 >= 2y)', to = 'x + 1 < 2y'},
+]
+no_match = ['x >= y', '-(x == y)']
+[not-ge.rewrite]
+base = "1 < 1"
+replace = [
+    [[0, 0], [0]],
+    [[0, 1], [1]],
+]

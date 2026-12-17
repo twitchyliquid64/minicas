@@ -474,3 +474,47 @@ mod min_max {
         simplifies("max(b, a) + min(a, b)", "a + b");
     }
 }
+
+mod comparisons {
+    use super::*;
+
+    #[test]
+    fn comparison_of_a_term_with_itself() {
+        simplifies("x == x", "true");
+        simplifies("x <= x", "true");
+        simplifies("x >= x", "true");
+        simplifies("x < x", "false");
+        simplifies("x > x", "false");
+        simplifies("x + 1 < 1 + x", "false");
+    }
+
+    #[test]
+    fn common_terms_cancel() {
+        simplifies("x + 2 < y + 2", "x < y");
+        simplifies("2 + x == 2 + y", "x == y");
+        simplifies("x - 3 >= y - 3", "x >= y");
+        simplifies("5 - x < 5 - y", "y < x");
+        simplifies("2x < 2y", "x < y");
+    }
+
+    #[test]
+    fn negations_reverse_the_order() {
+        simplifies("-x < -y", "y < x");
+        simplifies("-2x < -2y", "y < x");
+    }
+
+    #[test]
+    fn difference_compared_with_zero() {
+        simplifies("x - y < 0", "x < y");
+        simplifies("0 <= x - y", "y <= x");
+    }
+
+    #[test]
+    fn logical_negation_of_comparison() {
+        simplifies("-(x < y)", "x >= y");
+        simplifies("-(x <= y)", "x > y");
+        simplifies("-(x > y)", "x <= y");
+        simplifies("-(x >= y)", "x < y");
+        simplifies("--(x < y)", "x < y");
+    }
+}
