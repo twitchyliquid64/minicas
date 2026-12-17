@@ -1,4 +1,4 @@
-use crate::ast::{AstNode, EvalContext, EvalContextInterval, EvalError, NodeInner, HN};
+use crate::ast::{AstNode, EvalContext, EvalContextInterval, EvalError, HN, NodeInner};
 use crate::{Ty, TyValue};
 use itertools::Itertools;
 use num::{BigRational, CheckedDiv};
@@ -297,8 +297,8 @@ impl Binary {
 
     #[inline]
     fn eval_op(op: &BinaryOp, l: TyValue, r: TyValue) -> Result<TyValue, EvalError> {
-        use num::ToPrimitive;
         use BinaryOp::*;
+        use num::ToPrimitive;
         match (op, l, r) {
             (PlusOrMinus, _, _) => Err(EvalError::Multiple),
 

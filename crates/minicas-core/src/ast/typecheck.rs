@@ -1,6 +1,6 @@
 //! Implements typechecking of an AST.
-use crate::ast::{AstNode, Binary, BinaryOp, NodeInner, Unary, UnaryOp};
 use crate::Ty;
+use crate::ast::{AstNode, Binary, BinaryOp, NodeInner, Unary, UnaryOp};
 
 /// Describes issues with an AST due to invalid type + operation combinations.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

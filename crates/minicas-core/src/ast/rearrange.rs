@@ -1,6 +1,6 @@
 //! Implements algorithms for rearranging an equation.
-use crate::ast::{AstNode, Binary, BinaryOp, Const, NodeInner, Unary, UnaryOp};
 use crate::TyValue;
+use crate::ast::{AstNode, Binary, BinaryOp, Const, NodeInner, Unary, UnaryOp};
 
 /// An error when attempting to rearrange an equation.
 #[derive(PartialEq, Eq, Clone, Debug)]

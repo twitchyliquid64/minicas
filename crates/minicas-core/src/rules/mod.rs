@@ -213,9 +213,9 @@ impl TryFrom<RuleSpec> for Rule {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::TyValue;
     use crate::ast::BinaryOp;
     use crate::pred::PredicateOp;
-    use crate::TyValue;
     use toml::de;
 
     #[test]

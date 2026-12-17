@@ -1,14 +1,14 @@
 use nom::{
+    IResult,
     branch::alt,
     bytes::complete::tag,
     character::complete::{alpha1, digit0, digit1, multispace0, multispace1},
     combinator::{fail, map_res},
     multi::many0,
     sequence::{delimited, preceded, separated_pair},
-    IResult,
 };
 use nom_language::precedence::precedence;
-use nom_language::precedence::{binary_op, unary_op, Assoc, Operation};
+use nom_language::precedence::{Assoc, Operation, binary_op, unary_op};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ParseNode<'a> {

@@ -1,6 +1,6 @@
 //! AST types for representing a math formula.
-use crate::ty::{Ty, TyValue};
 use crate::Path;
+use crate::ty::{Ty, TyValue};
 use std::fmt;
 use std::iter::once;
 use std::ops::{Deref, DerefMut};
@@ -19,11 +19,11 @@ pub use node_piecewise::Piecewise;
 mod parse;
 
 mod ac_collect;
-pub use ac_collect::{ac_collect, AcError};
+pub use ac_collect::{AcError, ac_collect};
 mod fold;
 pub use fold::fold;
 mod typecheck;
-pub use typecheck::{typecheck, TypeError};
+pub use typecheck::{TypeError, typecheck};
 mod rearrange;
 pub use rearrange::make_subject;
 

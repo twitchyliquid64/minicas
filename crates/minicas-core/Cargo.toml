@@ -1,21 +1,14 @@
 [package]
-edition = "2021"
 name = "minicas-core"
-version = "0.0.1"
-license = "MIT OR Apache-2.0"
-
-rust-version = "1.78"
-
 description = "Core crate for minicas, a simple + smol Computer Algebra System."
-homepage = "https://github.com/twitchyliquid64/minicas"
 documentation = "https://docs.rs/minicas-core"
-repository = "https://github.com/twitchyliquid64/minicas"
-
-keywords = [
-    "algebra",
-    "equations",
-    "cas",
-]
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+homepage.workspace = true
+repository.workspace = true
+keywords.workspace = true
 
 [features]
 default = ["parsing"]

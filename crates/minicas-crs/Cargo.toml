@@ -1,28 +1,18 @@
 [package]
-edition = "2021"
 name = "minicas-crs"
-version = "0.0.1"
-license = "MIT OR Apache-2.0"
-
-rust-version = "1.78"
-
 description = "Minicas-crs, the rules library for minicas."
-homepage = "https://github.com/twitchyliquid64/minicas"
 documentation = "https://docs.rs/minicas-crs"
-repository = "https://github.com/twitchyliquid64/minicas"
-
-keywords = [
-    "algebra",
-    "equations",
-    "cas",
-]
-
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+homepage.workspace = true
+repository.workspace = true
+keywords.workspace = true
 
 [dependencies]
 minicas-core.workspace = true
 toml.workspace = true
-
-lazy_static = "1.5"
 
 [build-dependencies]
 minicas-core.workspace = true

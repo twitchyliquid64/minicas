@@ -114,8 +114,8 @@ impl TryInto<Predicate> for PredSpec {
 mod tests {
     use super::*;
     use crate::{
-        ast::{BinaryOp, UnaryOp},
         TyValue,
+        ast::{BinaryOp, UnaryOp},
     };
     use toml::de;
 

@@ -13,10 +13,10 @@
 //! assert_eq!(n, Node::try_from("10 * pow(x, 2)").unwrap());
 //! ```
 
-use lazy_static::lazy_static;
 use minicas_core::ast::{AstNode, Node};
 use minicas_core::rules::{Rule, RuleSpec};
 use std::collections::HashMap;
+use std::sync::LazyLock;
 use toml::de;
 
 include!(concat!(env!("OUT_DIR"), "/rules.rs"));
@@ -26,12 +26,12 @@ fn rules() -> HashMap<String, RuleSpec> {
     de::from_str::<HashMap<String, RuleSpec>>(RULES_SRC).unwrap()
 }
 
-lazy_static! {
-    static ref RULES: HashMap<String, Rule> = rules()
+static RULES: LazyLock<HashMap<String, Rule>> = LazyLock::new(|| {
+    rules()
         .into_iter()
-        .map(|(name, spec)| { (name, spec.try_into().unwrap()) })
-        .collect();
-}
+        .map(|(name, spec)| (name, spec.try_into().unwrap()))
+        .collect()
+});
 
 /// Iteratively applies the simplification rules to the given node until none match.
 ///
@@ -61,11 +61,7 @@ pub fn simplify(n: &mut Node, all: bool) -> Result<(), ()> {
         });
     }
 
-    if i >= 50 {
-        Err(())
-    } else {
-        Ok(())
-    }
+    if i >= 50 { Err(()) } else { Ok(()) }
 }
 
 #[cfg(test)]
