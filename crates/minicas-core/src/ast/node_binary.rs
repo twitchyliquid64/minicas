@@ -96,7 +96,7 @@ pub enum BinaryOp {
 
 impl BinaryOp {
     /// Returns true if the given not-None types are valid as operands for this operation.
-    pub fn descendant_compatible(&self, lhs: Option<Ty>, rhs: Option<Ty>) -> bool {
+    pub(crate) fn descendant_compatible(&self, lhs: Option<Ty>, rhs: Option<Ty>) -> bool {
         use BinaryOp::*;
         use Ty::*;
         match (self, lhs, rhs) {
@@ -302,7 +302,7 @@ impl Binary {
     }
 
     /// Returns the type of the value execution yields.
-    pub fn returns(&self) -> Option<Ty> {
+    pub(crate) fn returns(&self) -> Option<Ty> {
         use BinaryOp::*;
         match self.op {
             Add => self.lhs.returns(),
@@ -438,11 +438,11 @@ impl Binary {
     }
 
     /// Computes a single finite solution, if possible.
-    pub fn finite_eval<C: EvalContext + ?Sized>(&self, c: &C) -> Result<TyValue, EvalError> {
+    pub(crate) fn finite_eval<C: EvalContext + ?Sized>(&self, c: &C) -> Result<TyValue, EvalError> {
         Binary::eval_op(&self.op, self.lhs.finite_eval(c)?, self.rhs.finite_eval(c)?)
     }
 
-    pub fn eval<C: EvalContext + ?Sized>(&self, ctx: &C) -> Result<EvalIter<'_>, EvalError> {
+    pub(crate) fn eval<C: EvalContext + ?Sized>(&self, ctx: &C) -> Result<EvalIter<'_>, EvalError> {
         let (l, r) = (
             self.lhs.eval(ctx)?.collect::<Result<Vec<_>, _>>()?,
             self.rhs.eval(ctx)?.collect::<Result<Vec<_>, _>>()?,
@@ -468,7 +468,7 @@ impl Binary {
         }
     }
 
-    pub fn eval_interval<C: EvalContextInterval + ?Sized>(
+    pub(crate) fn eval_interval<C: EvalContextInterval + ?Sized>(
         &self,
         ctx: &C,
     ) -> Result<IntervalIter<'_>, EvalError> {

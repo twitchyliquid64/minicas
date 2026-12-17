@@ -19,7 +19,7 @@ impl Piecewise {
     }
 
     /// Returns the type of the constant value.
-    pub fn returns(&self) -> Option<Ty> {
+    pub(crate) fn returns(&self) -> Option<Ty> {
         self.r#else.returns()
     }
 
@@ -43,7 +43,7 @@ impl Piecewise {
     }
 
     /// Computes a single finite solution, if possible.
-    pub fn finite_eval<C: EvalContext + ?Sized>(&self, c: &C) -> Result<TyValue, EvalError> {
+    pub(crate) fn finite_eval<C: EvalContext + ?Sized>(&self, c: &C) -> Result<TyValue, EvalError> {
         for (e, cond) in self.r#if.iter() {
             match cond.finite_eval(c)? {
                 TyValue::Bool(true) => {
@@ -58,7 +58,7 @@ impl Piecewise {
         self.r#else.finite_eval(c)
     }
 
-    pub fn eval<C: EvalContext + ?Sized>(&self, ctx: &C) -> Result<EvalIter<'_>, EvalError> {
+    pub(crate) fn eval<C: EvalContext + ?Sized>(&self, ctx: &C) -> Result<EvalIter<'_>, EvalError> {
         for (e, cond) in self.r#if.iter() {
             match cond.finite_eval(ctx)? {
                 TyValue::Bool(true) => {
@@ -73,7 +73,7 @@ impl Piecewise {
         self.r#else.eval(ctx)
     }
 
-    pub fn eval_interval<C: EvalContextInterval + ?Sized>(
+    pub(crate) fn eval_interval<C: EvalContextInterval + ?Sized>(
         &self,
         ctx: &C,
     ) -> Result<IntervalIter<'_>, EvalError> {

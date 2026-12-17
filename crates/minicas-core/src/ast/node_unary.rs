@@ -11,7 +11,7 @@ pub enum UnaryOp {
 
 impl UnaryOp {
     /// Returns true if the given type is valid as an operand for this operation.
-    pub fn descendant_compatible(&self, ty: Option<Ty>) -> bool {
+    pub(crate) fn descendant_compatible(&self, ty: Option<Ty>) -> bool {
         use Ty::*;
         use UnaryOp::*;
         match (self, ty) {
@@ -63,7 +63,7 @@ impl Unary {
     }
 
     /// Returns the type of the value execution yields.
-    pub fn returns(&self) -> Option<Ty> {
+    pub(crate) fn returns(&self) -> Option<Ty> {
         self.val.returns()
     }
 
@@ -82,7 +82,10 @@ impl Unary {
     }
 
     /// Computes a single finite solution, if possible.
-    pub fn finite_eval<C: EvalContext + ?Sized>(&self, ctx: &C) -> Result<TyValue, EvalError> {
+    pub(crate) fn finite_eval<C: EvalContext + ?Sized>(
+        &self,
+        ctx: &C,
+    ) -> Result<TyValue, EvalError> {
         use UnaryOp::*;
         match self.op {
             Negate => match self.val.finite_eval(ctx)? {
@@ -99,7 +102,7 @@ impl Unary {
         }
     }
 
-    pub fn eval<C: EvalContext + ?Sized>(&self, ctx: &C) -> Result<EvalIter<'_>, EvalError> {
+    pub(crate) fn eval<C: EvalContext + ?Sized>(&self, ctx: &C) -> Result<EvalIter<'_>, EvalError> {
         use UnaryOp::*;
         let iter = self.val.eval(ctx)?;
         Ok(Box::new(iter.map(|v| match self.op {
@@ -119,7 +122,7 @@ impl Unary {
         })))
     }
 
-    pub fn eval_interval<C: EvalContextInterval + ?Sized>(
+    pub(crate) fn eval_interval<C: EvalContextInterval + ?Sized>(
         &self,
         ctx: &C,
     ) -> Result<IntervalIter<'_>, EvalError> {
