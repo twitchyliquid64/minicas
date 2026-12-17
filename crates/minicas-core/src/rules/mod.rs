@@ -1,7 +1,7 @@
 //! Defines the syntax and processing for the rules engine: used by the `minicas_crs` crate.
 
 use crate::ast::{AstNode, EvalError, Node, NodeInner};
-use crate::pred::Predicate;
+use crate::pred::{Predicate, PredicateOp};
 use serde::{Deserialize, Deserializer};
 
 mod pred_spec;
@@ -156,6 +156,10 @@ pub struct MetaSpec {
     /// necessarily a simplification, but might be a relevant form
     /// for algebraic transformations.
     pub alt_form: bool,
+    /// Indicates that the rule also matches a node with its two operands in
+    /// the other order. The operator of the rule must be commutative.
+    #[serde(default)]
+    pub commutative: bool,
 }
 
 /// Describes how a rule is specified in a rule file.
@@ -234,9 +238,31 @@ impl Rule {
     /// # Errors
     ///
     /// Returns an [ActionError] if the rule matched but its action failed.
+    ///
+    /// A commutative rule that does not match the node also tries the node
+    /// with its two operands in the other order. If that matches, the
+    /// action applies to the node with the operands in the other order.
     pub fn eval<N: AstNode + From<Node>>(&self, n: &mut N) -> Result<bool, ActionError> {
         if self.pred.matches(n) {
             self.action.apply(n)?;
+            return Ok(true);
+        }
+        let swappable = self.meta.commutative
+            && n.as_inner()
+                .as_binary()
+                .is_some_and(|b| b.op().commutative());
+        if !swappable {
+            return Ok(false);
+        }
+
+        let mut swapped = n.clone();
+        RuleActionSpec::Swap {
+            swap: (vec![0], vec![1]),
+        }
+        .apply(&mut swapped)?;
+        if self.pred.matches(&swapped) {
+            self.action.apply(&mut swapped)?;
+            *n = swapped;
             Ok(true)
         } else {
             Ok(false)
@@ -321,9 +347,15 @@ impl TryFrom<RuleSpec> for Rule {
     type Error = String;
 
     fn try_from(s: RuleSpec) -> Result<Self, Self::Error> {
+        let pred: Predicate = s.predicate.try_into()?;
+        if s.meta.commutative
+            && !matches!(pred.op, Some(PredicateOp::Binary(op)) if op.commutative())
+        {
+            return Err("a commutative rule must match a commutative operator".into());
+        }
         Ok(Self {
             meta: s.meta,
-            pred: s.predicate.try_into()?,
+            pred,
             action: s.action,
             tests: s
                 .tests
@@ -526,6 +558,74 @@ mod tests {
                 got: Box::new(Node::try_from("12").unwrap()),
                 expected: Box::new(Node::try_from("4x").unwrap()),
             })
+        );
+    }
+
+    fn commutative_rule() -> Rule {
+        de::from_str::<RuleSpec>(
+            r#"
+            meta.commutative = true
+            match.op = '+'
+            match.rhs = {const = '0'}
+            replace = {from = [0], to = []}
+            "#,
+        )
+        .unwrap()
+        .try_into()
+        .unwrap()
+    }
+
+    #[test]
+    fn commutative_rule_matches_operands_in_written_order() {
+        let mut ast = Node::try_from("x + 0").unwrap();
+        assert_eq!(commutative_rule().eval(&mut ast), Ok(true));
+        assert_eq!(ast, Node::try_from("x").unwrap());
+    }
+
+    #[test]
+    fn commutative_rule_matches_operands_in_other_order() {
+        let mut ast = Node::try_from("0 + x").unwrap();
+        assert_eq!(commutative_rule().eval(&mut ast), Ok(true));
+        assert_eq!(ast, Node::try_from("x").unwrap());
+    }
+
+    #[test]
+    fn commutative_rule_does_not_change_node_without_match() {
+        let mut ast = Node::try_from("1 + x").unwrap();
+        assert_eq!(commutative_rule().eval(&mut ast), Ok(false));
+        assert_eq!(ast, Node::try_from("1 + x").unwrap());
+    }
+
+    #[test]
+    fn rule_without_commutative_flag_matches_written_order_only() {
+        let rule: Rule = de::from_str::<RuleSpec>(
+            r#"
+            match.op = '+'
+            match.rhs = {const = '0'}
+            replace = {from = [0], to = []}
+            "#,
+        )
+        .unwrap()
+        .try_into()
+        .unwrap();
+        let mut ast = Node::try_from("0 + x").unwrap();
+        assert_eq!(rule.eval(&mut ast), Ok(false));
+    }
+
+    #[test]
+    fn commutative_rule_needs_commutative_operator() {
+        let rule: Result<Rule, _> = de::from_str::<RuleSpec>(
+            r#"
+            meta.commutative = true
+            match.op = '-'
+            replace = {from = [0], to = []}
+            "#,
+        )
+        .unwrap()
+        .try_into();
+        assert_eq!(
+            rule,
+            Err("a commutative rule must match a commutative operator".to_string())
         );
     }
 

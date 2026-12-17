@@ -137,6 +137,8 @@ The rules are TOML files in `crates/minicas-crs/rules/`. The build script of
   by its path from the matched node, as a list of operand indices.
 - `meta`: `is_simplify = true` puts the rule in the default set.
   `alt_form = true` marks an equivalent form that is not simpler.
+  `commutative = true` also matches the node with its two operands in the
+  other order. The operator must be `+`, `*`, `min` or `max`.
 - `tests`: pairs of `{from, to}` expressions. The build script makes one
   test for each rule, and the test checks each pair.
 - `no_match`: expressions that the predicate must not match. The test of the
