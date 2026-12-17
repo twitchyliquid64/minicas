@@ -1,7 +1,7 @@
 //! Defines the syntax and processing for the rules engine: used by the `minicas_crs` crate.
 
 use crate::TyValue;
-use crate::ast::{AstNode, Const, EvalError, Node, NodeInner, Unary};
+use crate::ast::{AstNode, Const, Node, NodeInner, Unary};
 use crate::pred::{Predicate, PredicateOp};
 use serde::{Deserialize, Deserializer};
 
@@ -71,13 +71,6 @@ pub enum ActionError {
     /// operand indices, as [AstNode::get] uses.
     #[error("no node at path {0:?}")]
     NoNodeAtPath(Vec<usize>),
-    /// Constant folding of the node at the path failed.
-    #[error("constant folding failed at path {path:?}")]
-    Fold {
-        path: Vec<usize>,
-        #[source]
-        source: EvalError,
-    },
 }
 
 /// Returns the descendant of `n` at `path`.
@@ -118,8 +111,7 @@ impl RuleActionSpec {
     /// # Errors
     ///
     /// Returns [ActionError::NoNodeAtPath] if a path in the action does not
-    /// name a node, and [ActionError::Fold] if constant folding fails. The
-    /// node can be partly changed when an error occurs.
+    /// name a node. The node can be partly changed when an error occurs.
     pub fn apply<N: AstNode + From<Node>>(&self, n: &mut N) -> Result<(), ActionError> {
         match self {
             Self::Replace { from, to } => {
@@ -144,10 +136,12 @@ impl RuleActionSpec {
                 }
                 for path in fold {
                     let folded = node_at_mut(&mut out, path)?;
-                    crate::ast::fold(folded).map_err(|source| ActionError::Fold {
-                        path: path.clone(),
-                        source,
-                    })?;
+                    // A constant subexpression with no value, such as `1/0`,
+                    // stays unchanged. The expression has no value there, so
+                    // the rule is still correct. `fold` folds the other
+                    // subexpressions before it returns the error, so the
+                    // error has no other information to keep.
+                    let _ = crate::ast::fold(folded);
                     negate_negative_constants(folded);
                 }
 
@@ -732,27 +726,14 @@ mod tests {
     }
 
     #[test]
-    fn action_fold_error_keeps_source() {
-        use std::error::Error;
-
+    fn fold_keeps_constant_subexpression_with_no_value() {
         let action = RuleActionSpec::Rewrite {
-            base: Node::try_from("1 / 0").unwrap(),
+            base: Node::try_from("(1 / 0) * (2 + 3)").unwrap(),
             replace: vec![],
             fold: vec![vec![]],
         };
         let mut ast = Node::try_from("x").unwrap();
-        let err = action.apply(&mut ast).unwrap_err();
-        assert_eq!(
-            err,
-            ActionError::Fold {
-                path: vec![],
-                source: EvalError::DivByZero,
-            }
-        );
-        assert_eq!(err.to_string(), "constant folding failed at path []");
-        assert_eq!(
-            err.source().map(ToString::to_string),
-            Some("division by zero".to_string())
-        );
+        assert_eq!(action.apply(&mut ast), Ok(()));
+        assert_eq!(ast, Node::try_from("(1 / 0) * 5").unwrap());
     }
 }

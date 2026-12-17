@@ -3,6 +3,12 @@ use crate::ast::{AstNode, Binary, EvalError, NodeInner, Unary};
 
 /// Performs constant folding on an AST.
 ///
+/// # Errors
+///
+/// Returns the error of the last constant subexpression that has no value,
+/// such as `1/0`. That subexpression stays unchanged, and `fold` still folds
+/// the other subexpressions.
+///
 /// ```
 /// # use minicas_core::ast::{Node, Piecewise};
 /// # use minicas_core::ast::fold;
