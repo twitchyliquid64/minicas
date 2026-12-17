@@ -3,10 +3,17 @@ use crate::TyValue;
 use crate::ast::{AstNode, Binary, BinaryOp, Const, NodeInner, Unary, UnaryOp};
 
 /// An error when attempting to rearrange an equation.
-#[derive(PartialEq, Eq, Clone, Debug)]
+#[derive(PartialEq, Eq, Clone, Debug, thiserror::Error)]
 pub enum RaiseError {
+    /// The equation contains an expression that the rearrangement does not
+    /// support.
+    #[error("the equation contains an expression that cannot be rearranged")]
     Unhandled,
+    /// The target occurs in both operands of a binary operation.
+    #[error("the target occurs in both operands of an operation")]
     BothTermsNotSupported,
+    /// The target does not occur in the equation.
+    #[error("the target does not occur in the equation")]
     TargetNotFound,
 }
 

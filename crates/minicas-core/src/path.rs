@@ -53,11 +53,11 @@ impl Path {
     pub fn push(&mut self, u: usize) {
         match self {
             Self::Opt(v, cnt) => match stuffed_val_push(*v, u) {
-                Ok(new_v) => {
+                Some(new_v) => {
                     *v = new_v;
                     *cnt += 1;
                 }
-                Err(()) => {
+                None => {
                     let mut new_v: Vec<usize> = self.iter().collect();
                     new_v.push(u);
                     *self = Self::Vec(new_v);
@@ -119,15 +119,14 @@ fn stuffed_val_full(v: &u64) -> bool {
 }
 
 #[inline(always)]
-fn stuffed_val_push(v: u64, n: usize) -> Result<u64, ()> {
-    if stuffed_val_full(&v) {
-        return Err(());
-    }
-    if n > 3 {
-        return Err(());
+/// Returns `v` with the step `n` appended, or `None` if `v` is full or `n`
+/// does not fit in the compact representation.
+fn stuffed_val_push(v: u64, n: usize) -> Option<u64> {
+    if stuffed_val_full(&v) || n > 3 {
+        return None;
     }
 
-    Ok((v << 4) | (n << 1) as u64 | if n == 0 { 1 } else { 0 })
+    Some((v << 4) | (n << 1) as u64 | if n == 0 { 1 } else { 0 })
 }
 
 #[cfg(test)]

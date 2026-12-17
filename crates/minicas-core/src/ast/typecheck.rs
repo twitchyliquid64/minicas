@@ -3,11 +3,27 @@ use crate::Ty;
 use crate::ast::{AstNode, Binary, BinaryOp, NodeInner, Unary, UnaryOp};
 
 /// Describes issues with an AST due to invalid type + operation combinations.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum TypeError {
+    /// The unary operator does not accept an operand of this type.
+    #[error("operator {0} does not accept an operand of type {ty}", ty = crate::ty::ty_name(.1))]
     UnaryIncompatible(UnaryOp, Option<Ty>),
+    /// The binary operator does not accept operands of these types.
+    #[error(
+        "operator {0} does not accept operands of type {lhs} and {rhs}",
+        lhs = crate::ty::ty_name(.1),
+        rhs = crate::ty::ty_name(.2)
+    )]
     BinaryIncompatible(BinaryOp, Option<Ty>, Option<Ty>),
+    /// The condition of a piecewise arm is not a boolean. The `usize` is the
+    /// index of the arm.
+    #[error(
+        "the condition of piecewise arm {0} has type {ty}, not bool",
+        ty = crate::ty::ty_name(.1)
+    )]
     PiecewiseCondNotBool(usize, Option<Ty>),
+    /// Two branches of a piecewise expression have different types.
+    #[error("the branches of a piecewise expression have different types: {0} and {1}")]
     PiecewiseDifferentBranchTypes(Ty, Ty),
 }
 
@@ -179,6 +195,15 @@ mod tests {
                 Ty::Bool,
                 Ty::Rational
             )),
+        );
+    }
+
+    #[test]
+    fn error_message() {
+        let err = typecheck(&Node::try_from("true + 1").unwrap()).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "operator + does not accept operands of type bool and rational"
         );
     }
 }

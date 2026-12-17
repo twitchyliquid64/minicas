@@ -14,7 +14,7 @@
 //! ```
 
 use minicas_core::ast::{AstNode, Node};
-use minicas_core::rules::{Rule, RuleSpec};
+use minicas_core::rules::{ActionError, Rule, RuleSpec};
 use std::collections::HashMap;
 use std::sync::LazyLock;
 use toml::de;
@@ -33,9 +33,34 @@ static RULES: LazyLock<HashMap<String, Rule>> = LazyLock::new(|| {
         .collect()
 });
 
+/// The maximum number of passes of the rules over the expression.
+pub const MAX_PASSES: usize = 50;
+
+/// An error from [simplify].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SimplifyError {
+    /// A rule matched, but its action failed.
+    #[error("rule `{rule}` failed")]
+    Rule {
+        rule: String,
+        #[source]
+        source: ActionError,
+    },
+    /// Rules still matched after [MAX_PASSES] passes. The rules can rewrite
+    /// the expression in a cycle.
+    #[error("rules still matched after {MAX_PASSES} passes")]
+    NoFixedPoint,
+}
+
 /// Iteratively applies the simplification rules to the given node until none match.
 ///
 /// When `all` is true, factorization and more aggressive simplification rules are additionally applied.
+///
+/// # Errors
+///
+/// Returns [SimplifyError::Rule] if the action of a rule fails, and
+/// [SimplifyError::NoFixedPoint] if rules still match after [MAX_PASSES]
+/// passes. The node can be partly simplified when an error occurs.
 ///
 /// ```
 /// # use minicas_crs::simplify;
@@ -44,34 +69,51 @@ static RULES: LazyLock<HashMap<String, Rule>> = LazyLock::new(|| {
 /// simplify(&mut n, false).unwrap();
 /// assert_eq!(n, Node::try_from("0").unwrap());
 /// ```
-// TODO: Real error type.
-// Changing the error type changes the public API. Allow the unit error until then.
-#[allow(clippy::result_unit_err)]
-pub fn simplify(n: &mut Node, all: bool) -> Result<(), ()> {
-    let (mut rule_matched, mut i) = (true, 0usize);
-    while rule_matched && i < 50 {
-        rule_matched = false;
-        i += 1;
+pub fn simplify(n: &mut Node, all: bool) -> Result<(), SimplifyError> {
+    for _ in 0..MAX_PASSES {
+        if !simplify_pass(n, all)? {
+            return Ok(());
+        }
+    }
+    Err(SimplifyError::NoFixedPoint)
+}
 
-        n.walk_mut(true, &mut |n| {
-            for rule in RULES.values() {
-                if (all && !rule.meta.alt_form) || rule.meta.is_simplify {
-                    rule_matched |= rule.eval(n).unwrap(); // TODO: dont just unwrap
+/// Applies each enabled rule once to each node of `n`. Returns true if a rule
+/// matched.
+fn simplify_pass(n: &mut Node, all: bool) -> Result<bool, SimplifyError> {
+    let mut rule_matched = false;
+    let mut error = None;
+
+    // walk_mut cannot stop a depth-first walk early. After an error, skip the
+    // remaining nodes.
+    n.walk_mut(true, &mut |n| {
+        for (name, rule) in RULES.iter() {
+            if error.is_some() {
+                break;
+            }
+            if (all && !rule.meta.alt_form) || rule.meta.is_simplify {
+                match rule.eval(n) {
+                    Ok(matched) => rule_matched |= matched,
+                    Err(source) => {
+                        error = Some(SimplifyError::Rule {
+                            rule: name.clone(),
+                            source,
+                        })
+                    }
                 }
             }
+        }
+        error.is_none()
+    });
 
-            true
-        });
-    }
-
-    if i >= 50 { Err(()) } else { Ok(()) }
+    error.map_or(Ok(rule_matched), Err)
 }
 
 #[cfg(test)]
 fn do_test_rule(name: &str) {
     let rule = RULES.get(name).expect("rule doesnt exist");
     if let Err((idx, e)) = rule.self_test() {
-        panic!("failed test at index {}: {}", idx, e);
+        panic!("failed test at index {idx}: {e}");
     }
 }
 

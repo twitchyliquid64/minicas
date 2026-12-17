@@ -1,6 +1,6 @@
 //! Defines the syntax and processing for the rules engine: used by the `minicas_crs` crate.
 
-use crate::ast::{AstNode, Node, NodeInner};
+use crate::ast::{AstNode, EvalError, Node, NodeInner};
 use crate::pred::Predicate;
 use serde::{Deserialize, Deserializer};
 
@@ -63,28 +63,56 @@ pub enum RuleActionSpec {
     Multi(Vec<Self>),
 }
 
+/// An error from applying a rule action to a node.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ActionError {
+    /// The node has no descendant at the path. The path is a list of
+    /// operand indices, as [AstNode::get] uses.
+    #[error("no node at path {0:?}")]
+    NoNodeAtPath(Vec<usize>),
+    /// Constant folding of the node at the path failed.
+    #[error("constant folding failed at path {path:?}")]
+    Fold {
+        path: Vec<usize>,
+        #[source]
+        source: EvalError,
+    },
+}
+
+/// Returns the descendant of `n` at `path`.
+fn node_at<'a, N: AstNode>(n: &'a N, path: &[usize]) -> Result<&'a NodeInner, ActionError> {
+    n.get(path.iter().copied())
+        .ok_or_else(|| ActionError::NoNodeAtPath(path.to_vec()))
+}
+
+/// Returns the descendant of `n` at `path`, as a mutable reference.
+fn node_at_mut<'a, N: AstNode>(
+    n: &'a mut N,
+    path: &[usize],
+) -> Result<&'a mut NodeInner, ActionError> {
+    n.get_mut(path.iter().copied())
+        .ok_or_else(|| ActionError::NoNodeAtPath(path.to_vec()))
+}
+
 impl RuleActionSpec {
     /// Applies the action to the given node.
-    // TODO: Real error type.
-    // Changing the error type changes the public API. Allow the unit error until then.
-    #[allow(clippy::result_unit_err)]
-    pub fn apply<N: AstNode + From<Node>>(&self, n: &mut N) -> Result<(), ()> {
+    ///
+    /// # Errors
+    ///
+    /// Returns [ActionError::NoNodeAtPath] if a path in the action does not
+    /// name a node, and [ActionError::Fold] if constant folding fails. The
+    /// node can be partly changed when an error occurs.
+    pub fn apply<N: AstNode + From<Node>>(&self, n: &mut N) -> Result<(), ActionError> {
         match self {
             Self::Replace { from, to } => {
-                let from = n.get(from.iter().copied()).ok_or(())?.clone();
-                let to = n.get_mut(to.iter().copied()).ok_or(())?;
-                *to = from;
+                let from = node_at(n, from)?.clone();
+                *node_at_mut(n, to)? = from;
             }
             Self::Swap { swap: (a, b) } => {
                 let mut tmp = NodeInner::new_const(false);
-                let a_mut = n.get_mut(a.iter().copied()).ok_or(())?;
-                std::mem::swap(&mut tmp, a_mut);
-
-                let b_mut = n.get_mut(b.iter().copied()).ok_or(())?;
-                std::mem::swap(&mut tmp, b_mut);
-
-                let a_mut = n.get_mut(a.iter().copied()).ok_or(())?;
-                std::mem::swap(&mut tmp, a_mut);
+                std::mem::swap(&mut tmp, node_at_mut(n, a)?);
+                std::mem::swap(&mut tmp, node_at_mut(n, b)?);
+                std::mem::swap(&mut tmp, node_at_mut(n, a)?);
             }
             Self::Rewrite {
                 base,
@@ -94,13 +122,15 @@ impl RuleActionSpec {
                 let mut out: N = N::from(base.clone());
 
                 for (from, to) in replace {
-                    let from = n.get(from.iter().copied()).ok_or(())?.clone();
-                    let to = out.get_mut(to.iter().copied()).ok_or(())?;
-                    *to = from;
+                    *node_at_mut(&mut out, to)? = node_at(n, from)?.clone();
                 }
                 for path in fold {
-                    let target = out.get_mut(path.iter().copied()).ok_or(())?;
-                    crate::ast::fold(target).map_err(|_| ())?;
+                    crate::ast::fold(node_at_mut(&mut out, path)?).map_err(|source| {
+                        ActionError::Fold {
+                            path: path.clone(),
+                            source,
+                        }
+                    })?;
                 }
 
                 *n = out;
@@ -167,12 +197,13 @@ pub struct Rule {
 }
 
 impl Rule {
-    /// Applies the rule to the specified node. True is returned if
-    /// the rule matched & an action was taken.
-    // TODO: Real error type.
-    // Changing the error type changes the public API. Allow the unit error until then.
-    #[allow(clippy::result_unit_err)]
-    pub fn eval<N: AstNode + From<Node>>(&self, n: &mut N) -> Result<bool, ()> {
+    /// Applies the rule to the specified node. Returns true if the rule
+    /// matched and the action was applied.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [ActionError] if the rule matched but its action failed.
+    pub fn eval<N: AstNode + From<Node>>(&self, n: &mut N) -> Result<bool, ActionError> {
         if self.pred.matches(n) {
             self.action.apply(n)?;
             Ok(true)
@@ -188,7 +219,7 @@ impl Rule {
             match self.eval(&mut n) {
                 Ok(true) => {}
                 Ok(false) => return Err((i, "predicate did not match".to_string())),
-                Err(()) => return Err((i, "evaluation failed".to_string())),
+                Err(e) => return Err((i, format!("evaluation failed: {e}"))),
             }
             if &n != to {
                 return Err((i, format!("got result {}", n)));
@@ -394,5 +425,43 @@ mod tests {
         // mess up the test result
         rule.tests[0].1 = Node::try_from("4x").unwrap();
         assert_eq!(rule.self_test(), Err((0, "got result 12".to_string())));
+    }
+
+    #[test]
+    fn action_with_missing_path_fails() {
+        let action = RuleActionSpec::Replace {
+            from: vec![5],
+            to: vec![],
+        };
+        let mut ast = Node::try_from("x + 1").unwrap();
+        assert_eq!(
+            action.apply(&mut ast),
+            Err(ActionError::NoNodeAtPath(vec![5]))
+        );
+    }
+
+    #[test]
+    fn action_fold_error_keeps_source() {
+        use std::error::Error;
+
+        let action = RuleActionSpec::Rewrite {
+            base: Node::try_from("1 / 0").unwrap(),
+            replace: vec![],
+            fold: vec![vec![]],
+        };
+        let mut ast = Node::try_from("x").unwrap();
+        let err = action.apply(&mut ast).unwrap_err();
+        assert_eq!(
+            err,
+            ActionError::Fold {
+                path: vec![],
+                source: EvalError::DivByZero,
+            }
+        );
+        assert_eq!(err.to_string(), "constant folding failed at path []");
+        assert_eq!(
+            err.source().map(ToString::to_string),
+            Some("division by zero".to_string())
+        );
     }
 }

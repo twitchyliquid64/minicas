@@ -33,17 +33,33 @@ pub use fold::fold;
 mod typecheck;
 pub use typecheck::{TypeError, typecheck};
 mod rearrange;
-pub use rearrange::make_subject;
+pub use rearrange::{RaiseError, make_subject};
 
 /// Errors that can occur when evaluating an AST.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
 pub enum EvalError {
+    /// The expression divides by zero.
+    #[error("division by zero")]
     DivByZero,
+    /// An operation that needs an integer got a value that is not an integer.
+    #[error("the value is not an integer")]
     NonInteger,
+    /// An operation got operands of types that it does not accept. The
+    /// vector holds the types of the operands.
+    #[error("the operation does not accept operands of type {}", crate::ty::ty_list(.0))]
     UnexpectedType(Vec<Ty>),
+    /// The context has no value for the variable.
+    #[error("unknown variable `{0}`")]
     UnknownIdent(String),
+    /// The expression has more than one value, for example because it
+    /// contains `±`, but the operation needs exactly one value.
+    #[error("the expression has more than one value")]
     Multiple,
+    /// An interval has no lower bound or no upper bound.
+    #[error("the interval is unbounded")]
     UnboundedInterval,
+    /// A condition is true for part of an interval and false for the rest.
+    #[error("the condition is true for only part of the interval")]
     IndeterminatePredicate,
 }
 

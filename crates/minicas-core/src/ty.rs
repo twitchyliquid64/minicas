@@ -9,6 +9,25 @@ pub enum Ty {
     Bool,
 }
 
+impl fmt::Display for Ty {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Ty::Rational => "rational",
+            Ty::Bool => "bool",
+        })
+    }
+}
+
+/// Returns the types as a comma-separated list, for error messages.
+pub(crate) fn ty_list(tys: &[Ty]) -> String {
+    tys.iter().map(Ty::to_string).collect::<Vec<_>>().join(", ")
+}
+
+/// Returns the name of the type, or "unknown" if the type is not known.
+pub(crate) fn ty_name(ty: &Option<Ty>) -> String {
+    ty.map_or_else(|| "unknown".to_string(), |ty| ty.to_string())
+}
+
 impl Ty {
     pub fn all() -> &'static [Ty] {
         &[Ty::Rational, Ty::Bool]

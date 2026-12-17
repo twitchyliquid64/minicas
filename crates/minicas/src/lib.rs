@@ -67,10 +67,10 @@ pub mod prelude {
     pub use crate::crs::simplify;
 }
 
-/// Re-exports of common algorithms.
+/// Re-exports of common algorithms and their errors.
 pub mod algs {
-    pub use crate::core::ast::{fold, make_subject};
-    pub use crate::crs::simplify;
+    pub use crate::core::ast::{EvalError, RaiseError, fold, make_subject};
+    pub use crate::crs::{SimplifyError, simplify};
 }
 
 /// Runs the examples in the README as doctests.
