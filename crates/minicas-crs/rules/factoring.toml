@@ -143,44 +143,6 @@ fold = [
     [0],
 ]
 
-[mul-with-pow-rhs-same-operand]
-match.op = '*'
-match.rhs = {op = 'pow', rhs = {op = 'const'}}
-match.equal = [{l = [0], r = [1, 0]}]
-
-tests = [
-    {from = 'x * pow(x, 2)', to = 'pow(x, 3)'},
-    {from = 'x * pow(x, 3)', to = 'pow(x, 4)'},
-]
-[mul-with-pow-rhs-same-operand.rewrite]
-base = "pow(1, 2+1)"
-replace = [
-    [[0], [0]],
-    [[1, 1], [1, 0]],
-]
-fold = [
-    [1],
-]
-[mul-with-pow-lhs-same-operand]
-match.op = '*'
-match.lhs = {op = 'pow', rhs = {op = 'const'}}
-match.equal = [{l = [0, 0], r = [1]}]
-
-tests = [
-    {from = 'pow(x, 2) * x', to = 'pow(x, 3)'},
-    {from = 'pow(x, 3) * x', to = 'pow(x, 4)'},
-]
-[mul-with-pow-lhs-same-operand.rewrite]
-base = "pow(1, 2+1)"
-replace = [
-    [[1], [0]],
-    [[0, 1], [1, 0]],
-]
-fold = [
-    [1],
-]
-
-# A sum of two products that share an operand in different positions is a product with the sum of the other operands.
 [add-mul-common-cross]
 meta = {commutative = true}
 match.op = '+'

@@ -233,3 +233,67 @@ mod factoring {
         simplifies("y*x + x", "y * x + x");
     }
 }
+
+mod powers {
+    use super::*;
+
+    #[test]
+    fn products_of_a_term_become_powers() {
+        simplifies("x * x", "pow(x, 2)");
+        simplifies("x * x * x", "pow(x, 3)");
+        simplifies("x * pow(x, 2)", "pow(x, 3)");
+        simplifies("pow(x, 2) * x", "pow(x, 3)");
+        simplifies("pow(x, 2) * pow(x, 3)", "pow(x, 5)");
+        simplifies("pow(x, 2) * pow(x, 2)", "pow(x, 4)");
+    }
+
+    #[test]
+    fn quotients_of_powers_combine() {
+        simplifies("pow(x, 5) / pow(x, 2)", "pow(x, 3)");
+        simplifies("pow(x, 2) / x", "x");
+        simplifies("pow(x, 3) / pow(x, 3)", "1");
+        simplifies("x / pow(x, 3)", "1 / pow(x, 2)");
+        simplifies("pow(x, 2) / pow(x, 5)", "1 / pow(x, 3)");
+    }
+
+    #[test]
+    fn negative_exponents_become_reciprocals() {
+        simplifies("pow(a, -1)", "1 / a");
+        simplifies("pow(a, -2)", "1 / pow(a, 2)");
+        simplifies("x * pow(x, -1)", "1");
+    }
+
+    #[test]
+    fn power_of_power() {
+        simplifies("pow(pow(x, 2), 3)", "pow(x, 6)");
+        simplifies("pow(pow(x, -1), -1)", "x");
+    }
+
+    #[test]
+    fn powers_of_zero_and_one() {
+        simplifies("pow(1, n)", "1");
+        simplifies("pow(0, 3)", "0");
+        simplifies("pow(x, 0)", "1");
+        simplifies("pow(x, 1)", "x");
+    }
+
+    #[test]
+    fn powers_of_negations() {
+        simplifies("pow(-x, 2)", "pow(x, 2)");
+        simplifies("pow(-x, 3)", "-pow(x, 3)");
+        simplifies("(-x) * (-x)", "pow(x, 2)");
+        simplifies("pow(-x, n)", "pow(-x, n)");
+    }
+
+    #[test]
+    fn power_of_product_with_coefficient() {
+        simplifies("pow(2x, 2)", "4 * pow(x, 2)");
+        simplifies("pow(3x, 3)", "27 * pow(x, 3)");
+    }
+
+    #[test]
+    fn coefficients_of_like_products_multiply() {
+        simplifies_all("5x * 2x", "10 * pow(x, 2)");
+        simplifies_all("(x * 4) * 3x", "12 * pow(x, 2)");
+    }
+}

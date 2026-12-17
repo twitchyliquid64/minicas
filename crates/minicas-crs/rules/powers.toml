@@ -1,0 +1,275 @@
+# Rules for powers.
+
+[elim-pow-1]
+meta = {is_simplify = true}
+match.op = 'pow'
+match.rhs = {const = '1'}
+tests = [
+	{from = 'pow(a, 1)', to = 'a'},
+	{from = 'pow(x + 1, 1)', to = 'x + 1'},
+]
+no_match = ['pow(a, 2)', 'pow(1, a)']
+replace.from = [0]
+replace.to = []
+
+[elim-pow-0]
+meta = {is_simplify = true}
+match.op = 'pow'
+match.rhs = {const = '0'}
+tests = [
+	{from = 'pow(a, 0)', to = '1'},
+	{from = 'pow(x * y, 0)', to = '1'},
+]
+no_match = ['pow(a, 1)', 'pow(0, a)']
+[elim-pow-0.rewrite]
+base = "1"
+replace = []
+
+# A power of one is one.
+[pow-of-one]
+meta = {is_simplify = true}
+match.op = 'pow'
+match.lhs = {const = '1'}
+tests = [
+	{from = 'pow(1, n)', to = '1'},
+	{from = 'pow(1, -2)', to = '1'},
+]
+no_match = ['pow(2, n)', 'pow(n, 1)']
+[pow-of-one.rewrite]
+base = "1"
+replace = []
+
+# A positive power of zero is zero. A negative power of zero is not defined.
+[pow-of-zero]
+meta = {is_simplify = true}
+match.op = 'pow'
+match.lhs = {const = '0'}
+match.rhs = {is = 'positive'}
+tests = [
+	{from = 'pow(0, 3)', to = '0'},
+	{from = 'pow(0, 1 + 1)', to = '0'},
+]
+no_match = ['pow(0, 0)', 'pow(0, -1)', 'pow(0, n)']
+replace.from = [0]
+replace.to = []
+
+# A product of a term with itself is the square of the term.
+[mul-same-operands]
+meta = {is_simplify = true}
+match.op = '*'
+match.lhs = {not_op = 'const'}
+match.equal = [{l = [0], r = [1]}]
+tests = [
+	{from = 'x * x', to = 'pow(x, 2)'},
+	{from = '(x + 1) * (x + 1)', to = 'pow(x + 1, 2)'},
+	{from = '|a| * |a|', to = 'pow(|a|, 2)'},
+]
+no_match = ['2 * 2', 'x * y', 'x * 2x']
+[mul-same-operands.rewrite]
+base = "pow(1, 2)"
+replace = [
+    [[0], [0]],
+]
+
+# A product of a term and a power of the term is a power of the term.
+[mul-with-pow-same-operand]
+meta = {is_simplify = true, commutative = true}
+match.op = '*'
+match.rhs = {op = 'pow'}
+match.equal = [{l = [0], r = [1, 0]}]
+tests = [
+	{from = 'x * pow(x, 2)', to = 'pow(x, 3)'},
+	{from = 'pow(x, 3) * x', to = 'pow(x, 4)'},
+	{from = 'x * pow(x, n)', to = 'pow(x, n + 1)'},
+	{from = 'x * pow(x, -1)', to = 'pow(x, 0)'},
+	{from = 'x * pow(x, -3)', to = 'pow(x, -2)'},
+]
+no_match = ['x * pow(y, 2)', 'y * pow(x, 2)']
+[mul-with-pow-same-operand.rewrite]
+base = "pow(1, 1 + 1)"
+replace = [
+    [[0], [0]],
+    [[1, 1], [1, 0]],
+]
+fold = [[1]]
+
+# A product of two powers of a term is one power of the term.
+[mul-pows-same-base]
+meta = {is_simplify = true}
+match.op = '*'
+match.lhs = {op = 'pow'}
+match.rhs = {op = 'pow'}
+match.equal = [{l = [0, 0], r = [1, 0]}]
+tests = [
+	{from = 'pow(x, 2) * pow(x, 3)', to = 'pow(x, 5)'},
+	{from = 'pow(x, m) * pow(x, n)', to = 'pow(x, m + n)'},
+	{from = 'pow(x, 2) * pow(x, -2)', to = 'pow(x, 0)'},
+]
+no_match = ['pow(x, 2) * pow(y, 2)', 'pow(x, 2) * x']
+[mul-pows-same-base.rewrite]
+base = "pow(1, 1 + 1)"
+replace = [
+    [[0, 0], [0]],
+    [[0, 1], [1, 0]],
+    [[1, 1], [1, 1]],
+]
+fold = [[1]]
+
+# A quotient of two powers of a term is one power of the term.
+[div-pows-same-base]
+meta = {is_simplify = true}
+match.op = '/'
+match.lhs = {op = 'pow'}
+match.rhs = {op = 'pow'}
+match.equal = [{l = [0, 0], r = [1, 0]}]
+tests = [
+	{from = 'pow(x, 5) / pow(x, 2)', to = 'pow(x, 3)'},
+	{from = 'pow(x, 2) / pow(x, 5)', to = 'pow(x, -3)'},
+	{from = 'pow(x, m) / pow(x, n)', to = 'pow(x, m - n)'},
+]
+no_match = ['pow(x, 2) / pow(y, 2)', 'pow(x, 2) / x']
+[div-pows-same-base.rewrite]
+base = "pow(1, 1 - 1)"
+replace = [
+    [[0, 0], [0]],
+    [[0, 1], [1, 0]],
+    [[1, 1], [1, 1]],
+]
+fold = [[1]]
+
+# A power of a term divided by the term is a power of the term.
+[div-pow-by-base]
+meta = {is_simplify = true}
+match.op = '/'
+match.lhs = {op = 'pow'}
+match.equal = [{l = [0, 0], r = [1]}]
+tests = [
+	{from = 'pow(a, 2) / a', to = 'pow(a, 1)'},
+	{from = 'pow(x + 1, 4) / (x + 1)', to = 'pow(x + 1, 3)'},
+	{from = 'pow(a, n) / a', to = 'pow(a, n - 1)'},
+]
+no_match = ['pow(a, 2) / b', 'a / pow(a, 2)']
+[div-pow-by-base.rewrite]
+base = "pow(1, 1 - 1)"
+replace = [
+    [[1], [0]],
+    [[0, 1], [1, 0]],
+]
+fold = [[1]]
+
+# A term divided by a power of the term is a power of the term.
+[div-base-by-pow]
+meta = {is_simplify = true}
+match.op = '/'
+match.rhs = {op = 'pow'}
+match.equal = [{l = [0], r = [1, 0]}]
+tests = [
+	{from = 'a / pow(a, 3)', to = 'pow(a, -2)'},
+	{from = 'a / pow(a, 0)', to = 'pow(a, 1)'},
+	{from = 'a / pow(a, n)', to = 'pow(a, 1 - n)'},
+]
+no_match = ['b / pow(a, 2)', 'pow(a, 2) / a']
+[div-base-by-pow.rewrite]
+base = "pow(1, 1 - 1)"
+replace = [
+    [[0], [0]],
+    [[1, 1], [1, 1]],
+]
+fold = [[1]]
+
+# A power of a power is one power with the product of the exponents.
+[pow-of-pow]
+meta = {is_simplify = true}
+match.op = 'pow'
+match.lhs = {op = 'pow'}
+tests = [
+	{from = 'pow(pow(x, 2), 3)', to = 'pow(x, 6)'},
+	{from = 'pow(pow(x, -1), -1)', to = 'pow(x, 1)'},
+	{from = 'pow(pow(x, m), n)', to = 'pow(x, m * n)'},
+]
+no_match = ['pow(x, 2)', 'pow(2, pow(x, 2))']
+[pow-of-pow.rewrite]
+base = "pow(1, 1 * 1)"
+replace = [
+    [[0, 0], [0]],
+    [[0, 1], [1, 0]],
+    [[1], [1, 1]],
+]
+fold = [[1]]
+
+# A negative power is the reciprocal of the positive power.
+[pow-with-negative-exponent]
+meta = {is_simplify = true}
+match.op = 'pow'
+match.rhs = {op = 'neg', operand = {is = 'positive'}}
+tests = [
+	{from = 'pow(a, -1)', to = '1 / pow(a, 1)'},
+	{from = 'pow(x + 1, -2)', to = '1 / pow(x + 1, 2)'},
+	{from = 'pow(a, -(1 + 1))', to = '1 / pow(a, 1 + 1)'},
+]
+no_match = ['pow(a, 2)', 'pow(a, -n)', 'pow(a, -0)']
+[pow-with-negative-exponent.rewrite]
+base = "1 / pow(1, 1)"
+replace = [
+    [[0], [1, 0]],
+    [[1, 0], [1, 1]],
+]
+
+# An even power of a negation is the even power of the operand.
+[pow-of-neg-even]
+meta = {is_simplify = true}
+match.op = 'pow'
+match.lhs = {op = 'neg'}
+match.rhs = {is = 'even'}
+tests = [
+	{from = 'pow(-x, 2)', to = 'pow(x, 2)'},
+	{from = 'pow(-(a + b), 4)', to = 'pow(a + b, 4)'},
+	{from = 'pow(-x, -2)', to = 'pow(x, -2)'},
+]
+no_match = ['pow(-x, 3)', 'pow(-x, n)', 'pow(x, 2)']
+[pow-of-neg-even.rewrite]
+base = "pow(1, 1)"
+replace = [
+    [[0, 0], [0]],
+    [[1], [1]],
+]
+
+# An odd power of a negation is the negation of the odd power of the operand.
+[pow-of-neg-odd]
+meta = {is_simplify = true}
+match.op = 'pow'
+match.lhs = {op = 'neg'}
+match.rhs = {is = 'odd'}
+tests = [
+	{from = 'pow(-x, 3)', to = '-pow(x, 3)'},
+	{from = 'pow(-(a + b), 1)', to = '-pow(a + b, 1)'},
+	{from = 'pow(-x, -1)', to = '-pow(x, -1)'},
+]
+no_match = ['pow(-x, 2)', 'pow(-x, n)', 'pow(x, 3)']
+[pow-of-neg-odd.rewrite]
+base = "-pow(1, 1)"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1], [0, 1]],
+]
+
+# A positive integer power of a product with a constant coefficient has the power of the coefficient as its coefficient.
+[pow-of-coefficient-product]
+meta = {is_simplify = true}
+match.op = 'pow'
+match.lhs = {op = '*', lhs = {op = 'const'}}
+match.rhs = {is = ['integer', 'positive']}
+tests = [
+	{from = 'pow(2x, 2)', to = '4 * pow(x, 2)'},
+	{from = 'pow(0.5 * (x + y), 3)', to = '0.125 * pow(x + y, 3)'},
+]
+no_match = ['pow(2x, -1)', 'pow(2x, n)', 'pow(x * 2, 2)', 'pow(2x, 0.5)']
+[pow-of-coefficient-product.rewrite]
+base = "pow(1, 1) * pow(1, 1)"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1], [0, 1]],
+    [[0, 1], [1, 0]],
+    [[1], [1, 1]],
+]
+fold = [[0]]
