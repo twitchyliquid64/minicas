@@ -139,6 +139,8 @@ The rules are TOML files in `crates/minicas-crs/rules/`. The build script of
   `alt_form = true` marks an equivalent form that is not simpler.
 - `tests`: pairs of `{from, to}` expressions. The build script makes one
   test for each rule, and the test checks each pair.
+- `no_match`: expressions that the predicate must not match. The test of the
+  rule checks each expression.
 
 ```toml
 [elim-negation-of-negation]

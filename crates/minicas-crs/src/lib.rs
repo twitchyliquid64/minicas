@@ -112,8 +112,8 @@ fn simplify_pass(n: &mut Node, all: bool) -> Result<bool, SimplifyError> {
 #[cfg(test)]
 fn do_test_rule(name: &str) {
     let rule = RULES.get(name).expect("rule doesnt exist");
-    if let Err((idx, e)) = rule.self_test() {
-        panic!("failed test at index {idx}: {e}");
+    if let Err(e) = rule.self_test() {
+        panic!("{e}");
     }
 }
 

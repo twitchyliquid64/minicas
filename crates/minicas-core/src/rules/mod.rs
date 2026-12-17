@@ -178,6 +178,10 @@ pub struct RuleSpec {
 
     #[serde(default)]
     pub tests: Vec<TestSpec>,
+
+    /// Expressions that the predicate of the rule must not match.
+    #[serde(default)]
+    pub no_match: Vec<String>,
 }
 
 /// Describes the schema for a rule file.
@@ -187,6 +191,32 @@ pub struct RuleFileSpec {
     pub rules: Vec<RuleSpec>,
 }
 
+/// An error from [Rule::self_test]. The index is the position of the test
+/// in its list.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SelfTestError {
+    /// The predicate did not match the expression of a test.
+    #[error("test {index}: the predicate did not match")]
+    NoMatch { index: usize },
+    /// The predicate matched, but the action failed.
+    #[error("test {index}: the action failed")]
+    Action {
+        index: usize,
+        #[source]
+        source: ActionError,
+    },
+    /// The result of the rule is not the expected expression.
+    #[error("test {index}: the result is `{got}`, not `{expected}`")]
+    WrongResult {
+        index: usize,
+        got: Box<Node>,
+        expected: Box<Node>,
+    },
+    /// The predicate matched an expression in the `no_match` list.
+    #[error("no_match test {index}: the predicate matched")]
+    UnexpectedMatch { index: usize },
+}
+
 /// An AST update rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rule {
@@ -194,6 +224,7 @@ pub struct Rule {
     pred: Predicate,
     action: RuleActionSpec,
     tests: Vec<(Node, Node)>,
+    no_match: Vec<Node>,
 }
 
 impl Rule {
@@ -212,20 +243,77 @@ impl Rule {
         }
     }
 
-    /// Run the self tests.
-    pub fn self_test(&self) -> Result<(), (usize, String)> {
-        for (i, (from, to)) in self.tests.iter().enumerate() {
-            let mut n = from.clone();
-            match self.eval(&mut n) {
-                Ok(true) => {}
-                Ok(false) => return Err((i, "predicate did not match".to_string())),
-                Err(e) => return Err((i, format!("evaluation failed: {e}"))),
+    /// Returns the tests of the rule. Each test is an expression and the
+    /// expected result of one application of the rule.
+    ///
+    /// ```
+    /// # use minicas_core::rules::{Rule, RuleSpec};
+    /// # use minicas_core::ast::Node;
+    /// let rule: Rule = toml::de::from_str::<RuleSpec>(
+    ///     "match.op = 'neg'\n\
+    ///      match.lhs = {op = 'neg'}\n\
+    ///      replace = {from = [0, 0], to = []}\n\
+    ///      tests = [{from = '--a', to = 'a'}]",
+    /// )
+    /// .unwrap()
+    /// .try_into()
+    /// .unwrap();
+    /// assert_eq!(
+    ///     rule.tests(),
+    ///     &[(Node::try_from("--a").unwrap(), Node::try_from("a").unwrap())]
+    /// );
+    /// ```
+    pub fn tests(&self) -> &[(Node, Node)] {
+        &self.tests
+    }
+
+    /// Runs the tests of the rule. Each test applies the rule once to an
+    /// expression and compares the result with the expected expression.
+    /// Each `no_match` test checks that the predicate does not match the
+    /// expression.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [SelfTestError] for the first test that fails.
+    ///
+    /// ```
+    /// # use minicas_core::rules::{Rule, RuleSpec, SelfTestError};
+    /// let rule: Rule = toml::de::from_str::<RuleSpec>(
+    ///     "match.op = 'neg'\n\
+    ///      match.lhs = {op = 'neg'}\n\
+    ///      replace = {from = [0, 0], to = []}\n\
+    ///      tests = [{from = '--a', to = 'a'}]\n\
+    ///      no_match = ['-a', '--a']",
+    /// )
+    /// .unwrap()
+    /// .try_into()
+    /// .unwrap();
+    /// assert_eq!(rule.self_test(), Err(SelfTestError::UnexpectedMatch { index: 1 }));
+    /// ```
+    pub fn self_test(&self) -> Result<(), SelfTestError> {
+        self.tests
+            .iter()
+            .enumerate()
+            .try_for_each(|(index, (from, to))| {
+                let mut n = from.clone();
+                match self.eval(&mut n) {
+                    Ok(true) if &n == to => Ok(()),
+                    Ok(true) => Err(SelfTestError::WrongResult {
+                        index,
+                        got: Box::new(n),
+                        expected: Box::new(to.clone()),
+                    }),
+                    Ok(false) => Err(SelfTestError::NoMatch { index }),
+                    Err(source) => Err(SelfTestError::Action { index, source }),
+                }
+            })?;
+        self.no_match.iter().enumerate().try_for_each(|(index, n)| {
+            if self.pred.matches(n) {
+                Err(SelfTestError::UnexpectedMatch { index })
+            } else {
+                Ok(())
             }
-            if &n != to {
-                return Err((i, format!("got result {}", n)));
-            }
-        }
-        Ok(())
+        })
     }
 }
 
@@ -242,6 +330,11 @@ impl TryFrom<RuleSpec> for Rule {
                 .into_iter()
                 .map(<TestSpec as TryInto<(Node, Node)>>::try_into)
                 .collect::<Result<Vec<(Node, Node)>, String>>()?,
+            no_match: s
+                .no_match
+                .iter()
+                .map(|e| Node::try_from(e.as_str()))
+                .collect::<Result<Vec<Node>, String>>()?,
         })
     }
 }
@@ -288,6 +381,7 @@ mod tests {
                     from: "12 / 1".to_string(),
                     to: "12".to_string(),
                 }],
+                no_match: vec![],
             })
         );
     }
@@ -331,6 +425,7 @@ mod tests {
                     Node::try_from("12 / 1").unwrap(),
                     Node::try_from("12").unwrap()
                 ),],
+                no_match: vec![],
             })
         );
     }
@@ -424,7 +519,62 @@ mod tests {
 
         // mess up the test result
         rule.tests[0].1 = Node::try_from("4x").unwrap();
-        assert_eq!(rule.self_test(), Err((0, "got result 12".to_string())));
+        assert_eq!(
+            rule.self_test(),
+            Err(SelfTestError::WrongResult {
+                index: 0,
+                got: Box::new(Node::try_from("12").unwrap()),
+                expected: Box::new(Node::try_from("4x").unwrap()),
+            })
+        );
+    }
+
+    #[test]
+    fn selftest_no_match() {
+        let rule: Rule = de::from_str::<RuleSpec>(
+            r#"
+            match.op = '/'
+            match.rhs = {const = '1'}
+            replace = {from = [0], to = []}
+            no_match = ['12 / 2', 'x']
+            "#,
+        )
+        .unwrap()
+        .try_into()
+        .unwrap();
+        assert_eq!(rule.self_test(), Ok(()));
+
+        let rule: Rule = de::from_str::<RuleSpec>(
+            r#"
+            match.op = '/'
+            match.rhs = {const = '1'}
+            replace = {from = [0], to = []}
+            no_match = ['12 / 2', 'x / 1']
+            "#,
+        )
+        .unwrap()
+        .try_into()
+        .unwrap();
+        assert_eq!(
+            rule.self_test(),
+            Err(SelfTestError::UnexpectedMatch { index: 1 })
+        );
+    }
+
+    #[test]
+    fn selftest_reports_missing_match() {
+        let rule: Rule = de::from_str::<RuleSpec>(
+            r#"
+            match.op = '/'
+            match.rhs = {const = '1'}
+            replace = {from = [0], to = []}
+            tests = [{from = '12 / 1', to = '12'}, {from = 'x', to = 'x'}]
+            "#,
+        )
+        .unwrap()
+        .try_into()
+        .unwrap();
+        assert_eq!(rule.self_test(), Err(SelfTestError::NoMatch { index: 1 }));
     }
 
     #[test]
