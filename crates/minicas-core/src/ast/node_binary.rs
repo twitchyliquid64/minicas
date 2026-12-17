@@ -3,8 +3,62 @@ use crate::ast::{
 };
 use crate::{Ty, TyValue};
 use itertools::Itertools;
-use num::{BigRational, CheckedDiv};
+use num::{BigInt, BigRational, CheckedDiv};
 use std::fmt;
+
+/// Returns the real `index`-th root of `value`.
+///
+/// The result is exact if the numerator and the denominator of `value` are
+/// perfect powers. Otherwise the result is the nearest `f64` value.
+///
+/// # Errors
+///
+/// Returns [EvalError::DivByZero] if `index` is zero, or if `index` is
+/// negative and `value` is zero. Returns [EvalError::NoRealValue] if `value`
+/// is negative and `index` is even. Returns [EvalError::Overflow] if `value`
+/// is too large for an `f64`.
+fn real_root(value: &BigRational, index: &BigInt) -> Result<BigRational, EvalError> {
+    use num::{Integer, Signed, ToPrimitive, Zero};
+
+    if index.is_zero() {
+        return Err(EvalError::DivByZero);
+    }
+    if index.is_negative() {
+        // A root with a negative index is the reciprocal of the root with the
+        // positive index.
+        let root = real_root(value, &-index)?;
+        return if root.is_zero() {
+            Err(EvalError::DivByZero)
+        } else {
+            Ok(root.recip())
+        };
+    }
+    if value.is_negative() {
+        // An odd root of a negative number is the negation of the root of
+        // its absolute value. An even root of a negative number is not real.
+        return if index.is_odd() {
+            real_root(&-value, index).map(|root| -root)
+        } else {
+            Err(EvalError::NoRealValue)
+        };
+    }
+
+    let exact = index.to_u32().and_then(|n| {
+        let (numer, denom) = (value.numer().nth_root(n), value.denom().nth_root(n));
+        (num::pow(numer.clone(), n as usize) == *value.numer()
+            && num::pow(denom.clone(), n as usize) == *value.denom())
+        .then(|| BigRational::new(numer, denom))
+    });
+    match exact {
+        Some(root) => Ok(root),
+        None => value
+            .to_f64()
+            .zip(index.to_f64())
+            .map(|(v, n)| v.powf(n.recip()))
+            .and_then(BigRational::from_float)
+            .ok_or(EvalError::Overflow),
+    }
+}
 
 /// CmpOp enumerations binary operations which compare values.
 ///
@@ -293,7 +347,6 @@ impl Binary {
     #[inline]
     fn eval_op(op: &BinaryOp, l: TyValue, r: TyValue) -> Result<TyValue, EvalError> {
         use BinaryOp::*;
-        use num::ToPrimitive;
         match (op, l, r) {
             (PlusOrMinus, _, _) => Err(EvalError::Multiple),
 
@@ -313,18 +366,20 @@ impl Binary {
             (Div, lv, rv) => Err(EvalError::UnexpectedType(vec![lv.ty(), rv.ty()])),
 
             (Pow, TyValue::Rational(l), TyValue::Rational(r)) => {
-                if r.is_integer() {
-                    use num::traits::Pow;
-                    Ok(TyValue::Rational(l.pow(r.numer())))
-                } else {
+                use num::{Signed, Zero, traits::Pow};
+                if !r.is_integer() {
                     Err(EvalError::NonInteger)
+                } else if l.is_zero() && r.is_negative() {
+                    // A negative power of zero is a division by zero.
+                    Err(EvalError::DivByZero)
+                } else {
+                    Ok(TyValue::Rational(l.pow(r.numer())))
                 }
             }
             (Pow, lv, rv) => Err(EvalError::UnexpectedType(vec![lv.ty(), rv.ty()])),
             (Root, TyValue::Rational(l), TyValue::Rational(r)) => {
                 if r.is_integer() {
-                    let res = l.to_f64().unwrap().powf(r.to_f64().unwrap().recip());
-                    Ok(res.into())
+                    real_root(&l, r.numer()).map(TyValue::Rational)
                 } else {
                     Err(EvalError::NonInteger)
                 }

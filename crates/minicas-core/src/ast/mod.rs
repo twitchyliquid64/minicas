@@ -61,6 +61,13 @@ pub enum EvalError {
     /// A condition is true for part of an interval and false for the rest.
     #[error("the condition is true for only part of the interval")]
     IndeterminatePredicate,
+    /// The expression has no real value, for example an even root of a
+    /// negative number.
+    #[error("the expression has no real value")]
+    NoRealValue,
+    /// A value is too large to represent.
+    #[error("the value is too large to represent")]
+    Overflow,
 }
 
 /// Context that needs to be provided for evaluation.
@@ -1063,6 +1070,59 @@ mod tests {
                 .finite_eval(&vec![("x", 1.into()), ("y", 4.into())]),
             Ok(4.into()),
         );
+    }
+
+    /// Evaluates the expression with no variables.
+    fn eval_const(s: &str) -> Result<TyValue, EvalError> {
+        Node::try_from(s).unwrap().finite_eval(&())
+    }
+
+    #[test]
+    fn root_of_perfect_power_is_exact() {
+        assert_eq!(eval_const("root(8, 3)"), Ok(2.into()));
+        assert_eq!(eval_const("root(27, 3)"), Ok(3.into()));
+        assert_eq!(eval_const("sqrt(4 / 9)"), Ok(eval_const("2 / 3").unwrap()));
+        assert_eq!(eval_const("root(1, 7)"), Ok(1.into()));
+        assert_eq!(eval_const("root(0, 2)"), Ok(0.into()));
+    }
+
+    #[test]
+    fn root_of_other_value_is_approximate() {
+        use num::ToPrimitive;
+        let TyValue::Rational(r) = eval_const("sqrt(2)").unwrap() else {
+            panic!("sqrt(2) is not a rational value");
+        };
+        assert!((r.to_f64().unwrap() - std::f64::consts::SQRT_2).abs() < 1e-12);
+    }
+
+    #[test]
+    fn odd_root_of_negative_value_is_negative() {
+        assert_eq!(eval_const("root(-8, 3)"), Ok(eval_const("-2").unwrap()));
+        assert_eq!(eval_const("root(-1, 5)"), Ok(eval_const("-1").unwrap()));
+    }
+
+    #[test]
+    fn even_root_of_negative_value_is_not_real() {
+        assert_eq!(eval_const("sqrt(-4)"), Err(EvalError::NoRealValue));
+        assert_eq!(eval_const("root(-1, 4)"), Err(EvalError::NoRealValue));
+    }
+
+    #[test]
+    fn root_with_negative_index_is_reciprocal() {
+        assert_eq!(eval_const("root(8, -3)"), Ok(eval_const("1 / 2").unwrap()));
+        assert_eq!(eval_const("root(0, -3)"), Err(EvalError::DivByZero));
+    }
+
+    #[test]
+    fn root_with_index_zero_fails() {
+        assert_eq!(eval_const("root(8, 0)"), Err(EvalError::DivByZero));
+    }
+
+    #[test]
+    fn negative_power_of_zero_fails() {
+        assert_eq!(eval_const("pow(0, -1)"), Err(EvalError::DivByZero));
+        assert_eq!(eval_const("pow(0, 0)"), Ok(1.into()));
+        assert_eq!(eval_const("pow(2, -1)"), Ok(eval_const("1 / 2").unwrap()));
     }
 
     #[test]
