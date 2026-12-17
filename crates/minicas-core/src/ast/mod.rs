@@ -31,7 +31,7 @@ mod collect;
 pub use collect::{Side, Sign, collect_like_terms, product_factors, sum_terms};
 mod fold;
 mod print;
-pub use fold::fold;
+pub use fold::{FoldError, fold};
 mod typecheck;
 pub use typecheck::{TypeError, typecheck};
 mod rearrange;

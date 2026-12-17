@@ -1,23 +1,52 @@
-//! Implements constant folding/propagation of an AST.
+//! Implements constant folding of an expression.
 use crate::ast::{Binary, EvalError, Node, Order, Unary};
 
-/// Performs constant folding on an AST.
+/// An error from [fold]. It holds the error of each constant subexpression
+/// that has no value, such as `1/0`, in post-order.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
+#[error("{count} constant subexpressions have no value", count = self.errors().count())]
+pub struct FoldError {
+    #[source]
+    first: EvalError,
+    rest: Vec<EvalError>,
+}
+
+impl FoldError {
+    /// Returns the error of the first constant subexpression that has no
+    /// value.
+    pub fn first(&self) -> &EvalError {
+        &self.first
+    }
+
+    /// Returns the error of each constant subexpression that has no value,
+    /// in post-order.
+    pub fn errors(&self) -> impl Iterator<Item = &EvalError> {
+        std::iter::once(&self.first).chain(&self.rest)
+    }
+}
+
+/// Replaces each constant subexpression with its value.
 ///
 /// # Errors
 ///
-/// Returns the error of the last constant subexpression that has no value,
-/// such as `1/0`. That subexpression stays unchanged, and `fold` still folds
+/// Returns a [FoldError] if some constant subexpressions have no value,
+/// such as `1/0`. Those subexpressions stay unchanged, and `fold` still folds
 /// the other subexpressions.
 ///
 /// ```
-/// # use minicas_core::ast::{Node, Piecewise};
-/// # use minicas_core::ast::fold;
-/// let mut n = Node::try_from("2 + 3").unwrap();
-/// assert_eq!(fold(&mut n), Ok(()),);
-/// assert_eq!(n, Node::try_from("5").unwrap());
+/// # use minicas_core::ast::{EvalError, Node, fold};
+/// let mut n: Node = "x + 2 * 3".parse().unwrap();
+/// assert_eq!(fold(&mut n), Ok(()));
+/// assert_eq!(n, "x + 6".parse().unwrap());
+///
+/// let mut n: Node = "1 / 0 + 2 * 3 + 2 / 0".parse().unwrap();
+/// let error = fold(&mut n).unwrap_err();
+/// assert_eq!(error.errors().count(), 2);
+/// assert_eq!(error.first(), &EvalError::DivByZero);
+/// assert_eq!(n, "1 / 0 + 6 + 2 / 0".parse().unwrap());
 /// ```
-pub fn fold(n: &mut Node) -> Result<(), EvalError> {
-    let mut err = Ok(());
+pub fn fold(n: &mut Node) -> Result<(), FoldError> {
+    let mut errors = Vec::new();
     n.walk_mut(Order::Post, &mut |n| {
         let is_const_expr = match n {
             Node::Unary(Unary { val, .. }) => val.as_const().is_some(),
@@ -29,25 +58,28 @@ pub fn fold(n: &mut Node) -> Result<(), EvalError> {
                     .all(|e| e.0.as_const().is_some() && e.1.as_const().is_some())
                     && p.else_branch().as_const().is_some()
             }
-
             Node::Const(_) | Node::Var(_) => false,
         };
-
-        if is_const_expr {
-            match n.finite_eval(&()) {
-                Ok(v) => {
-                    *n = Node::constant(v);
-                }
-                // Ignore multiple, just means we cant simplify in this case
-                Err(EvalError::Multiple) => {}
-                Err(e) => {
-                    err = Err(e);
-                }
-            }
+        if !is_const_expr {
+            return;
+        }
+        match n.finite_eval(&()) {
+            Ok(v) => *n = Node::constant(v),
+            // An expression with more than one value, such as `1 ± 1`, has
+            // no single constant. It stays unchanged, and it is not an error.
+            Err(EvalError::Multiple) => {}
+            Err(e) => errors.push(e),
         }
     });
 
-    err
+    let mut errors = errors.into_iter();
+    match errors.next() {
+        None => Ok(()),
+        Some(first) => Err(FoldError {
+            first,
+            rest: errors.collect(),
+        }),
+    }
 }
 
 #[cfg(test)]
