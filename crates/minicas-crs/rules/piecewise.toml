@@ -1,0 +1,122 @@
+# Rules for piecewise functions. A piecewise function with n arms has the
+# body of arm i at index 2i, the condition of arm i at index 2i + 1 and the
+# otherwise value at index 2n.
+
+# A piecewise function with the condition `true` in the first arm is the
+# body of the first arm.
+[piecewise-first-arm-true]
+meta = {is_simplify = true}
+match.op = 'piecewise'
+match.children = [{}, {const = 'true'}]
+tests = [
+	{from = '{a if true; otherwise b}', to = 'a'},
+	{from = '{a if true; b if x > 0; otherwise c}', to = 'a'},
+]
+no_match = ['{a if x > 0; otherwise b}', '{a if x > 0; b if true; otherwise c}', '{a if false; otherwise b}']
+replace.from = [0]
+replace.to = []
+
+# A piecewise function with one arm and the condition `false` is the
+# otherwise value.
+[piecewise-only-arm-false]
+meta = {is_simplify = true}
+match.op = 'piecewise'
+match.num_arms = 2
+match.children = [{}, {const = 'false'}]
+tests = [
+	{from = '{a if false; otherwise b}', to = 'b'},
+	{from = '{x + 1 if false; otherwise 2x}', to = '2x'},
+]
+no_match = ['{a if true; otherwise b}', '{a if false; b if x > 0; otherwise c}']
+replace.from = [2]
+replace.to = []
+
+# An arm with the condition `false` never applies, so the piecewise function
+# does not need it.
+[piecewise-two-arms-first-false]
+meta = {is_simplify = true}
+match.op = 'piecewise'
+match.num_arms = 4
+match.children = [{}, {const = 'false'}]
+tests = [
+	{from = '{a if false; b if x > 0; otherwise c}', to = '{b if x > 0; otherwise c}'},
+]
+no_match = ['{a if false; otherwise b}', '{a if x > 0; b if false; otherwise c}']
+[piecewise-two-arms-first-false.rewrite]
+base = "{0 if true; otherwise 0}"
+replace = [
+    [[2], [0]],
+    [[3], [1]],
+    [[4], [2]],
+]
+
+# An arm with the condition `false` never applies, so the piecewise function
+# does not need it.
+[piecewise-two-arms-second-false]
+meta = {is_simplify = true}
+match.op = 'piecewise'
+match.num_arms = 4
+match.children = [{}, {}, {}, {const = 'false'}]
+tests = [
+	{from = '{a if x > 0; b if false; otherwise c}', to = '{a if x > 0; otherwise c}'},
+]
+no_match = ['{a if x > 0; b if x < 0; otherwise c}', '{a if false; b if x > 0; otherwise c}']
+[piecewise-two-arms-second-false.rewrite]
+base = "{0 if true; otherwise 0}"
+replace = [
+    [[0], [0]],
+    [[1], [1]],
+    [[4], [2]],
+]
+
+# If the condition of the second arm is `true`, the otherwise value never
+# applies and the second arm takes its place.
+[piecewise-two-arms-second-true]
+meta = {is_simplify = true}
+match.op = 'piecewise'
+match.num_arms = 4
+match.children = [{}, {}, {}, {const = 'true'}]
+tests = [
+	{from = '{a if x > 0; b if true; otherwise c}', to = '{a if x > 0; otherwise b}'},
+]
+no_match = ['{a if x > 0; b if x < 0; otherwise c}', '{a if true; b if x > 0; otherwise c}']
+[piecewise-two-arms-second-true.rewrite]
+base = "{0 if true; otherwise 0}"
+replace = [
+    [[0], [0]],
+    [[1], [1]],
+    [[2], [2]],
+]
+
+# A piecewise function with the same value in each case is that value.
+[piecewise-only-arm-same-as-otherwise]
+meta = {is_simplify = true}
+match.op = 'piecewise'
+match.num_arms = 2
+match.equal = [{l = [0], r = [2]}]
+tests = [
+	{from = '{x if x > 0; otherwise x}', to = 'x'},
+	{from = '{2a if a < b; otherwise 2a}', to = '2a'},
+]
+no_match = ['{x if x > 0; otherwise -x}', '{x if x > 0; x if x < 0; otherwise x}']
+replace.from = [2]
+replace.to = []
+
+# The last arm does not change the value if its body is the otherwise value.
+[piecewise-last-arm-same-as-otherwise]
+meta = {is_simplify = true}
+match.op = 'piecewise'
+match.num_arms = 4
+match.equal = [{l = [2], r = [4]}]
+tests = [
+	{from = '{a if x > 0; b if x < 0; otherwise b}', to = '{a if x > 0; otherwise b}'},
+	{from = '{1 if x > 0; 1 if x < 0; otherwise 1}', to = '{1 if x > 0; otherwise 1}'},
+]
+no_match = ['{a if x > 0; b if x < 0; otherwise c}', '{b if x > 0; a if x < 0; otherwise b}']
+[piecewise-last-arm-same-as-otherwise.rewrite]
+base = "{0 if true; otherwise 0}"
+replace = [
+    [[0], [0]],
+    [[1], [1]],
+    [[4], [2]],
+]

@@ -518,3 +518,54 @@ mod comparisons {
         simplifies("--(x < y)", "x < y");
     }
 }
+
+mod piecewise {
+    use super::*;
+
+    #[test]
+    fn arm_with_constant_condition() {
+        simplifies("{1 if true; otherwise 2}", "1");
+        simplifies("{1 if false; otherwise 2}", "2");
+        simplifies(
+            "{1 if false; 2 if x > 0; otherwise 3}",
+            "{2 if x > 0; otherwise 3}",
+        );
+        simplifies(
+            "{1 if x > 0; 2 if false; otherwise 3}",
+            "{1 if x > 0; otherwise 3}",
+        );
+        simplifies(
+            "{1 if x > 0; 2 if true; otherwise 3}",
+            "{1 if x > 0; otherwise 2}",
+        );
+    }
+
+    #[test]
+    fn condition_that_simplifies_to_a_constant() {
+        simplifies("{1 if x < x; otherwise 2}", "2");
+        simplifies("{1 if x == x; otherwise 2}", "1");
+        simplifies(
+            "{1 if x < x; 2 if x > 0; otherwise 3}",
+            "{2 if x > 0; otherwise 3}",
+        );
+        simplifies(
+            "{1 if x > 0; 2 if x <= x; otherwise 3}",
+            "{1 if x > 0; otherwise 2}",
+        );
+    }
+
+    #[test]
+    fn arms_with_the_same_value() {
+        simplifies("{x if x > 0; otherwise x}", "x");
+        simplifies(
+            "{1 if x > 0; 2 if x < 0; otherwise 2}",
+            "{1 if x > 0; otherwise 2}",
+        );
+        simplifies("{1 if x > 0; 1 if x < 0; otherwise 1}", "1");
+    }
+
+    #[test]
+    fn alternative_forms_are_not_in_the_default_set() {
+        simplifies("{-x if x < 0; otherwise x}", "{-x if x < 0; otherwise x}");
+    }
+}
