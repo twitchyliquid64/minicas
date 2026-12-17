@@ -3,7 +3,7 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
-use minicas_core::rules::RuleSpec;
+use minicas_core::rules::{Rule, RuleSpec};
 use std::collections::{BTreeMap, BTreeSet};
 use toml::de;
 
@@ -36,7 +36,10 @@ fn main() {
                     out.write_all(&data).unwrap();
                     out.write_all(b"\n").unwrap();
 
-                    for name in rules.keys() {
+                    for (name, spec) in rules {
+                        if let Err(e) = Rule::try_from(spec) {
+                            println!("cargo::error=Rule {name} is not valid: {e}");
+                        }
                         if !rule_names.insert(name.clone()) {
                             println!("cargo::error=Duplicate rule with name {name}");
                         }

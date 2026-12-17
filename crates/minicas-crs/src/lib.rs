@@ -15,7 +15,7 @@
 
 use minicas_core::ast::{AstNode, Node};
 use minicas_core::rules::{ActionError, Rule, RuleSpec};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::LazyLock;
 use toml::de;
 
@@ -25,14 +25,22 @@ include!(concat!(env!("OUT_DIR"), "/rules.rs"));
 mod numeric;
 
 /// Returns all CRS rules.
-fn rules() -> HashMap<String, RuleSpec> {
-    de::from_str::<HashMap<String, RuleSpec>>(RULES_SRC).unwrap()
+fn rules() -> BTreeMap<String, RuleSpec> {
+    de::from_str::<BTreeMap<String, RuleSpec>>(RULES_SRC)
+        .expect("build.rs checks that each rule file parses")
 }
 
-static RULES: LazyLock<HashMap<String, Rule>> = LazyLock::new(|| {
+/// The rules, in order of name. A fixed order makes the result of
+/// [simplify] the same in each process.
+static RULES: LazyLock<BTreeMap<String, Rule>> = LazyLock::new(|| {
     rules()
         .into_iter()
-        .map(|(name, spec)| (name, spec.try_into().unwrap()))
+        .map(|(name, spec)| {
+            let rule = spec
+                .try_into()
+                .expect("build.rs checks that each rule spec converts to a rule");
+            (name, rule)
+        })
         .collect()
 });
 
