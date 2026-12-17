@@ -199,3 +199,37 @@ mod like_terms {
         simplifies("(a - b) - a", "-b");
     }
 }
+
+mod factoring {
+    use super::*;
+
+    #[test]
+    fn common_operand_in_the_same_position() {
+        simplifies_all("a*x + b*x", "(a + b) * x");
+        simplifies_all("x*a + x*b", "(a + b) * x");
+        simplifies_all("a*x - b*x", "(a - b) * x");
+    }
+
+    #[test]
+    fn common_operand_in_different_positions() {
+        simplifies_all("a*x + x*b", "(a + b) * x");
+        simplifies_all("x*a + b*x", "(b + a) * x");
+        simplifies_all("a*x - x*b", "(a - b) * x");
+        simplifies_all("x*a - b*x", "(a - b) * x");
+    }
+
+    #[test]
+    fn product_and_its_operand() {
+        simplifies_all("y*x + x", "(y + 1) * x");
+        simplifies_all("x + x*y", "(y + 1) * x");
+        simplifies_all("y*x - x", "(y - 1) * x");
+        simplifies_all("x - y*x", "(1 - y) * x");
+        simplifies_all("x - x*y", "(1 - y) * x");
+    }
+
+    #[test]
+    fn factoring_is_not_in_the_default_set() {
+        simplifies("a*x + b*x", "a * x + b * x");
+        simplifies("y*x + x", "y * x + x");
+    }
+}
