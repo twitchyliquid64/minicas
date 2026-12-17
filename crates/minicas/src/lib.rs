@@ -64,13 +64,13 @@ pub use minicas_crs as crs;
 
 pub mod prelude {
     pub use crate::core::ast::Node;
-    pub use crate::crs::simplify;
+    pub use crate::crs::{RuleSet, simplify, simplify_with};
 }
 
 /// Re-exports of common algorithms and their errors.
 pub mod algs {
     pub use crate::core::ast::{EvalError, RaiseError, fold, make_subject};
-    pub use crate::crs::{SimplifyError, simplify};
+    pub use crate::crs::{RuleSet, SimplifyError, simplify, simplify_with};
 }
 
 /// Runs the examples in the README as doctests.
@@ -84,11 +84,11 @@ fn smoke_test() {
     use crate::prelude::*;
 
     let mut n = Node::try_from("5x -- 2x").unwrap();
-    simplify(&mut n, true).unwrap();
+    simplify(&mut n).unwrap();
     assert_eq!(n, Node::try_from("7x").unwrap());
 
     let mut n = Node::try_from("5x * 2x").unwrap();
-    simplify(&mut n, true).unwrap();
+    simplify_with(&mut n, RuleSet::All).unwrap();
     assert_eq!(n, Node::try_from("10 * pow(x, 2)").unwrap());
     assert_eq!(n.finite_eval(&vec![("x", 3.into())]), Ok(90.into()));
 }

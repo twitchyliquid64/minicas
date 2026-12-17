@@ -68,37 +68,38 @@ assert_eq!(intervals, Ok(vec![((-11).into(), (-8).into())]));
 `simplify` applies the rewrite rules of `minicas-crs` and combines like
 terms until the expression does not change. Like terms combine in any
 position of a sum, and like factors combine in any position of a product.
-The second argument also enables the factorisation rules:
+`simplify_with` takes a `RuleSet`. `RuleSet::All` also applies the
+factorisation rules:
 
 ```rust
 use minicas::prelude::*;
 
 let mut n = Node::try_from("5x * 2x").unwrap();
-simplify(&mut n, true).unwrap();
+simplify_with(&mut n, RuleSet::All).unwrap();
 assert_eq!(n, Node::try_from("10 * pow(x, 2)").unwrap());
 
 let mut n = Node::try_from("(a - a) / b").unwrap();
-simplify(&mut n, false).unwrap();
+simplify(&mut n).unwrap();
 assert_eq!(n, Node::try_from("0").unwrap());
 
 let mut n = Node::try_from("x + 3x - 2 + 5").unwrap();
-simplify(&mut n, false).unwrap();
+simplify(&mut n).unwrap();
 assert_eq!(n, Node::try_from("4x + 3").unwrap());
 
 let mut n = Node::try_from("pow(2x, 3) / x").unwrap();
-simplify(&mut n, false).unwrap();
+simplify(&mut n).unwrap();
 assert_eq!(n, Node::try_from("8 * pow(x, 2)").unwrap());
 
 let mut n = Node::try_from("{1 if x < x; otherwise sqrt(pow(y, 2))}").unwrap();
-simplify(&mut n, false).unwrap();
+simplify(&mut n).unwrap();
 assert_eq!(n, Node::try_from("|y|").unwrap());
 
 let mut n = Node::try_from("x * y + z - y * x * 3").unwrap();
-simplify(&mut n, false).unwrap();
+simplify(&mut n).unwrap();
 assert_eq!(n, Node::try_from("z - 2 * x * y").unwrap());
 
 let mut n = Node::try_from("(6 * x * y) / (4 * x)").unwrap();
-simplify(&mut n, false).unwrap();
+simplify(&mut n).unwrap();
 assert_eq!(n, Node::try_from("(3y) / 2").unwrap());
 ```
 
@@ -166,7 +167,7 @@ it in the crate. Each rule has:
 - An action: `replace` (copy one node over another), `swap` (exchange two
   nodes) or `rewrite` (build a new node from a template). Each node is given
   by its path from the matched node, as a list of operand indices.
-- `meta`: `is_simplify = true` puts the rule in the default set.
+- `meta`: `is_simplify = true` puts the rule in `RuleSet::Default`.
   `alt_form = true` marks an equivalent form that is not simpler.
   `commutative = true` also matches the node with its two operands in the
   other order. The operator must be `+`, `*`, `min` or `max`.

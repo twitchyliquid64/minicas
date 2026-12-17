@@ -4,24 +4,15 @@
 //! evaluation that the result has the values of the original expression.
 
 use crate::numeric::check_equivalent;
-use crate::simplify;
+use crate::{RuleSet, simplify_with};
 use minicas_core::ast::Node;
-
-/// The set of rules that [simplify] applies.
-#[derive(Debug, Clone, Copy)]
-enum RuleSet {
-    /// The simplification rules.
-    Simplify,
-    /// All rules, which include the factorisation rules.
-    All,
-}
 
 /// Checks that [simplify] with the rule set changes `from` to `to`.
 #[track_caller]
 fn check(rules: RuleSet, from: &str, to: &str) {
     let original = Node::try_from(from).unwrap();
     let mut n = original.clone();
-    simplify(&mut n, matches!(rules, RuleSet::All)).unwrap();
+    simplify_with(&mut n, rules).unwrap();
     assert_eq!(
         n,
         Node::try_from(to).unwrap(),
@@ -35,7 +26,7 @@ fn check(rules: RuleSet, from: &str, to: &str) {
 /// Checks that the simplification rules change `from` to `to`.
 #[track_caller]
 fn simplifies(from: &str, to: &str) {
-    check(RuleSet::Simplify, from, to);
+    check(RuleSet::Default, from, to);
 }
 
 /// Checks that all rules change `from` to `to`.
@@ -629,7 +620,7 @@ mod undefined {
     #[test]
     fn rule_keeps_constant_subexpression_with_no_value() {
         let mut n = Node::try_from("|(1 / 0) * 3|").unwrap();
-        assert_eq!(simplify(&mut n, false), Ok(()));
+        assert_eq!(simplify(&mut n), Ok(()));
         assert_eq!(n, Node::try_from("3 * (1 / 0)").unwrap());
     }
 }

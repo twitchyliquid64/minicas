@@ -3,14 +3,16 @@
 //! Companion crate to [minicas_core].
 //!
 //! ```
-//! # use minicas_crs::simplify;
-//! # use minicas_core::ast::*;
-//! let mut n = Node::try_from("5x * 2x").unwrap();
+//! # use minicas_crs::{RuleSet, simplify, simplify_with};
+//! # use minicas_core::ast::Node;
+//! let mut n: Node = "5x * 2x".parse().unwrap();
+//! simplify(&mut n).unwrap();
+//! assert_eq!(n, "10 * pow(x, 2)".parse().unwrap());
 //!
-//! // true means apply the full set of rules (i.e. factorization rules)
-//! simplify(&mut n, true).unwrap();
-//!
-//! assert_eq!(n, Node::try_from("10 * pow(x, 2)").unwrap());
+//! // RuleSet::All also applies the factorisation rules.
+//! let mut n: Node = "x * y + x".parse().unwrap();
+//! simplify_with(&mut n, RuleSet::All).unwrap();
+//! assert_eq!(n, "(y + 1) * x".parse().unwrap());
 //! ```
 
 use minicas_core::ast::{Node, Order};
@@ -67,14 +69,32 @@ pub enum SimplifyError {
     NoFixedPoint,
 }
 
-/// Applies the simplification rules to the expression, and combines like
-/// terms, until the expression does not change.
+/// The set of rules that [simplify_with] applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RuleSet {
+    /// The simplification rules. [simplify] applies this set.
+    Default,
+    /// The simplification rules, the factorisation rules and the rules that
+    /// write piecewise functions as `min`, `max` or `abs`.
+    All,
+}
+
+impl RuleSet {
+    /// Returns true if the set contains the rule.
+    fn contains(self, rule: &Rule) -> bool {
+        match self {
+            Self::Default => rule.meta.is_simplify,
+            Self::All => rule.meta.is_simplify || !rule.meta.alt_form,
+        }
+    }
+}
+
+/// Simplifies the expression with the default rules. It applies the rules
+/// and combines like terms until the expression does not change.
 ///
 /// Each pass applies the rules, then combines the like terms of each sum and
 /// the like factors of each product with
-/// [collect_like_terms](minicas_core::ast::collect_like_terms). When `all`
-/// is true, the factorisation rules and other rules that are not in the
-/// default set also apply.
+/// [collect_like_terms](minicas_core::ast::collect_like_terms).
 ///
 /// # Errors
 ///
@@ -85,17 +105,34 @@ pub enum SimplifyError {
 /// ```
 /// # use minicas_crs::simplify;
 /// # use minicas_core::ast::Node;
-/// let mut n = Node::try_from("(a - a) / b").unwrap();
-/// simplify(&mut n, false).unwrap();
-/// assert_eq!(n, Node::try_from("0").unwrap());
+/// let mut n: Node = "(a - a) / b".parse().unwrap();
+/// simplify(&mut n).unwrap();
+/// assert_eq!(n, Node::constant(0));
 ///
-/// let mut n = Node::try_from("x + y - x + 2y").unwrap();
-/// simplify(&mut n, false).unwrap();
-/// assert_eq!(n, Node::try_from("3y").unwrap());
+/// let mut n: Node = "x + y - x + 2y".parse().unwrap();
+/// simplify(&mut n).unwrap();
+/// assert_eq!(n, 3 * Node::var("y"));
 /// ```
-pub fn simplify(n: &mut Node, all: bool) -> Result<(), SimplifyError> {
+pub fn simplify(n: &mut Node) -> Result<(), SimplifyError> {
+    simplify_with(n, RuleSet::Default)
+}
+
+/// Simplifies the expression with the rule set. See [simplify].
+///
+/// # Errors
+///
+/// Returns the same errors as [simplify].
+///
+/// ```
+/// # use minicas_crs::{RuleSet, simplify_with};
+/// # use minicas_core::ast::Node;
+/// let mut n: Node = "a * x + b * x".parse().unwrap();
+/// simplify_with(&mut n, RuleSet::All).unwrap();
+/// assert_eq!(n, "(a + b) * x".parse().unwrap());
+/// ```
+pub fn simplify_with(n: &mut Node, rules: RuleSet) -> Result<(), SimplifyError> {
     for _ in 0..MAX_PASSES {
-        if !simplify_pass(n, all)? {
+        if !simplify_pass(n, rules)? {
             return Ok(());
         }
     }
@@ -104,7 +141,7 @@ pub fn simplify(n: &mut Node, all: bool) -> Result<(), SimplifyError> {
 
 /// Applies each enabled rule once to each node of `n`, then combines like
 /// terms. Returns true if the expression changed.
-fn simplify_pass(n: &mut Node, all: bool) -> Result<bool, SimplifyError> {
+fn simplify_pass(n: &mut Node, rules: RuleSet) -> Result<bool, SimplifyError> {
     let mut rule_matched = false;
     let mut error = None;
 
@@ -114,7 +151,7 @@ fn simplify_pass(n: &mut Node, all: bool) -> Result<bool, SimplifyError> {
             if error.is_some() {
                 break;
             }
-            if (all && !rule.meta.alt_form) || rule.meta.is_simplify {
+            if rules.contains(rule) {
                 match rule.eval(n) {
                     Ok(matched) => rule_matched |= matched,
                     Err(source) => {
@@ -146,23 +183,23 @@ fn do_test_rule(name: &str) {
 fn test_simplify_rules() {
     // Shouldnt try and do constant folding
     let mut n = Node::try_from("1 + 1").unwrap();
-    simplify(&mut n, false).unwrap();
+    simplify(&mut n).unwrap();
     assert_eq!(n, Node::try_from("1 + 1").unwrap());
 
     // Two steps: a-a to 0, then 0/b to 0.
     let mut n = Node::try_from("(a - a) / b").unwrap();
-    simplify(&mut n, false).unwrap();
+    simplify(&mut n).unwrap();
     assert_eq!(n, Node::try_from("0").unwrap());
 
     // Combining coefficients
     let mut n = Node::try_from("3 * 5x").unwrap();
-    simplify(&mut n, true).unwrap();
+    simplify_with(&mut n, RuleSet::All).unwrap();
     assert_eq!(n, Node::try_from("15x").unwrap());
 
     let mut n = Node::try_from("5x -- 2x").unwrap();
-    simplify(&mut n, true).unwrap();
+    simplify_with(&mut n, RuleSet::All).unwrap();
     assert_eq!(n, Node::try_from("7x").unwrap());
     let mut n = Node::try_from("5x * 2x").unwrap();
-    simplify(&mut n, true).unwrap();
+    simplify_with(&mut n, RuleSet::All).unwrap();
     assert_eq!(n, Node::try_from("10 * pow(x, 2)").unwrap());
 }

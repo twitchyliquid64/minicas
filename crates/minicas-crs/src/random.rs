@@ -12,7 +12,7 @@
 //! succeeds.
 
 use crate::numeric::{CheckError, check_equivalent};
-use crate::simplify;
+use crate::{RuleSet, simplify_with};
 use minicas_core::ast::Node;
 
 /// The number of random expressions that each test checks.
@@ -124,7 +124,7 @@ fn comparison(rng: &mut Rng, depth: u32) -> String {
 
 /// Simplifies each random expression with the rule set and returns a
 /// description of each failure.
-fn failures(all: bool, make: fn(&mut Rng, u32) -> String, check: Check) -> Vec<String> {
+fn failures(rules: RuleSet, make: fn(&mut Rng, u32) -> String, check: Check) -> Vec<String> {
     let mut rng = Rng(0x5eed);
     (0..COUNT)
         .map(|_| make(&mut rng, MAX_DEPTH))
@@ -132,7 +132,7 @@ fn failures(all: bool, make: fn(&mut Rng, u32) -> String, check: Check) -> Vec<S
             let original = Node::try_from(text.as_str())
                 .unwrap_or_else(|e| panic!("`{text}` does not parse: {e}"));
             let mut n = original.clone();
-            if let Err(e) = simplify(&mut n, all) {
+            if let Err(e) = simplify_with(&mut n, rules) {
                 return Some(format!("`{text}`: {e}"));
             }
             if check == Check::Success {
@@ -148,30 +148,30 @@ fn failures(all: bool, make: fn(&mut Rng, u32) -> String, check: Check) -> Vec<S
 
 #[test]
 fn simplify_keeps_values_of_random_expressions() {
-    let failures = failures(false, expression_without_roots, Check::Values);
+    let failures = failures(RuleSet::Default, expression_without_roots, Check::Values);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
 fn simplify_with_all_rules_keeps_values_of_random_expressions() {
-    let failures = failures(true, expression_without_roots, Check::Values);
+    let failures = failures(RuleSet::All, expression_without_roots, Check::Values);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
 fn simplify_keeps_values_of_random_comparisons() {
-    let failures = failures(false, comparison, Check::Values);
+    let failures = failures(RuleSet::Default, comparison, Check::Values);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
 fn simplify_succeeds_for_random_expressions_with_roots() {
-    let failures = failures(false, expression_with_roots, Check::Success);
+    let failures = failures(RuleSet::Default, expression_with_roots, Check::Success);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]
 fn simplify_with_all_rules_succeeds_for_random_expressions_with_roots() {
-    let failures = failures(true, expression_with_roots, Check::Success);
+    let failures = failures(RuleSet::All, expression_with_roots, Check::Success);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
