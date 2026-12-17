@@ -11,8 +11,13 @@ A small computer algebra system (CAS) in Rust.
   `tests` list of `{from, to}` pairs.
 - `minicas` (`crates/minicas`): the user-facing crate. It re-exports the other
   two crates.
+- `minicas-wasm` (`crates/wasm`): the crates compiled to one WebAssembly
+  module, with no `wasm-bindgen`. `js/minicas.js` wraps the module, and
+  `demo/index.html` is a demo page. `build.sh` builds the module into `js/`.
+  Reports pass to JavaScript as JSON. If you change a report, change
+  `js/minicas.d.ts` and the demo page too.
 
-All three crates are published on crates.io.
+The first three crates are published on crates.io. `minicas-wasm` is not.
 
 ## Comments and documentation
 

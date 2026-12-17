@@ -1,0 +1,434 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>minicas</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f5f1;
+    --panel: #ffffff;
+    --ink: #1c1b19;
+    --muted: #6b6860;
+    --line: #dedbd2;
+    --accent: #0b6e6e;
+    --accent-soft: #0b6e6e1f;
+    --bad: #b3261e;
+    --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161614;
+      --panel: #1f1f1c;
+      --ink: #ecebe6;
+      --muted: #9a978d;
+      --line: #34332e;
+      --accent: #5cc8c0;
+      --accent-soft: #5cc8c026;
+      --bad: #ff8a80;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 980px; margin: 0 auto; padding: 28px 16px 64px; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
+  header p { margin: 2px 0 10px; color: var(--muted); }
+  /* The tab bar: a line under all tabs, and an accent line under the selected tab. */
+  #modes { display: flex; gap: 4px; margin: 6px 0 20px; border-bottom: 1px solid var(--line); }
+  #modes [role="tab"] {
+    font: inherit;
+    font-size: 14px;
+    padding: 8px 14px;
+    margin-bottom: -1px;
+    color: var(--muted);
+    background: transparent;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    border-radius: 6px 6px 0 0;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  #modes [role="tab"]:hover { color: var(--ink); background: var(--accent-soft); }
+  #modes [role="tab"][aria-selected="true"] { color: var(--ink); font-weight: 600; border-bottom-color: var(--accent); }
+  #modes [role="tab"]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .lead { margin: 0 0 8px; color: var(--muted); }
+  code, .mono { font-family: var(--mono); font-size: 0.92em; }
+
+  label.field { display: block; margin: 10px 0 4px; font-size: 13px; color: var(--muted); }
+  input.text {
+    width: 100%;
+    padding: 12px 14px;
+    font: 16px var(--mono);
+    color: var(--ink);
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+  }
+  input.text:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .examples { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; }
+  button.chip {
+    font: inherit;
+    font-size: 13px;
+    padding: 2px 10px;
+    color: var(--muted);
+    background: transparent;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  button.chip:hover { color: var(--accent); border-color: var(--accent); }
+
+  .error {
+    margin: 16px 0 0;
+    padding: 12px 14px;
+    color: var(--bad);
+    background: var(--panel);
+    border: 1px solid var(--bad);
+    border-radius: 8px;
+    font: 14px/1.4 var(--mono);
+    white-space: pre-wrap;
+  }
+
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 16px; }
+  @media (max-width: 720px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+  section {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 14px 16px;
+  }
+  section.wide { grid-column: 1 / -1; }
+  h2 {
+    margin: 0 0 8px;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+  h2 small { font-weight: 400; letter-spacing: 0; text-transform: none; margin-left: 6px; }
+  .result { font: 18px/1.4 var(--mono); overflow-wrap: anywhere; }
+  .note { margin: 6px 0 0; font-size: 13px; color: var(--muted); }
+  .note.bad { color: var(--bad); }
+  .values { display: flex; flex-wrap: wrap; gap: 8px 24px; }
+  .approx { color: var(--muted); font-size: 14px; margin-left: 8px; }
+
+  /* The tree of the expression: nested lists with lines to each child. */
+  .tree, .tree ul { list-style: none; margin: 0; padding: 0; }
+  .tree ul { margin-left: 9px; padding-left: 14px; border-left: 1px solid var(--line); }
+  .tree li { position: relative; padding: 1px 0; }
+  .tree ul > li::before {
+    content: "";
+    position: absolute;
+    left: -14px;
+    top: 0.85em;
+    width: 10px;
+    border-top: 1px solid var(--line);
+  }
+  .tree .node { font-family: var(--mono); font-size: 14px; padding: 0 6px; border-radius: 4px; }
+  .tree .kind { color: var(--muted); font-size: 12px; margin-left: 6px; }
+  .tree .binary, .tree .unary { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+  .tree .variable { font-style: italic; }
+  .tree .branch, .tree .piecewise { color: var(--muted); }
+
+  footer { margin-top: 28px; color: var(--muted); font-size: 13px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>minicas</h1>
+    <p>A small computer algebra system in Rust. Everything below runs in your browser, from the crates compiled to WebAssembly.</p>
+    <nav id="modes" role="tablist" aria-label="Demo">
+      <button type="button" role="tab" id="tab-simplify" data-mode="simplify" aria-controls="simplify" aria-selected="true">simplify</button>
+      <button type="button" role="tab" id="tab-evaluate" data-mode="evaluate" aria-controls="evaluate" aria-selected="false" tabindex="-1">evaluate</button>
+      <button type="button" role="tab" id="tab-rearrange" data-mode="rearrange" aria-controls="rearrange" aria-selected="false" tabindex="-1">rearrange</button>
+    </nav>
+  </header>
+
+  <div id="simplify" role="tabpanel" aria-labelledby="tab-simplify">
+    <p class="lead">Type an expression. Values are exact fractions. Juxtaposition multiplies: <code>3x</code> is <code>3 * x</code>.</p>
+    <input id="s-input" class="text" spellcheck="false" autocomplete="off" aria-label="Expression">
+    <div class="examples" id="s-examples"></div>
+    <div class="error" id="s-error" hidden></div>
+    <div class="grid" id="s-report" hidden>
+      <section>
+        <h2>Simplified <small>default rules</small></h2>
+        <div class="result" id="s-simplified"></div>
+      </section>
+      <section>
+        <h2>Factorised <small>all rules</small></h2>
+        <div class="result" id="s-factored"></div>
+      </section>
+      <section>
+        <h2>Parsed</h2>
+        <div class="result" id="s-parsed"></div>
+        <p class="note" id="s-type"></p>
+      </section>
+      <section>
+        <h2>Constant folding</h2>
+        <div class="result" id="s-folded"></div>
+        <p class="note bad" id="s-fold-errors"></p>
+      </section>
+      <section class="wide" id="s-values-section">
+        <h2>Value</h2>
+        <div class="result values" id="s-values"></div>
+      </section>
+      <section class="wide">
+        <h2>Tree</h2>
+        <ul class="tree" id="s-tree"></ul>
+      </section>
+    </div>
+  </div>
+
+  <div id="evaluate" role="tabpanel" aria-labelledby="tab-evaluate" hidden>
+    <p class="lead">Give a value to each variable. A value <code>low..high</code> is an interval, and the evaluation then uses interval arithmetic.</p>
+    <label class="field" for="e-input">Expression</label>
+    <input id="e-input" class="text" spellcheck="false" autocomplete="off">
+    <label class="field" for="e-values">Values</label>
+    <input id="e-values" class="text" spellcheck="false" autocomplete="off">
+    <div class="examples" id="e-examples"></div>
+    <div class="error" id="e-error" hidden></div>
+    <div class="grid" id="e-report" hidden>
+      <section class="wide">
+        <h2 id="e-heading">Values</h2>
+        <div class="result values" id="e-result"></div>
+      </section>
+    </div>
+  </div>
+
+  <div id="rearrange" role="tabpanel" aria-labelledby="tab-rearrange" hidden>
+    <p class="lead">Give an equation and a variable. minicas makes the variable the subject of the equation.</p>
+    <label class="field" for="r-input">Equation</label>
+    <input id="r-input" class="text" spellcheck="false" autocomplete="off">
+    <label class="field" for="r-target">Variable</label>
+    <input id="r-target" class="text" spellcheck="false" autocomplete="off">
+    <div class="examples" id="r-examples"></div>
+    <div class="error" id="r-error" hidden></div>
+    <div class="grid" id="r-report" hidden>
+      <section class="wide">
+        <h2>Simplified</h2>
+        <div class="result" id="r-simplified"></div>
+      </section>
+      <section class="wide" id="r-raw">
+        <h2>Before simplification</h2>
+        <div class="result" id="r-result"></div>
+      </section>
+    </div>
+  </div>
+
+  <footer>Operators: <code>+ - * / ±</code>, <code>pow(a, b)</code>, <code>root(a, n)</code>, <code>sqrt(a)</code>, <code>abs(a)</code> or <code>|a|</code>, <code>min(a, b)</code>, <code>max(a, b)</code>, the comparisons <code>&lt; &lt;= &gt; &gt;= ==</code>, and piecewise functions such as <code>{x if x &gt; 0; otherwise -x}</code>.</footer>
+</main>
+
+<script type="module">
+import { load, MinicasError } from "../js/minicas.js";
+
+const mc = await load();
+const $ = (id) => document.getElementById(id);
+
+/** Shows the error of a failed call, or hides the error. */
+function showError(id, error) {
+  const box = $(id);
+  if (error === null) {
+    box.hidden = true;
+    return;
+  }
+  if (!(error instanceof MinicasError)) throw error;
+  box.textContent = `${error.part}: ${error.message}`;
+  box.hidden = false;
+}
+
+/** Returns an element with the class and the text. */
+function element(tag, className, text) {
+  const e = document.createElement(tag);
+  if (className) e.className = className;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+/** Returns the element for one value: the exact text, then the nearest number if it differs. */
+function valueElement(value) {
+  const span = element("span", "", value.text);
+  if (value.approx !== null && String(value.approx) !== value.text) {
+    span.append(element("span", "approx", `≈ ${value.approx.toPrecision(8).replace(/\.?0+$/, "")}`));
+  }
+  return span;
+}
+
+/** Fills the element with the text of a simplification, or its error. */
+function showSimplified(id, simplified) {
+  $(id).textContent = "text" in simplified ? simplified.text : `error: ${simplified.error}`;
+}
+
+/** Returns the list item for a node of the tree, with its children. */
+function treeItem(node) {
+  const li = element("li");
+  li.append(element("span", `node ${node.kind}`, node.label));
+  if (node.kind !== "branch" && node.kind !== node.label) li.append(element("span", "kind", node.kind));
+  if (node.children.length > 0) {
+    const ul = element("ul");
+    ul.append(...node.children.map(treeItem));
+    li.append(ul);
+  }
+  return li;
+}
+
+// The simplify tab.
+function runSimplify() {
+  const text = $("s-input").value;
+  if (text.trim() === "") {
+    $("s-report").hidden = true;
+    showError("s-error", null);
+    return;
+  }
+  let report;
+  try {
+    report = mc.describe(text);
+  } catch (e) {
+    $("s-report").hidden = true;
+    showError("s-error", e);
+    return;
+  }
+  showError("s-error", null);
+  showSimplified("s-simplified", report.simplified);
+  showSimplified("s-factored", report.factored);
+  $("s-parsed").textContent = report.input;
+  const facts = [
+    ...(report.type ? [`type ${report.type}`] : []),
+    report.variables.length > 0 ? `variables ${report.variables.join(", ")}` : "no variables",
+  ];
+  $("s-type").textContent = report.typeError ? `type error: ${report.typeError}` : facts.join(", ");
+  $("s-type").classList.toggle("bad", report.typeError !== null);
+  $("s-folded").textContent = report.folded.text;
+  $("s-fold-errors").textContent = report.folded.errors.map((e) => `no value: ${e}`).join("\n");
+  $("s-values-section").hidden = report.values === null && report.valueError === null;
+  $("s-values").replaceChildren(
+    ...(report.values ?? []).map(valueElement),
+    ...(report.valueError ? [element("span", "note bad", report.valueError)] : []),
+  );
+  $("s-tree").replaceChildren(treeItem(report.tree));
+  $("s-report").hidden = false;
+}
+
+// The evaluate tab.
+function runEvaluate() {
+  let report;
+  try {
+    report = mc.evaluate($("e-input").value, $("e-values").value);
+  } catch (e) {
+    $("e-report").hidden = true;
+    showError("e-error", e);
+    return;
+  }
+  showError("e-error", null);
+  if (report.mode === "values") {
+    $("e-heading").textContent = report.values.length === 1 ? "Value" : "Values";
+    $("e-result").replaceChildren(...report.values.map(valueElement));
+  } else {
+    $("e-heading").textContent = report.intervals.length === 1 ? "Interval" : "Intervals";
+    $("e-result").replaceChildren(
+      ...report.intervals.map(({ low, high }) => {
+        const span = element("span", "", "[");
+        span.append(valueElement(low), ", ", valueElement(high), "]");
+        return span;
+      }),
+    );
+  }
+  $("e-report").hidden = false;
+}
+
+// The rearrange tab.
+function runRearrange() {
+  let report;
+  try {
+    report = mc.rearrange($("r-input").value, $("r-target").value);
+  } catch (e) {
+    $("r-report").hidden = true;
+    showError("r-error", e);
+    return;
+  }
+  showError("r-error", null);
+  $("r-simplified").textContent = `${report.subject} = ${report.simplified ?? report.result}`;
+  $("r-result").textContent = `${report.subject} = ${report.result}`;
+  $("r-raw").hidden = report.simplified === null || report.simplified === report.result;
+  $("r-report").hidden = false;
+}
+
+/** Adds a button for each example. Each example is the values of the inputs. */
+function examples(id, inputs, list, run) {
+  $(id).replaceChildren(
+    ...list.map(([name, ...values]) => {
+      const button = element("button", "chip", name);
+      button.type = "button";
+      button.addEventListener("click", () => {
+        inputs.forEach((input, i) => ($(input).value = values[i]));
+        run();
+      });
+      return button;
+    }),
+  );
+  for (const input of inputs) $(input).addEventListener("input", run);
+  inputs.forEach((input, i) => ($(input).value = list[0][i + 1]));
+  run();
+}
+
+examples("s-examples", ["s-input"], [
+  ["like terms", "x + y - x + 2y"],
+  ["factorise", "a*x + b*x"],
+  ["powers", "pow(x, 2) * x / x"],
+  ["fractions", "1/3 + 1/6 + 0.25"],
+  ["cancel", "(a - a) / b"],
+  ["piecewise", "{2x if x > 0; otherwise x + x}"],
+  ["plus or minus", "sqrt(16) ± 1"],
+  ["no value", "x + 1/0"],
+], runSimplify);
+
+examples("e-examples", ["e-input", "e-values"], [
+  ["exact", "x * y + 1/3", "x = 3, y = 1/2"],
+  ["piecewise", "{x if x > y; otherwise y}", "x = 42, y = 4"],
+  ["interval", "x - 2y", "x = 1..2, y = 5..6"],
+  ["square", "pow(x, 2)", "x = -1..2"],
+  ["quadratic", "(-b ± sqrt(b*b - 4*a*c)) / (2a)", "a = 1, b = -3, c = 2"],
+], runEvaluate);
+
+examples("r-examples", ["r-input", "r-target"], [
+  ["linear", "y = 3x + 2", "x"],
+  ["distance", "d = sqrt(pow(x2 - x1, 2) + pow(y2 - y1, 2))", "x2"],
+  ["both sides", "2x + 1 = x + 5", "x"],
+  ["kinetic energy", "E = m * pow(v, 2) / 2", "v"],
+], runRearrange);
+
+// The tabs. The hash of the URL names the open tab.
+const tabs = [...document.querySelectorAll('#modes [role="tab"]')];
+function open(mode) {
+  for (const tab of tabs) {
+    const selected = tab.dataset.mode === mode;
+    tab.setAttribute("aria-selected", String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    $(tab.dataset.mode).hidden = !selected;
+  }
+  history.replaceState(null, "", mode === "simplify" ? location.pathname : `#${mode}`);
+}
+for (const tab of tabs) {
+  tab.addEventListener("click", () => open(tab.dataset.mode));
+  tab.addEventListener("keydown", (event) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+    if (step === undefined) return;
+    const next = tabs[(tabs.indexOf(tab) + step + tabs.length) % tabs.length];
+    open(next.dataset.mode);
+    next.focus();
+  });
+}
+const start = location.hash.slice(1);
+open(tabs.some((tab) => tab.dataset.mode === start) ? start : "simplify");
+</script>
+</body>
+</html>

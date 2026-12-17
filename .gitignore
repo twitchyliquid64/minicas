@@ -4,3 +4,6 @@
 .claude/
 .worktrees/
 .scratch/
+
+# The WebAssembly module, built by crates/wasm/build.sh
+crates/wasm/js/*.wasm

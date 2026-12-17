@@ -13,8 +13,19 @@ numbers or booleans.
 | `minicas` (`crates/minicas`) | The user-facing crate. It re-exports `minicas-core` as `minicas::core` and `minicas-crs` as `minicas::rules`, with a `prelude` and an `algs` module. |
 | `minicas-core` (`crates/minicas-core`) | The expression AST: parsing, evaluation with values and with intervals, type checking, constant folding, rearrangement, predicates and the rule engine. |
 | `minicas-crs` (`crates/minicas-crs`) | The rewrite rules for simplification and factorisation, as TOML files. |
+| `minicas-wasm` (`crates/wasm`) | Not published. minicas compiled to WebAssembly, with a JavaScript wrapper (`js/minicas.js`) and a demo page (`demo/`). |
 
 The crate docs ([docs.rs](https://docs.rs/minicas)) describe each crate in full.
+
+To try minicas in a browser, build the WebAssembly module and serve the
+demo page:
+
+```sh
+rustup target add wasm32-unknown-unknown   # once
+crates/wasm/build.sh
+python3 -m http.server --directory crates/wasm 8000
+# open http://localhost:8000/demo/
+```
 
 ## Examples
 

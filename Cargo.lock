@@ -85,6 +85,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "minicas-wasm"
+version = "0.3.0"
+dependencies = [
+ "minicas-core",
+ "minicas-crs",
+ "num-traits",
+]
+
+[[package]]
 name = "nom"
 version = "8.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

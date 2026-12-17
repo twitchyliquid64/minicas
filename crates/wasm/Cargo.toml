@@ -1,0 +1,21 @@
+[package]
+name = "minicas-wasm"
+description = "minicas compiled to WebAssembly, with a JavaScript wrapper and a demo page"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+# The demo is not a library for other crates.
+publish = false
+
+[lib]
+# A cdylib for the WebAssembly module, and an rlib so that the reports can be
+# tested from Rust.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+num-traits.workspace = true
+
+# Our crates
+minicas-core.workspace = true
+minicas-crs.workspace = true
