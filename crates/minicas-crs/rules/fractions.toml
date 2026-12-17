@@ -1,0 +1,241 @@
+# Rules for quotients. A term that is not a constant moves into the
+# numerator of a quotient. A constant coefficient stays outside of a
+# quotient. No rule divides one constant by another, because a fraction
+# such as 2/3 is not an integer coefficient.
+
+[elim-div-denom-1]
+meta = {is_simplify = true}
+match.op = '/'
+match.rhs = {const = '1'}
+replace.from = [0] # using the numerator (first lhs)
+replace.to = []    # overwrite self
+tests = [
+	{from = '12 / 1', to = '12'},
+	{from = '(x + y) / 1', to = 'x + y'},
+]
+no_match = ['1 / x', 'x / 2']
+
+[elim-div-num-0]
+meta = {is_simplify = true}
+match.op = '/'
+match.lhs = {const = '0'}
+replace.from = [0]
+replace.to = []
+tests = [
+	{from = '0 / a', to = '0'},
+	{from = '0 / (x - 1)', to = '0'},
+]
+no_match = ['a / 0', '1 / a']
+
+[div-with-identical-operands]
+meta = {is_simplify = true}
+match.op = '/'
+match.equal = [{l = [0], r = [1]}]
+
+tests = [
+    {from = 'a / a', to = '1'},
+    {from = '(x + 1) / (x + 1)', to = '1'},
+]
+no_match = ['a / b', 'a / 2a']
+[div-with-identical-operands.rewrite]
+base = "1"
+replace = []
+
+# A product of a quotient and its denominator is the numerator.
+
+[elim-mul-div-cancel-with-denom]
+meta = {is_simplify = true, commutative = true}
+match.op = '*'
+match.rhs = {op = '/'}
+match.equal = [{l = [0], r = [1, 1]}]
+replace.from = [1, 0]
+replace.to = []
+tests = [
+    {from = 'a * (b/a)', to = 'b'},
+    {from = '(b/a) * a', to = 'b'},
+    {from = '(x + 1) * (y / (x + 1))', to = 'y'},
+]
+no_match = ['a * (a/b)', '(a/b) * b * c']
+
+[elim-div-mul-cancel-lhs-with-denom]
+meta = {is_simplify = true}
+match.op = '/'
+match.lhs = {op = '*'}
+match.equal = [{l = [0, 0], r = [1]}]
+tests = [
+    {from = '(a*b) / a', to = 'b'},
+    {from = '((x + 1) * y) / (x + 1)', to = 'y'},
+]
+no_match = ['(a*b) / b', '(a*b) / c']
+[elim-div-mul-cancel-lhs-with-denom.rewrite]
+base = "1"
+replace = [
+    [[0, 1], []],
+]
+
+[elim-div-mul-cancel-rhs-with-denom]
+meta = {is_simplify = true}
+match.op = '/'
+match.lhs = {op = '*'}
+match.equal = [{l = [0, 1], r = [1]}]
+tests = [
+    {from = '(b*a) / a', to = 'b'},
+    {from = '2x / x', to = '2'},
+]
+no_match = ['(b*a) / b', '(a*b) / c']
+[elim-div-mul-cancel-rhs-with-denom.rewrite]
+base = "1"
+replace = [
+    [[0, 0], []],
+]
+
+[elim-div-mul-cancel-rhs-reciprocal-denom]
+meta = {is_simplify = true}
+match.op = '/'
+match.rhs = {op = '*'}
+match.equal = [{l = [0], r = [1, 1]}]
+tests = [
+    {from = 'a / (b*a)', to = '1/b'},
+    {from = 'x / 2x', to = '1/2'},
+]
+no_match = ['a / (a*b)', 'a / (b*c)']
+[elim-div-mul-cancel-rhs-reciprocal-denom.rewrite]
+base = "1/2"
+replace = [
+    [[1, 0], [1]],
+]
+
+[elim-div-mul-cancel-lhs-reciprocal-denom]
+meta = {is_simplify = true}
+match.op = '/'
+match.rhs = {op = '*'}
+match.equal = [{l = [0], r = [1, 0]}]
+tests = [
+    {from = 'a / (a*b)', to = '1/b'},
+]
+no_match = ['a / (b*a)', 'a / (b*c)']
+[elim-div-mul-cancel-lhs-reciprocal-denom.rewrite]
+base = "1/2"
+replace = [
+    [[1, 1], [1]],
+]
+
+# A quotient divided by a term is the numerator divided by the product of
+# the denominator and the term.
+[div-of-div-num]
+meta = {is_simplify = true}
+match.op = '/'
+match.lhs = {op = '/'}
+tests = [
+	{from = '(a/b)/c', to = 'a / (b*c)'},
+	{from = '((x + 1)/2)/y', to = '(x + 1) / (2*y)'},
+]
+no_match = ['a/(b/c)', '(a*b)/c']
+[div-of-div-num.rewrite]
+base = "1 / (1 * 1)"
+replace = [
+    [[0, 0], [0]],
+    [[0, 1], [1, 0]],
+    [[1], [1, 1]],
+]
+
+# A term divided by a quotient is the product of the term and the
+# denominator, divided by the numerator.
+[div-of-div-denom]
+meta = {is_simplify = true}
+match.op = '/'
+match.rhs = {op = '/'}
+tests = [
+	{from = 'a/(b/c)', to = '(a*c) / b'},
+	{from = '1/(1/a)', to = '(1*a) / 1'},
+	{from = 'x/(2/(y + 1))', to = '(x*(y + 1)) / 2'},
+]
+no_match = ['(a/b)/c', 'a/(b*c)']
+[div-of-div-denom.rewrite]
+base = "(1 * 1) / 1"
+replace = [
+    [[0], [0, 0]],
+    [[1, 1], [0, 1]],
+    [[1, 0], [1]],
+]
+
+# A product of a term and a quotient is one quotient. The term must not be a
+# constant, because a constant coefficient stays outside of a quotient.
+[mul-term-with-div]
+meta = {is_simplify = true, commutative = true}
+match.op = '*'
+match.lhs = {not_op = 'const'}
+match.rhs = {op = '/'}
+tests = [
+	{from = 'a * (b/c)', to = '(a*b) / c'},
+	{from = '(b/c) * a', to = '(a*b) / c'},
+	{from = '(a/b) * (c/d)', to = '((a/b)*c) / d'},
+	{from = 'x * (1/y)', to = '(x*1) / y'},
+]
+no_match = ['2 * (b/c)', 'a * b', '(b/c) * 2']
+[mul-term-with-div.rewrite]
+base = "(1 * 1) / 1"
+replace = [
+    [[0], [0, 0]],
+    [[1, 0], [0, 1]],
+    [[1, 1], [1]],
+]
+
+# A quotient with a constant coefficient in the numerator is the coefficient
+# times a quotient.
+[div-coefficient-product]
+meta = {is_simplify = true}
+match.op = '/'
+match.lhs = {op = '*', lhs = {op = 'const'}}
+match.rhs = {not_op = 'const'}
+tests = [
+	{from = '(2x)/y', to = '2 * (x/y)'},
+	{from = '(3 * pow(x, 3))/x', to = '3 * (pow(x, 3)/x)'},
+]
+no_match = ['(2x)/3', '(x*y)/z', '2/y']
+[div-coefficient-product.rewrite]
+base = "1 * (1 / 1)"
+replace = [
+    [[0, 0], [0]],
+    [[0, 1], [1, 0]],
+    [[1], [1, 1]],
+]
+
+# A sum of two quotients with the same denominator is one quotient.
+[add-fractions-common-denom]
+meta = {is_simplify = true}
+match.op = '+'
+match.lhs = {op = '/'}
+match.rhs = {op = '/'}
+match.equal = [{l = [0, 1], r = [1, 1]}]
+tests = [
+	{from = 'a/c + b/c', to = '(a + b) / c'},
+	{from = 'x/(y + 1) + 2/(y + 1)', to = '(x + 2) / (y + 1)'},
+]
+no_match = ['a/c + b/d', 'a/c + c/b']
+[add-fractions-common-denom.rewrite]
+base = "(1 + 1) / 1"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1, 0], [0, 1]],
+    [[0, 1], [1]],
+]
+
+# A difference of two quotients with the same denominator is one quotient.
+[sub-fractions-common-denom]
+meta = {is_simplify = true}
+match.op = '-'
+match.lhs = {op = '/'}
+match.rhs = {op = '/'}
+match.equal = [{l = [0, 1], r = [1, 1]}]
+tests = [
+	{from = 'a/c - b/c', to = '(a - b) / c'},
+]
+no_match = ['a/c - b/d', 'a/c - c/b']
+[sub-fractions-common-denom.rewrite]
+base = "(1 - 1) / 1"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1, 0], [0, 1]],
+    [[0, 1], [1]],
+]

@@ -46,26 +46,6 @@ tests = [
 ]
 no_match = ['1 * a', 'a * 2']
 
-[elim-div-denom-1]
-meta = {is_simplify = true}
-match.op = '/'
-match.rhs = {const = '1'}
-replace.from = [0] # using the numerator (first lhs)
-replace.to = []    # overwrite self
-tests = [
-	{from = '12 / 1', to = '12'},
-]
-
-[elim-div-num-0]
-meta = {is_simplify = true}
-match.op = '/'
-match.lhs = {const = '0'}
-replace.from = [0]
-replace.to = []
-tests = [
-	{from = '0 / a', to = '0'},
-]
-
 [abs-of-negation]
 meta = {is_simplify = true}
 match.op = 'abs'
@@ -97,19 +77,6 @@ tests = [
 	{from = '0 + (x * y)', to = 'x * y'},
 ]
 no_match = ['1 + a', 'a + 1']
-
-[recip-of-div]
-meta = {is_simplify = true}
-match.op = '/'
-match.lhs = {const = '1'}
-match.rhs = {op = '/', lhs = {const = '1'}}
-replace.from = [1, 1]
-replace.to = []
-tests = [
-	{from = '1 / (1/a)', to = 'a'},
-	{from = '1 / (1/(x + 1))', to = 'x + 1'},
-]
-no_match = ['2 / (1/a)', '1 / (2/a)', '1 / a']
 
 [elim-sub-num-0-lhs]
 meta = {is_simplify = true}

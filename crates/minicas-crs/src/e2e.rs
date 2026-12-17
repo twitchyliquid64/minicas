@@ -297,3 +297,66 @@ mod powers {
         simplifies_all("(x * 4) * 3x", "12 * pow(x, 2)");
     }
 }
+
+mod fractions {
+    use super::*;
+
+    #[test]
+    fn reciprocal_of_reciprocal() {
+        simplifies("1 / (1 / a)", "a");
+        simplifies("1 / (1 / (x + 1))", "x + 1");
+    }
+
+    #[test]
+    fn nested_quotients_become_one_quotient() {
+        simplifies("(a / b) / c", "a / (b * c)");
+        simplifies("a / (b / c)", "(a * c) / b");
+        simplifies("(a / b) / (c / d)", "(d * a) / (b * c)");
+    }
+
+    #[test]
+    fn products_with_quotients_become_one_quotient() {
+        simplifies("a * (b / c)", "(a * b) / c");
+        simplifies("(b / c) * a", "(a * b) / c");
+        simplifies("x * (1 / y)", "x / y");
+        simplifies("(a / b) * (c / d)", "(c * a) / (b * d)");
+    }
+
+    #[test]
+    fn constant_coefficients_stay_outside_of_quotients() {
+        simplifies("(2x) / y", "2 * (x / y)");
+        simplifies("2 * (x / y)", "2 * (x / y)");
+        simplifies("x * (2 / y)", "2 * (x / y)");
+        // A division of two constants is not folded.
+        simplifies("(6x) / 3", "(6x) / 3");
+        simplifies("3 * (x / 2)", "3 * (x / 2)");
+        simplifies("(3x) / 3", "x");
+        simplifies("pow(2x, 3) / x", "8 * pow(x, 2)");
+    }
+
+    #[test]
+    fn quotients_with_common_denominator_combine() {
+        simplifies("a / c + b / c", "(a + b) / c");
+        simplifies("a / c - b / c", "(a - b) / c");
+        simplifies("x / 3 + (2x) / 3", "x");
+        simplifies("x / y - x / y", "0");
+    }
+
+    #[test]
+    fn common_factors_cancel() {
+        simplifies("(a * b) / a", "b");
+        simplifies("(b * a) / a", "b");
+        simplifies("a * (b / a)", "b");
+        simplifies("(b / a) * a", "b");
+        simplifies("a / (a * b)", "1 / b");
+        simplifies("(2x) / x", "2");
+        simplifies("x / (2x)", "1 / 2");
+        simplifies("(x * y) / (x * y)", "1");
+    }
+
+    #[test]
+    fn quotient_with_zero_or_one() {
+        simplifies("0 / a", "0");
+        simplifies("a / 1", "a");
+    }
+}
