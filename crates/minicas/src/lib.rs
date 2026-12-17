@@ -8,7 +8,7 @@
 //! ```
 //! Though an AST may be constructed manually (see [minicas_core] tests for examples of this).
 //!
-//! Once you have an AST, you can typically work with it by calling methods on it, such as [finite_eval()](prelude::AstNode::finite_eval):
+//! Once you have an AST, you can typically work with it by calling methods on it, such as [finite_eval()](prelude::Node::finite_eval):
 //!
 //! ```
 //! # use minicas_core::ast::*;
@@ -41,17 +41,17 @@
 //! use minicas::algs::*;
 //!
 //! // EG: Rearrange the equation
-//! let mut lhs = NodeInner::new_var("d");
+//! let mut lhs = Node::var("d");
 //! make_subject(
 //!     &mut lhs,
 //!     &Node::try_from("sqrt(pow(x2 - x1, 2) + pow(y2 - y1, 2))").unwrap(),
 //!     &Node::try_from("x2").unwrap() // rearrange for x2
 //! );
 //! assert_eq!(
-//!     &lhs,
+//!     lhs,
 //!     Node::try_from("0 ± sqrt(pow(d, 2) - pow(y2 - y1, 2)) + x1")
 //!         .unwrap()
-//!         .as_inner(),
+//!         ,
 //! );
 //!
 //! // EG: Constant folding
@@ -63,7 +63,7 @@ pub use minicas_core as core;
 pub use minicas_crs as crs;
 
 pub mod prelude {
-    pub use crate::core::ast::{AstNode, Node, NodeInner};
+    pub use crate::core::ast::Node;
     pub use crate::crs::simplify;
 }
 

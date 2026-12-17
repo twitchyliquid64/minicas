@@ -1,6 +1,6 @@
 //! Implements typechecking of an AST.
 use crate::Ty;
-use crate::ast::{AstNode, Binary, BinaryOp, NodeInner, Unary, UnaryOp};
+use crate::ast::{Binary, BinaryOp, Node, Piecewise, Unary, UnaryOp};
 
 /// Describes issues with an AST due to invalid type + operation combinations.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
@@ -27,67 +27,70 @@ pub enum TypeError {
     PiecewiseDifferentBranchTypes(Ty, Ty),
 }
 
-/// Checks an AST for type errors.
-pub fn typecheck<N: AstNode>(n: &N) -> Result<(), TypeError> {
-    let mut err = Ok(());
-    n.walk(false, &mut |n| match n {
-        NodeInner::Const(_) => true,
-        NodeInner::Var(_) => true,
+/// Checks the expression for type errors.
+///
+/// # Errors
+///
+/// Returns the [TypeError] of the first node, in pre-order, whose operands
+/// have types that the node does not accept.
+///
+/// ```
+/// # use minicas_core::ast::{Node, TypeError, typecheck};
+/// assert_eq!(typecheck(&"x + 1".parse().unwrap()), Ok(()));
+/// assert!(matches!(
+///     typecheck(&"(x < 1) + 1".parse().unwrap()),
+///     Err(TypeError::BinaryIncompatible(..))
+/// ));
+/// ```
+pub fn typecheck(n: &Node) -> Result<(), TypeError> {
+    n.iter().try_for_each(check_node)
+}
 
-        NodeInner::Unary(Unary { op, val }) => {
-            if !op.descendant_compatible(val.returns()) {
-                err = Err(TypeError::UnaryIncompatible(*op, val.returns()));
-                false
-            } else {
-                true
-            }
+/// Checks the types of the direct subexpressions of one node.
+fn check_node(n: &Node) -> Result<(), TypeError> {
+    match n {
+        Node::Unary(Unary { op, val }) if !op.descendant_compatible(val.returns()) => {
+            Err(TypeError::UnaryIncompatible(*op, val.returns()))
         }
-
-        NodeInner::Binary(Binary { op, lhs, rhs }) => {
-            if !op.descendant_compatible(lhs.returns(), rhs.returns()) {
-                err = Err(TypeError::BinaryIncompatible(
-                    *op,
-                    lhs.returns(),
-                    rhs.returns(),
-                ));
-                false
-            } else {
-                true
-            }
+        Node::Binary(Binary { op, lhs, rhs })
+            if !op.descendant_compatible(lhs.returns(), rhs.returns()) =>
+        {
+            Err(TypeError::BinaryIncompatible(
+                *op,
+                lhs.returns(),
+                rhs.returns(),
+            ))
         }
+        Node::Piecewise(p) => check_piecewise(p),
+        Node::Const(_) | Node::Var(_) | Node::Unary(_) | Node::Binary(_) => Ok(()),
+    }
+}
 
-        NodeInner::Piecewise(p) => {
-            let mut arm_ty = None;
-            for (i, (e, cond)) in p.iter_branches().enumerate() {
-                let ret = cond.returns();
-                if ret != Some(Ty::Bool) {
-                    err = Err(TypeError::PiecewiseCondNotBool(i, ret));
-                    return false;
+/// Checks that each condition of a piecewise function is a boolean, and that
+/// each branch has the same type.
+fn check_piecewise(p: &Piecewise) -> Result<(), TypeError> {
+    let branch_ty =
+        p.iter_branches()
+            .enumerate()
+            .try_fold(None, |branch_ty, (i, (body, condition))| {
+                let condition_ty = condition.returns();
+                if condition_ty != Some(Ty::Bool) {
+                    return Err(TypeError::PiecewiseCondNotBool(i, condition_ty));
                 }
-
-                match (arm_ty, e.returns()) {
-                    (None, Some(b_ty)) => {
-                        arm_ty = Some(b_ty);
+                match (branch_ty, body.returns()) {
+                    (Some(last), Some(ty)) if last != ty => {
+                        Err(TypeError::PiecewiseDifferentBranchTypes(last, ty))
                     }
-                    (Some(last_ty), Some(b_ty)) if last_ty != b_ty => {
-                        err = Err(TypeError::PiecewiseDifferentBranchTypes(last_ty, b_ty));
-                        return false;
-                    }
-                    _ => {}
-                };
-            }
-
-            if let (Some(arm_ty), Some(else_ty)) = (arm_ty, p.else_branch().returns()) {
-                if arm_ty != else_ty {
-                    err = Err(TypeError::PiecewiseDifferentBranchTypes(arm_ty, else_ty));
-                    return false;
+                    (None, ty) => Ok(ty),
+                    (last, _) => Ok(last),
                 }
-            }
-            true
+            })?;
+    match (branch_ty, p.else_branch().returns()) {
+        (Some(branch_ty), Some(else_ty)) if branch_ty != else_ty => {
+            Err(TypeError::PiecewiseDifferentBranchTypes(branch_ty, else_ty))
         }
-    });
-
-    err
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
@@ -134,48 +137,45 @@ mod tests {
     #[test]
     fn piecewise() {
         assert_eq!(
-            typecheck(&NodeInner::from(Piecewise::new(
+            typecheck(&Node::from(Piecewise::new(
                 vec![],
-                Node::try_from("x").unwrap().into()
+                Node::try_from("x").unwrap()
             ))),
             Ok(()),
         );
         assert_eq!(
-            typecheck(&NodeInner::from(Piecewise::new(
+            typecheck(&Node::from(Piecewise::new(
                 vec![(
-                    Node::try_from("-x").unwrap().into(),
-                    Node::try_from("false").unwrap().into()
+                    Node::try_from("-x").unwrap(),
+                    Node::try_from("false").unwrap()
                 )],
-                Node::try_from("x").unwrap().into()
+                Node::try_from("x").unwrap()
             ))),
             Ok(()),
         );
 
         // Cond is not bool
         assert_eq!(
-            typecheck(&NodeInner::from(Piecewise::new(
-                vec![(
-                    Node::try_from("-x").unwrap().into(),
-                    Node::try_from("5").unwrap().into()
-                )],
-                Node::try_from("x").unwrap().into()
+            typecheck(&Node::from(Piecewise::new(
+                vec![(Node::try_from("-x").unwrap(), Node::try_from("5").unwrap())],
+                Node::try_from("x").unwrap()
             ))),
             Err(TypeError::PiecewiseCondNotBool(0, Some(Ty::Rational))),
         );
         // Branch arms different types
         assert_eq!(
-            typecheck(&NodeInner::from(Piecewise::new(
+            typecheck(&Node::from(Piecewise::new(
                 vec![
                     (
-                        Node::try_from("-5").unwrap().into(),
-                        Node::try_from("x == y").unwrap().into()
+                        Node::try_from("-5").unwrap(),
+                        Node::try_from("x == y").unwrap()
                     ),
                     (
-                        Node::try_from("x == 5").unwrap().into(),
-                        Node::try_from("x == y").unwrap().into()
+                        Node::try_from("x == 5").unwrap(),
+                        Node::try_from("x == y").unwrap()
                     )
                 ],
-                Node::try_from("x").unwrap().into()
+                Node::try_from("x").unwrap()
             ))),
             Err(TypeError::PiecewiseDifferentBranchTypes(
                 Ty::Rational,
@@ -184,12 +184,12 @@ mod tests {
         );
         // Branch arms and else different types
         assert_eq!(
-            typecheck(&NodeInner::from(Piecewise::new(
+            typecheck(&Node::from(Piecewise::new(
                 vec![(
-                    Node::try_from("x == 5").unwrap().into(),
-                    Node::try_from("x == y").unwrap().into()
+                    Node::try_from("x == 5").unwrap(),
+                    Node::try_from("x == y").unwrap()
                 )],
-                Node::try_from("5").unwrap().into()
+                Node::try_from("5").unwrap()
             ))),
             Err(TypeError::PiecewiseDifferentBranchTypes(
                 Ty::Bool,

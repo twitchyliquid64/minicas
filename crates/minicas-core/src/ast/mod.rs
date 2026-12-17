@@ -1,8 +1,10 @@
 //! AST types for representing a math formula.
 use crate::ty::{Ty, TyValue};
+use std::borrow::Borrow;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
+use std::hash::{BuildHasher, Hash};
 use std::iter::once;
-use std::ops::{Deref, DerefMut};
 
 mod node_const;
 pub use node_const::Const;
@@ -15,11 +17,11 @@ pub use node_variable::Var;
 mod node_piecewise;
 pub use node_piecewise::Piecewise;
 
-/// An iterator over the values of an expression, as [AstNode::eval] returns it.
+/// An iterator over the values of an expression, as [Node::eval] returns it.
 pub type EvalIter<'a> = Box<dyn Iterator<Item = Result<TyValue, EvalError>> + 'a>;
 
 /// An iterator over the intervals of an expression, as
-/// [AstNode::eval_interval] returns it. Each item is a pair of a lower bound
+/// [Node::eval_interval] returns it. Each item is a pair of a lower bound
 /// and an upper bound.
 pub type IntervalIter<'a> = Box<dyn Iterator<Item = Result<(TyValue, TyValue), EvalError>> + 'a>;
 
@@ -70,9 +72,53 @@ pub enum EvalError {
     Overflow,
 }
 
-/// Context that needs to be provided for evaluation.
+/// An error when text cannot be parsed as an expression.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
+pub enum ParseError {
+    /// The text does not start with an expression. The string is the message
+    /// of the parser.
+    #[error("the text is not an expression: {0}")]
+    Syntax(String),
+    /// The text has more input after the end of the expression. The string
+    /// is that input.
+    #[error("unexpected input after the expression: `{0}`")]
+    TrailingInput(String),
+    /// The expression has an operator that is not known.
+    #[error("unknown operator `{0}`")]
+    UnknownOperator(String),
+    /// A number in the text has no value.
+    #[error("invalid number `{0}`")]
+    InvalidNumber(String),
+}
+
+/// The values of the variables for an evaluation.
+///
+/// Slices, arrays and vectors of `(name, value)` pairs, and maps from names
+/// to values, implement this trait. `()` gives no variables.
+///
+/// ```
+/// # use std::collections::HashMap;
+/// # use minicas_core::{TyValue, ast::Node};
+/// let n: Node = "x + y".parse().unwrap();
+/// assert_eq!(n.finite_eval(&[("x", 1.into()), ("y", 2.into())]), Ok(3.into()));
+/// let ctx = HashMap::from([("x".to_string(), TyValue::from(1)), ("y".to_string(), 2.into())]);
+/// assert_eq!(n.finite_eval(&ctx), Ok(3.into()));
+/// ```
 pub trait EvalContext {
+    /// Returns the value of the variable, or `None` if the context has no
+    /// value for it.
     fn resolve_var(&self, id: &str) -> Option<&TyValue>;
+}
+
+/// The intervals of the variables for an interval evaluation. Each interval
+/// is a pair of a lower bound and an upper bound.
+///
+/// Slices, arrays and vectors of `(name, (lower, upper))` pairs, and maps
+/// from names to intervals, implement this trait. `()` gives no variables.
+pub trait EvalContextInterval {
+    /// Returns the interval of the variable, or `None` if the context has
+    /// no interval for it.
+    fn resolve_var(&self, id: &str) -> Option<(&TyValue, &TyValue)>;
 }
 
 impl EvalContext for () {
@@ -81,385 +127,182 @@ impl EvalContext for () {
     }
 }
 
-impl<S: AsRef<str>> EvalContext for Vec<(S, TyValue)> {
-    fn resolve_var(&self, id: &str) -> Option<&TyValue> {
-        for (ident, val) in self {
-            if ident.as_ref() == id {
-                return Some(val);
-            }
-        }
-        None
-    }
-}
-
-/// [EvalContext] variant for integer arithmetic.
-pub trait EvalContextInterval {
-    fn resolve_var(&self, id: &str) -> Option<(&TyValue, &TyValue)>;
-}
-
 impl EvalContextInterval for () {
     fn resolve_var(&self, _id: &str) -> Option<(&TyValue, &TyValue)> {
         None
     }
 }
 
-impl<S: AsRef<str>> EvalContextInterval for Vec<(S, (TyValue, TyValue))> {
+impl<S: AsRef<str>> EvalContext for [(S, TyValue)] {
+    fn resolve_var(&self, id: &str) -> Option<&TyValue> {
+        self.iter()
+            .find(|(ident, _)| ident.as_ref() == id)
+            .map(|(_, value)| value)
+    }
+}
+
+impl<S: AsRef<str>> EvalContextInterval for [(S, (TyValue, TyValue))] {
     fn resolve_var(&self, id: &str) -> Option<(&TyValue, &TyValue)> {
-        for (ident, val) in self {
-            if ident.as_ref() == id {
-                return Some((&val.0, &val.1));
+        self.iter()
+            .find(|(ident, _)| ident.as_ref() == id)
+            .map(|(_, (lower, upper))| (lower, upper))
+    }
+}
+
+/// Implements the context traits for a type that dereferences to a slice of
+/// pairs.
+macro_rules! context_as_slice {
+    ($($t:ty $(, const $n:ident)?);*) => {$(
+        impl<S: AsRef<str> $(, const $n: usize)?> EvalContext for $t {
+            fn resolve_var(&self, id: &str) -> Option<&TyValue> {
+                EvalContext::resolve_var(&self[..], id)
             }
         }
-        None
+    )*};
+}
+context_as_slice!(Vec<(S, TyValue)>; [(S, TyValue); N], const N);
+
+/// Implements the interval context trait for a type that dereferences to a
+/// slice of pairs.
+macro_rules! interval_context_as_slice {
+    ($($t:ty $(, const $n:ident)?);*) => {$(
+        impl<S: AsRef<str> $(, const $n: usize)?> EvalContextInterval for $t {
+            fn resolve_var(&self, id: &str) -> Option<(&TyValue, &TyValue)> {
+                EvalContextInterval::resolve_var(&self[..], id)
+            }
+        }
+    )*};
+}
+interval_context_as_slice!(
+    Vec<(S, (TyValue, TyValue))>;
+    [(S, (TyValue, TyValue)); N], const N
+);
+
+impl<K: Borrow<str> + Hash + Eq, H: BuildHasher> EvalContext for HashMap<K, TyValue, H> {
+    fn resolve_var(&self, id: &str) -> Option<&TyValue> {
+        self.get(id)
     }
 }
 
-pub trait AstNode: Clone + Sized + std::fmt::Debug {
-    /// Returns the type of the value this node yields.
-    fn returns(&self) -> Option<Ty>;
-    /// Returns the types of the operands of this node.
-    fn descendant_types(&self) -> impl Iterator<Item = Option<Ty>>;
-
-    /// Attempts to evaluate the AST to a single finite value.
-    fn finite_eval<C: EvalContext>(&self, ctx: &C) -> Result<TyValue, EvalError>;
-    /// Evaluates all possible values of the AST.
-    fn eval<C: EvalContext>(&self, ctx: &C) -> Result<EvalIter<'_>, EvalError>;
-    /// Interval variant of [AstNode::eval].
-    fn eval_interval<C: EvalContextInterval>(&self, ctx: &C)
-    -> Result<IntervalIter<'_>, EvalError>;
-
-    /// Recursively executes the given function on every node in the AST.
-    /// The walk will end early if the given function returns false and
-    /// the invocation was not depth first.
-    fn walk(&self, depth_first: bool, cb: &mut impl FnMut(&NodeInner) -> bool);
-    /// Recursively executes the given function on every node in the AST.
-    /// The walk will end early if the given function returns false and
-    /// the invocation was not depth first.
-    fn walk_mut(&mut self, depth_first: bool, cb: &mut impl FnMut(&mut NodeInner) -> bool);
-
-    /// Returns the concrete variant this AST node represents.
-    fn as_inner(&self) -> &NodeInner;
-    /// Iterates through the child nodes of this node.
-    fn iter_children(&self) -> impl Iterator<Item = &NodeInner>;
-
-    /// Returns the nested child described by the given sequence.
-    ///
-    /// Each entry describes where to branch when recursively fetching
-    /// the referenced node. A value of 0 means the left-hand side or unary
-    /// operand, and a value of 1 means the right-hand side operand.
-    fn get<I: Iterator<Item = usize>>(&self, i: I) -> Option<&NodeInner>;
-    /// Returns the mutable [NodeInner] described by the given path sequence.
-    ///
-    /// Each entry describes where to branch when recursively fetching
-    /// the referenced node. A value of 0 means the left-hand side or unary
-    /// operand, and a value of 1 means the right-hand side operand.
-    fn get_mut<I: Iterator<Item = usize>>(&mut self, i: I) -> Option<&mut NodeInner>;
-
-    /// Returns whether the operator is left-associative, and its precedence.
-    ///
-    /// None is returned if precedence is unambiguous.
-    fn parsing_precedence(&self) -> Option<(bool, usize)>;
-}
-
-/// High-level type representing any node.
-///
-/// Wraps a [NodeInner].
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Node {
-    n: NodeInner,
-}
-
-impl Node {
-    pub fn new(n: NodeInner) -> Self {
-        Self { n }
+impl<K: Borrow<str> + Ord> EvalContext for BTreeMap<K, TyValue> {
+    fn resolve_var(&self, id: &str) -> Option<&TyValue> {
+        self.get(id)
     }
 }
 
-impl AstNode for Node {
-    fn returns(&self) -> Option<Ty> {
-        self.n.returns()
-    }
-    fn descendant_types(&self) -> impl Iterator<Item = Option<Ty>> {
-        self.n.descendant_types()
-    }
-    fn finite_eval<C: EvalContext>(&self, ctx: &C) -> Result<TyValue, EvalError> {
-        self.n.finite_eval(ctx)
-    }
-    fn eval<C: EvalContext>(&self, ctx: &C) -> Result<EvalIter<'_>, EvalError> {
-        self.n.eval(ctx)
-    }
-    fn eval_interval<C: EvalContextInterval>(
-        &self,
-        ctx: &C,
-    ) -> Result<IntervalIter<'_>, EvalError> {
-        self.n.eval_interval(ctx)
-    }
-    fn walk(&self, depth_first: bool, cb: &mut impl FnMut(&NodeInner) -> bool) {
-        self.n.walk(depth_first, cb)
-    }
-    fn walk_mut(&mut self, depth_first: bool, cb: &mut impl FnMut(&mut NodeInner) -> bool) {
-        self.n.walk_mut(depth_first, cb)
-    }
-    fn as_inner(&self) -> &NodeInner {
-        self.n.as_inner()
-    }
-    fn iter_children(&self) -> impl Iterator<Item = &NodeInner> {
-        self.n.iter_children()
-    }
-    fn get<I: Iterator<Item = usize>>(&self, mut i: I) -> Option<&NodeInner> {
-        self.n.get(&mut i)
-    }
-    fn get_mut<I: Iterator<Item = usize>>(&mut self, mut i: I) -> Option<&mut NodeInner> {
-        self.n.get_mut(&mut i)
-    }
-    fn parsing_precedence(&self) -> Option<(bool, usize)> {
-        self.n.parsing_precedence()
+impl<K: Borrow<str> + Hash + Eq, H: BuildHasher> EvalContextInterval
+    for HashMap<K, (TyValue, TyValue), H>
+{
+    fn resolve_var(&self, id: &str) -> Option<(&TyValue, &TyValue)> {
+        self.get(id).map(|(lower, upper)| (lower, upper))
     }
 }
 
-impl Deref for Node {
-    type Target = NodeInner;
-
-    fn deref(&self) -> &NodeInner {
-        &self.n
-    }
-}
-
-impl fmt::Display for Node {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.n, f)
-    }
-}
-
-impl From<NodeInner> for Node {
-    fn from(n: NodeInner) -> Self {
-        Self { n }
+impl<K: Borrow<str> + Ord> EvalContextInterval for BTreeMap<K, (TyValue, TyValue)> {
+    fn resolve_var(&self, id: &str) -> Option<(&TyValue, &TyValue)> {
+        self.get(id).map(|(lower, upper)| (lower, upper))
     }
 }
 
 impl<'a> TryFrom<parse::ParseNode<'a>> for Node {
-    type Error = String;
+    type Error = ParseError;
 
     fn try_from(n: parse::ParseNode<'a>) -> Result<Self, Self::Error> {
         use parse::ParseNode;
+        let convert = |n: Box<ParseNode<'a>>| Node::try_from(*n);
         match n {
-            ParseNode::Bool(b) => Ok(NodeInner::Const(b.into()).into()),
-            ParseNode::Int(i) => Ok(NodeInner::Const(i.into()).into()),
-            ParseNode::Float(f) => {
-                Ok(NodeInner::Const((num::rational::Ratio::from_float(f).unwrap()).into()).into())
+            ParseNode::Bool(b) => Ok(Node::constant(b)),
+            ParseNode::Int(i) => Ok(Node::constant(i)),
+            ParseNode::Decimal(major, minor) => decimal(major, minor).map(Node::constant),
+            ParseNode::Ident(i) => Ok(Node::var(i)),
+            ParseNode::IdentWithCoefficient(coefficient, i) => {
+                Ok(Binary::mul(Node::constant(coefficient), Node::var(i)).into())
             }
-
-            ParseNode::Ident(i) => Ok(NodeInner::Var(Var::new_untyped(i)).into()),
-            // TODO: Should probably somehow represent that this is a coefficient, and hence
-            // can only be a numeric quantity (vs say a boolean)
-            ParseNode::IdentWithCoefficient(co_eff, i) => Ok(NodeInner::Binary(Binary::mul(
-                NodeInner::Const(co_eff.into()),
-                NodeInner::Var(Var::new_untyped(i)),
-            ))
-            .into()),
-
-            ParseNode::Abs(operand) => {
-                let i = Node::try_from(*operand)?;
-                Ok(NodeInner::Unary(Unary::abs(i)).into())
+            ParseNode::Abs(operand) => Ok(Unary::abs(convert(operand)?).into()),
+            ParseNode::Unary { op: "-", operand } => Ok(-convert(operand)?),
+            ParseNode::Unary { op, .. } => Err(ParseError::UnknownOperator(op.to_string())),
+            ParseNode::Root(operand, index) => {
+                Ok(Binary::root(convert(operand)?, convert(index)?).into())
             }
-            ParseNode::Unary { op, operand } => {
-                let i = Node::try_from(*operand)?;
-                match op {
-                    "-" => Ok(NodeInner::Unary(Unary::negate(i)).into()),
-                    _ => Err(format!("unknown unary op {}", op)),
-                }
-            }
-
-            ParseNode::Root(operand, base) => {
-                let o = Node::try_from(*operand)?;
-                let b = Node::try_from(*base)?;
-                Ok(NodeInner::Binary(Binary::root(o, b)).into())
-            }
-            ParseNode::Pow(l, r) => {
-                let l = Node::try_from(*l)?;
-                let r = Node::try_from(*r)?;
-                Ok(NodeInner::Binary(Binary::pow(l, r)).into())
-            }
-            ParseNode::Min(l, r) => {
-                let l = Node::try_from(*l)?;
-                let r = Node::try_from(*r)?;
-                Ok(NodeInner::Binary(Binary::min(l, r)).into())
-            }
-            ParseNode::Max(l, r) => {
-                let l = Node::try_from(*l)?;
-                let r = Node::try_from(*r)?;
-                Ok(NodeInner::Binary(Binary::max(l, r)).into())
-            }
+            ParseNode::Pow(l, r) => Ok(Binary::pow(convert(l)?, convert(r)?).into()),
+            ParseNode::Min(l, r) => Ok(Binary::min(convert(l)?, convert(r)?).into()),
+            ParseNode::Max(l, r) => Ok(Binary::max(convert(l)?, convert(r)?).into()),
             ParseNode::Binary { op, lhs, rhs } => {
-                let (l, r) = (Node::try_from(*lhs)?, Node::try_from(*rhs)?);
-                match op {
-                    "-" => Ok(NodeInner::Binary(Binary::sub(l, r)).into()),
-                    "+" => Ok(NodeInner::Binary(Binary::add(l, r)).into()),
-                    "±" => Ok(NodeInner::Binary(Binary::plus_or_minus(l, r)).into()),
-                    "*" => Ok(NodeInner::Binary(Binary::mul(l, r)).into()),
-                    "/" => Ok(NodeInner::Binary(Binary::div(l, r)).into()),
-                    "==" => Ok(NodeInner::Binary(Binary::equals(l, r)).into()),
-                    "<" => Ok(NodeInner::Binary(Binary::lt(l, r)).into()),
-                    "<=" => Ok(NodeInner::Binary(Binary::lte(l, r)).into()),
-                    ">" => Ok(NodeInner::Binary(Binary::gt(l, r)).into()),
-                    ">=" => Ok(NodeInner::Binary(Binary::gte(l, r)).into()),
-                    _ => Err(format!("unknown binary op {}", op)),
-                }
+                let op = match op {
+                    "-" => BinaryOp::Sub,
+                    "+" => BinaryOp::Add,
+                    "±" => BinaryOp::PlusOrMinus,
+                    "*" => BinaryOp::Mul,
+                    "/" => BinaryOp::Div,
+                    "==" => BinaryOp::Cmp(CmpOp::Equals),
+                    "<" => BinaryOp::Cmp(CmpOp::LessThan(false)),
+                    "<=" => BinaryOp::Cmp(CmpOp::LessThan(true)),
+                    ">" => BinaryOp::Cmp(CmpOp::GreaterThan(false)),
+                    ">=" => BinaryOp::Cmp(CmpOp::GreaterThan(true)),
+                    _ => return Err(ParseError::UnknownOperator(op.to_string())),
+                };
+                Ok(Binary::new(op, convert(lhs)?, convert(rhs)?).into())
             }
-            ParseNode::Piecewise { arms, otherwise } => {
-                let otherwise = Node::try_from(*otherwise)?;
-                Ok(NodeInner::from(Piecewise::new(
-                    arms.into_iter()
-                        .map(|(e, c)| Ok((Node::try_from(*e)?.into(), Node::try_from(*c)?.into())))
-                        .collect::<Result<Vec<_>, String>>()?,
-                    otherwise.into(),
-                ))
-                .into())
-            }
+            ParseNode::Piecewise { arms, otherwise } => Ok(Piecewise::new(
+                arms.into_iter()
+                    .map(|(body, condition)| Ok((convert(body)?, convert(condition)?)))
+                    .collect::<Result<Vec<_>, ParseError>>()?,
+                convert(otherwise)?,
+            )
+            .into()),
         }
     }
 }
 
 impl<'a> TryFrom<&'a str> for Node {
-    type Error = String;
+    type Error = ParseError;
 
     fn try_from(s: &'a str) -> Result<Self, Self::Error> {
         match parse::parse(s) {
             Ok((rest, pn)) if rest.trim().is_empty() => Node::try_from(pn),
             // The parser stops at the first input that it cannot read. Text
             // after that point is an error, not an expression to ignore.
-            Ok((rest, _)) => Err(format!("unexpected input: `{}`", rest.trim())),
-            Err(e) => Err(format!("parse err: {}", e)),
+            Ok((rest, _)) => Err(ParseError::TrailingInput(rest.trim().to_string())),
+            Err(e) => Err(ParseError::Syntax(e.to_string())),
         }
     }
 }
 
-/// A [Node] on the heap.
+/// Parses an expression. See [ParseError] for the failure cases.
+///
+/// ```
+/// # use minicas_core::ast::Node;
+/// let n: Node = "2x + 1".parse().unwrap();
+/// assert_eq!(n, 2 * Node::var("x") + 1);
+/// ```
+impl std::str::FromStr for Node {
+    type Err = ParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Node::try_from(s)
+    }
+}
+
+/// Returns the exact value of a decimal number from the digits before and
+/// after the point.
+fn decimal(major: &str, minor: &str) -> Result<TyValue, ParseError> {
+    let digits: num::BigInt = format!("{major}{minor}")
+        .parse()
+        .map_err(|_| ParseError::InvalidNumber(format!("{major}.{minor}")))?;
+    let scale = num::BigInt::from(10).pow(
+        u32::try_from(minor.len())
+            .map_err(|_| ParseError::InvalidNumber(format!("{major}.{minor}")))?,
+    );
+    Ok(TyValue::Rational(num::BigRational::new(digits, scale)))
+}
+
+/// An expression. Each node is a constant, a variable, an operation or a
+/// piecewise function. The subexpressions of an operation are nodes.
+///
+/// Parse a node from text with [str::parse] or [Node::try_from], or build it
+/// with [Node::var], [Node::constant] and the arithmetic operators.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct HN(Box<Node>);
-
-impl HN {
-    pub fn new(n: Node) -> HN {
-        HN(Box::new(n))
-    }
-
-    pub fn make(n: NodeInner) -> HN {
-        Self::new(Node { n })
-    }
-
-    /// Move out of the heap.
-    /// Intended for chaining transformations not covered by `map`.
-    pub fn and_then<F>(self, f: F) -> Node
-    where
-        F: FnOnce(Node) -> Node,
-    {
-        f(*self.0)
-    }
-
-    /// Produce a new `HN` from `self` without reallocating.
-    pub fn map<F>(mut self, f: F) -> Self
-    where
-        F: FnOnce(Node) -> Node,
-    {
-        let x = f(*self.0);
-        *self.0 = x;
-
-        self
-    }
-
-    /// Replaces the inner node.
-    pub fn replace_with(&mut self, n: Node) {
-        *self.0 = n;
-    }
-    pub fn swap(&mut self, n: Node) -> Node {
-        std::mem::replace(&mut self.0, n)
-    }
-}
-
-impl AstNode for HN {
-    fn returns(&self) -> Option<Ty> {
-        self.0.returns()
-    }
-    fn descendant_types(&self) -> impl Iterator<Item = Option<Ty>> {
-        self.0.descendant_types()
-    }
-    fn finite_eval<C: EvalContext>(&self, ctx: &C) -> Result<TyValue, EvalError> {
-        self.0.finite_eval(ctx)
-    }
-    fn eval<C: EvalContext>(&self, ctx: &C) -> Result<EvalIter<'_>, EvalError> {
-        self.0.eval(ctx)
-    }
-    fn eval_interval<C: EvalContextInterval>(
-        &self,
-        ctx: &C,
-    ) -> Result<IntervalIter<'_>, EvalError> {
-        self.0.eval_interval(ctx)
-    }
-    fn walk(&self, depth_first: bool, cb: &mut impl FnMut(&NodeInner) -> bool) {
-        self.0.walk(depth_first, cb)
-    }
-    fn walk_mut(&mut self, depth_first: bool, cb: &mut impl FnMut(&mut NodeInner) -> bool) {
-        self.0.walk_mut(depth_first, cb)
-    }
-    fn as_inner(&self) -> &NodeInner {
-        self.0.as_inner()
-    }
-    fn iter_children(&self) -> impl Iterator<Item = &NodeInner> {
-        self.0.iter_children()
-    }
-    fn get<I: Iterator<Item = usize>>(&self, i: I) -> Option<&NodeInner> {
-        self.0.get(i)
-    }
-    fn get_mut<I: Iterator<Item = usize>>(&mut self, i: I) -> Option<&mut NodeInner> {
-        self.0.get_mut(i)
-    }
-    fn parsing_precedence(&self) -> Option<(bool, usize)> {
-        self.0.parsing_precedence()
-    }
-}
-
-impl Deref for HN {
-    type Target = Node;
-
-    fn deref(&self) -> &Node {
-        &self.0
-    }
-}
-
-impl DerefMut for HN {
-    fn deref_mut(&mut self) -> &mut Node {
-        &mut self.0
-    }
-}
-
-impl From<Node> for HN {
-    fn from(n: Node) -> Self {
-        Self(Box::new(n))
-    }
-}
-
-impl From<NodeInner> for HN {
-    fn from(n: NodeInner) -> Self {
-        Self(Box::new(Node { n }))
-    }
-}
-
-impl From<TyValue> for HN {
-    fn from(v: TyValue) -> Self {
-        let n = Const::new(v).into();
-        Self(Box::new(Node { n }))
-    }
-}
-
-impl fmt::Display for HN {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&self.0, f)
-    }
-}
-
-/// Concrete varieties of a node which together compose an AST.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum NodeInner {
+pub enum Node {
     /// Some constant value, like a coefficient or offset.
     Const(Const),
     /// An operation which takes a single operand.
@@ -472,13 +315,24 @@ pub enum NodeInner {
     Piecewise(Piecewise),
 }
 
-impl NodeInner {
-    /// Creates a new constant node with the given value.
-    pub fn new_const<V: Into<TyValue>>(v: V) -> Self {
+impl Node {
+    /// Returns a constant with the value.
+    ///
+    /// ```
+    /// # use minicas_core::ast::Node;
+    /// assert_eq!(Node::constant(3), "3".parse().unwrap());
+    /// ```
+    pub fn constant<V: Into<TyValue>>(v: V) -> Self {
         Self::Const(Const::new(v.into()))
     }
-    /// Creates a new variable node with the given identifier.
-    pub fn new_var<S: Into<String>>(ident: S) -> Self {
+    /// Returns a variable with the identifier and no type.
+    ///
+    /// ```
+    /// # use minicas_core::ast::Node;
+    /// let x = Node::var("x");
+    /// assert_eq!(x * 2 + 1, "x * 2 + 1".parse().unwrap());
+    /// ```
+    pub fn var<S: Into<String>>(ident: S) -> Self {
         Self::Var(Var::new_untyped(ident))
     }
 
@@ -487,29 +341,8 @@ impl NodeInner {
     /// its sign independently, so `(1 ± 1) - (1 ± 1)` has the values -2, 0
     /// and 2.
     pub(crate) fn has_plus_or_minus(&self) -> bool {
-        let mut found = false;
-        self.walk(false, &mut |n| {
-            found |= matches!(n, NodeInner::Binary(b) if b.op == BinaryOp::PlusOrMinus);
-            !found
-        });
-        found
-    }
-
-    /// Returns the direct subexpressions of the node, in the order of their
-    /// path indices. The subexpressions of a piecewise function are the body
-    /// and the condition of each branch, then the otherwise value.
-    pub(crate) fn children_mut(&mut self) -> Box<dyn Iterator<Item = &mut NodeInner> + '_> {
-        match self {
-            Self::Const(_) | Self::Var(_) => Box::new(std::iter::empty()),
-            Self::Unary(u) => Box::new(std::iter::once(&mut u.val.0.n)),
-            Self::Binary(b) => Box::new([&mut b.lhs.0.n, &mut b.rhs.0.n].into_iter()),
-            Self::Piecewise(p) => Box::new(
-                p.r#if
-                    .iter_mut()
-                    .flat_map(|(body, condition)| [&mut body.0.n, &mut condition.0.n])
-                    .chain(std::iter::once(&mut p.r#else.0.n)),
-            ),
-        }
+        self.iter()
+            .any(|n| matches!(n, Node::Binary(b) if b.op == BinaryOp::PlusOrMinus))
     }
 
     /// Returns a ref to the inner [Const] if this node is that variant.
@@ -541,72 +374,10 @@ impl NodeInner {
         }
     }
 
-    /// Returns the nested child described by the given sequence.
-    ///
-    /// Each entry describes where to branch when recursively fetching
-    /// the referenced node. A value of 0 means the left-hand side or unary
-    /// operand, and a value of 1 means the right-hand side operand.
-    fn get<I: Iterator<Item = usize>>(&self, i: &mut I) -> Option<&NodeInner> {
-        match i.next() {
-            Some(idx) => match (self, idx) {
-                (Self::Unary(u), 0) => u.operand().n.get(i),
-                (Self::Binary(b), 0) => b.lhs().n.get(i),
-                (Self::Binary(b), 1) => b.rhs().n.get(i),
-                (Self::Piecewise(p), idx) => {
-                    let num_branches = p.r#if.len();
-                    if idx == num_branches * 2 {
-                        p.r#else.n.get(i)
-                    } else if idx < num_branches * 2 {
-                        if idx % 2 == 1 {
-                            p.r#if[idx / 2].1.n.get(i)
-                        } else {
-                            p.r#if[idx / 2].0.n.get(i)
-                        }
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            },
-            None => Some(self),
-        }
-    }
-
-    /// Returns the mutable [NodeInner] described by the given path sequence.
-    ///
-    /// Each entry describes where to branch when recursively fetching
-    /// the referenced node. A value of 0 means the left-hand side or unary
-    /// operand, and a value of 1 means the right-hand side operand.
-    fn get_mut<I: Iterator<Item = usize>>(&mut self, i: &mut I) -> Option<&mut NodeInner> {
-        match i.next() {
-            Some(idx) => match (self, idx) {
-                (Self::Unary(u), 0) => u.operand_mut().n.get_mut(i),
-                (Self::Binary(b), 0) => b.lhs_mut().n.get_mut(i),
-                (Self::Binary(b), 1) => b.rhs_mut().n.get_mut(i),
-                (Self::Piecewise(p), idx) => {
-                    let num_branches = p.r#if.len();
-                    if idx == num_branches * 2 {
-                        p.r#else.n.get_mut(i)
-                    } else if idx < num_branches * 2 {
-                        if idx % 2 == 1 {
-                            p.r#if[idx / 2].1.n.get_mut(i)
-                        } else {
-                            p.r#if[idx / 2].0.n.get_mut(i)
-                        }
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            },
-            None => Some(self),
-        }
-    }
-
     /// Returns a neatly-formatted string representation of the AST.
     ///
     /// The text has parentheses if the binding power of the node is less
-    /// than `min_power`. See [NodeInner::binding_power]. Give `None` for
+    /// than `min_power`. See [Node::binding_power]. Give `None` for
     /// text with no outer parentheses.
     ///
     /// ```
@@ -631,10 +402,9 @@ impl NodeInner {
     ///
     /// ```
     /// # use minicas_core::ast::Node;
-    /// # use minicas_core::ast::AstNode;
     /// let sum = Node::try_from("a + b").unwrap();
     /// let product = Node::try_from("a * b").unwrap();
-    /// assert!(sum.as_inner().binding_power() < product.as_inner().binding_power());
+    /// assert!(sum.binding_power() < product.binding_power());
     /// ```
     pub fn binding_power(&self) -> usize {
         use num::Signed;
@@ -653,8 +423,26 @@ impl NodeInner {
     }
 }
 
-impl AstNode for NodeInner {
-    fn returns(&self) -> Option<Ty> {
+/// The order in which [Node::walk_mut] visits the nodes of an expression.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Order {
+    /// Visit each node before its subexpressions. The walk visits the
+    /// subexpressions that the function leaves in the node.
+    Pre,
+    /// Visit each node after its subexpressions.
+    Post,
+}
+
+impl Node {
+    /// Returns the type of the value of the expression, or `None` if the
+    /// type is not known.
+    ///
+    /// ```
+    /// # use minicas_core::{Ty, ast::Node};
+    /// let n: Node = "x < 3".parse().unwrap();
+    /// assert_eq!(n.returns(), Some(Ty::Bool));
+    /// ```
+    pub fn returns(&self) -> Option<Ty> {
         match self {
             Self::Const(c) => Some(c.returns()),
             Self::Unary(u) => u.returns(),
@@ -664,18 +452,20 @@ impl AstNode for NodeInner {
         }
     }
 
-    fn descendant_types(&self) -> impl Iterator<Item = Option<Ty>> {
-        match self {
-            Self::Const(_) | Self::Var(_) | Self::Piecewise(_) => {
-                [None, None].into_iter().flatten()
-            }
-            Self::Unary(u) => [Some(u.operand().returns()), None].into_iter().flatten(),
-            Self::Binary(b) => [Some(b.lhs().returns()), Some(b.lhs().returns())]
-                .into_iter()
-                .flatten(),
-        }
-    }
-    fn finite_eval<C: EvalContext>(&self, ctx: &C) -> Result<TyValue, EvalError> {
+    /// Returns the value of the expression. The context gives the values of
+    /// the variables.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [EvalError] if the expression has no value, has more than
+    /// one value, or contains a variable that the context does not give.
+    ///
+    /// ```
+    /// # use minicas_core::ast::Node;
+    /// let n: Node = "x * 2 + y".parse().unwrap();
+    /// assert_eq!(n.finite_eval(&[("x", 3.into()), ("y", 1.into())]), Ok(7.into()));
+    /// ```
+    pub fn finite_eval<C: EvalContext + ?Sized>(&self, ctx: &C) -> Result<TyValue, EvalError> {
         match self {
             Self::Const(c) => Ok(c.value().clone()),
             Self::Unary(u) => u.finite_eval(ctx),
@@ -687,7 +477,23 @@ impl AstNode for NodeInner {
             },
         }
     }
-    fn eval<C: EvalContext>(&self, ctx: &C) -> Result<EvalIter<'_>, EvalError> {
+
+    /// Returns an iterator over each value of the expression. An expression
+    /// with `±` can have more than one value.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [EvalError] if the context does not give a variable of the
+    /// expression. Each item of the iterator is an error if that value of the
+    /// expression does not exist.
+    ///
+    /// ```
+    /// # use minicas_core::{TyValue, ast::Node};
+    /// let n: Node = "x ± 1".parse().unwrap();
+    /// let values: Result<Vec<TyValue>, _> = n.eval(&[("x", 3.into())]).unwrap().collect();
+    /// assert_eq!(values, Ok(vec![4.into(), 2.into()]));
+    /// ```
+    pub fn eval<C: EvalContext + ?Sized>(&self, ctx: &C) -> Result<EvalIter<'_>, EvalError> {
         match self {
             Self::Const(c) => Ok(Box::new(once(Ok(c.value().clone())))),
             Self::Unary(u) => u.eval(ctx),
@@ -699,7 +505,25 @@ impl AstNode for NodeInner {
             },
         }
     }
-    fn eval_interval<C: EvalContextInterval>(
+
+    /// Returns an iterator over the intervals of the expression. The context
+    /// gives an interval for each variable. Each interval is a pair of a
+    /// lower bound and an upper bound.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [EvalError] if the context does not give a variable of the
+    /// expression. Each item of the iterator is an error if that interval
+    /// does not exist.
+    ///
+    /// ```
+    /// # use minicas_core::ast::Node;
+    /// let n: Node = "x - 2y".parse().unwrap();
+    /// let ctx = [("x", (1.into(), 2.into())), ("y", (5.into(), 6.into()))];
+    /// let intervals: Result<Vec<_>, _> = n.eval_interval(&ctx).unwrap().collect();
+    /// assert_eq!(intervals, Ok(vec![((-11).into(), (-8).into())]));
+    /// ```
+    pub fn eval_interval<C: EvalContextInterval + ?Sized>(
         &self,
         ctx: &C,
     ) -> Result<IntervalIter<'_>, EvalError> {
@@ -715,126 +539,211 @@ impl AstNode for NodeInner {
         }
     }
 
-    fn walk(&self, depth_first: bool, cb: &mut impl FnMut(&NodeInner) -> bool) {
-        if !depth_first && !cb(self) {
-            return;
-        }
+    /// Returns an iterator over the node and each of its subexpressions, in
+    /// pre-order.
+    ///
+    /// ```
+    /// # use minicas_core::ast::Node;
+    /// let n: Node = "x + y * 2".parse().unwrap();
+    /// let vars: Vec<&str> = n.iter().filter_map(|n| n.as_var()).map(|v| v.ident()).collect();
+    /// assert_eq!(vars, vec!["x", "y"]);
+    /// ```
+    pub fn iter(&self) -> impl Iterator<Item = &Node> {
+        let mut stack = vec![self];
+        std::iter::from_fn(move || {
+            let n = stack.pop()?;
+            let children: Vec<&Node> = n.children().collect();
+            stack.extend(children.into_iter().rev());
+            Some(n)
+        })
+    }
 
-        // recurse to sub-expressions
+    /// Calls `f` on the node and on each of its subexpressions, in the
+    /// given order. The function can change each node.
+    ///
+    /// ```
+    /// # use minicas_core::ast::{Node, Order};
+    /// let mut n: Node = "x + y".parse().unwrap();
+    /// n.walk_mut(Order::Post, &mut |n| {
+    ///     if n.as_var().is_some() {
+    ///         *n = Node::constant(1);
+    ///     }
+    /// });
+    /// assert_eq!(n, "1 + 1".parse().unwrap());
+    /// ```
+    pub fn walk_mut(&mut self, order: Order, f: &mut impl FnMut(&mut Node)) {
+        if order == Order::Pre {
+            f(self);
+        }
+        self.children_mut()
+            .for_each(|child| child.walk_mut(order, f));
+        if order == Order::Post {
+            f(self);
+        }
+    }
+
+    /// Returns an iterator over the direct subexpressions of the node, in
+    /// the order of their path indices. The subexpressions of a piecewise
+    /// function are the body and the condition of each branch, then the
+    /// otherwise value.
+    ///
+    /// ```
+    /// # use minicas_core::ast::Node;
+    /// let n: Node = "x + 2".parse().unwrap();
+    /// let children: Vec<String> = n.children().map(|c| c.to_string()).collect();
+    /// assert_eq!(children, vec!["x", "2"]);
+    /// ```
+    pub fn children(&self) -> Box<dyn Iterator<Item = &Node> + '_> {
         match self {
-            Self::Unary(u) => {
-                u.operand().walk(depth_first, cb);
-            }
-            Self::Binary(b) => {
-                b.lhs().walk(depth_first, cb);
-                b.rhs().walk(depth_first, cb);
-            }
-            Self::Piecewise(p) => {
-                for (e, p) in p.iter_branches() {
-                    e.walk(depth_first, cb);
-                    p.walk(depth_first, cb)
-                }
-                p.else_branch().walk(depth_first, cb);
-            }
-
-            // nothing contained to walk
-            Self::Const(_) | Self::Var(_) => {}
+            Self::Const(_) | Self::Var(_) => Box::new(std::iter::empty()),
+            Self::Unary(u) => Box::new(once(u.operand())),
+            Self::Binary(b) => Box::new([b.lhs(), b.rhs()].into_iter()),
+            Self::Piecewise(p) => Box::new(
+                p.iter_branches()
+                    .flat_map(|(body, condition)| [body, condition])
+                    .chain(once(p.else_branch())),
+            ),
         }
-
-        if depth_first && !cb(self) {}
     }
-    fn walk_mut(&mut self, depth_first: bool, cb: &mut impl FnMut(&mut NodeInner) -> bool) {
-        if !depth_first && !cb(self) {
-            return;
-        }
 
-        // recurse to sub-expressions
+    /// Returns an iterator over the direct subexpressions of the node, in
+    /// the same order as [Node::children]. The subexpressions can
+    /// change.
+    pub fn children_mut(&mut self) -> Box<dyn Iterator<Item = &mut Node> + '_> {
         match self {
-            Self::Unary(u) => {
-                u.operand_mut().walk_mut(depth_first, cb);
-            }
-            Self::Binary(b) => {
-                b.lhs_mut().walk_mut(depth_first, cb);
-                b.rhs_mut().walk_mut(depth_first, cb);
-            }
-            Self::Piecewise(p) => {
-                for (e, p) in p.iter_branches_mut() {
-                    e.walk_mut(depth_first, cb);
-                    p.walk_mut(depth_first, cb)
-                }
-                p.else_branch_mut().walk_mut(depth_first, cb);
-            }
-
-            // nothing contained to walk
-            Self::Const(_) | Self::Var(_) => {}
-        }
-
-        if depth_first && !cb(self) {}
-    }
-
-    fn as_inner(&self) -> &NodeInner {
-        self
-    }
-
-    fn iter_children(&self) -> impl Iterator<Item = &NodeInner> {
-        match self {
-            Self::Const(_) | Self::Var(_) | Self::Piecewise(_) => {
-                [None, None].into_iter().flatten()
-            }
-            Self::Unary(u) => [Some(&u.operand().0.n), None].into_iter().flatten(),
-            Self::Binary(b) => [Some(&b.lhs().0.n), Some(&b.rhs().0.n)]
-                .into_iter()
-                .flatten(),
+            Self::Const(_) | Self::Var(_) => Box::new(std::iter::empty()),
+            Self::Unary(u) => Box::new(once(u.operand_mut())),
+            Self::Binary(b) => Box::new([&mut *b.lhs, &mut *b.rhs].into_iter()),
+            Self::Piecewise(p) => Box::new(
+                p.r#if
+                    .iter_mut()
+                    .flat_map(|(body, condition)| [body, condition])
+                    .chain(once(&mut *p.r#else)),
+            ),
         }
     }
 
-    fn get<I: Iterator<Item = usize>>(&self, mut i: I) -> Option<&NodeInner> {
-        NodeInner::get(self, &mut i)
+    /// Returns the subexpression at the path, or `None` if the path does
+    /// not exist. Each step of the path is the index of a direct
+    /// subexpression, as [Node::children] gives them: 0 is the operand
+    /// of a unary operation or the left operand of a binary operation, and
+    /// 1 is the right operand. An empty path gives the node.
+    ///
+    /// ```
+    /// # use minicas_core::ast::Node;
+    /// let n: Node = "x + 2y".parse().unwrap();
+    /// assert_eq!(n.get([1, 1]), Some(&Node::var("y")));
+    /// assert_eq!(n.get([2]), None);
+    /// ```
+    pub fn get(&self, path: impl IntoIterator<Item = usize>) -> Option<&Node> {
+        path.into_iter()
+            .try_fold(self, |n, index| n.children().nth(index))
     }
-    fn get_mut<I: Iterator<Item = usize>>(&mut self, mut i: I) -> Option<&mut NodeInner> {
-        NodeInner::get_mut(self, &mut i)
-    }
-    fn parsing_precedence(&self) -> Option<(bool, usize)> {
-        match self {
-            Self::Const(_) | Self::Var(_) | Self::Piecewise(_) => None,
-            Self::Unary(u) => u.op.parsing_precedence(),
-            Self::Binary(b) => b.op.parsing_precedence(),
-        }
+
+    /// Returns the subexpression at the path, or `None` if the path does
+    /// not exist. See [Node::get] for the meaning of the path.
+    pub fn get_mut(&mut self, path: impl IntoIterator<Item = usize>) -> Option<&mut Node> {
+        path.into_iter()
+            .try_fold(self, |n, index| n.children_mut().nth(index))
     }
 }
 
-impl From<Const> for NodeInner {
+impl From<TyValue> for Node {
+    fn from(v: TyValue) -> Self {
+        Self::constant(v)
+    }
+}
+
+/// Implements an arithmetic operator for `Node` with a [Binary] node, for each
+/// pair of operand types. One operand is a `Node`, and the other operand is
+/// a `Node` or a value.
+macro_rules! node_operator {
+    ($trait:ident, $method:ident, $($t:ty),*) => {
+        impl std::ops::$trait<Node> for Node {
+            type Output = Node;
+            fn $method(self, rhs: Node) -> Node {
+                Binary::$method(self, rhs).into()
+            }
+        }
+        $(
+            impl std::ops::$trait<$t> for Node {
+                type Output = Node;
+                fn $method(self, rhs: $t) -> Node {
+                    Binary::$method(self, rhs).into()
+                }
+            }
+            impl std::ops::$trait<Node> for $t {
+                type Output = Node;
+                fn $method(self, rhs: Node) -> Node {
+                    Binary::$method(self, rhs).into()
+                }
+            }
+        )*
+    };
+}
+
+/// Implements `From` for `Node` for each type that converts to [TyValue]
+/// without loss.
+macro_rules! node_from_value {
+    ($($t:ty),*) => {$(
+        impl From<$t> for Node {
+            fn from(v: $t) -> Self {
+                Self::constant(v)
+            }
+        }
+    )*};
+}
+node_from_value!(i32, i64, isize, u32, u64, usize, num::BigRational);
+
+// The operators with a value operand accept only `i32` and `BigRational`.
+// With more integer types, the compiler cannot infer the type of an integer
+// literal such as the `2` in `(2 * x).to_string()`.
+node_operator!(Add, add, i32, num::BigRational);
+node_operator!(Sub, sub, i32, num::BigRational);
+node_operator!(Mul, mul, i32, num::BigRational);
+node_operator!(Div, div, i32, num::BigRational);
+
+impl From<bool> for Node {
+    fn from(v: bool) -> Self {
+        Self::constant(v)
+    }
+}
+
+/// Returns the negation of the expression.
+impl std::ops::Neg for Node {
+    type Output = Node;
+    fn neg(self) -> Node {
+        Unary::negate(self).into()
+    }
+}
+
+impl From<Const> for Node {
     fn from(n: Const) -> Self {
         Self::Const(n)
     }
 }
-impl From<Binary> for NodeInner {
+impl From<Binary> for Node {
     fn from(n: Binary) -> Self {
         Self::Binary(n)
     }
 }
-impl From<Unary> for NodeInner {
+impl From<Unary> for Node {
     fn from(n: Unary) -> Self {
         Self::Unary(n)
     }
 }
-impl From<Var> for NodeInner {
+impl From<Var> for Node {
     fn from(n: Var) -> Self {
         Self::Var(n)
     }
 }
-impl From<Piecewise> for NodeInner {
+impl From<Piecewise> for Node {
     fn from(p: Piecewise) -> Self {
         Self::Piecewise(p)
     }
 }
-impl From<Node> for NodeInner {
-    fn from(n: Node) -> Self {
-        n.n
-    }
-}
 
-impl fmt::Display for NodeInner {
+impl fmt::Display for Node {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.pretty_str(None))
     }
@@ -846,245 +755,54 @@ mod tests {
 
     #[test]
     fn parse_basic() {
-        assert_eq!(
-            Node::try_from("3 + 5"),
-            Ok(Node::new(
-                Binary::add::<TyValue, TyValue>(3.into(), 5.into()).into()
-            )),
-        );
-        assert_eq!(
-            Node::try_from("-5"),
-            Ok(Node::new(Unary::negate::<TyValue>(5.into()).into())),
-        );
-        assert_eq!(
-            Node::try_from("3--5"),
-            Ok(Node::new(
-                Binary::sub::<TyValue, HN>(
-                    3.into(),
-                    Node::new(Unary::negate::<TyValue>(5.into()).into()).into(),
-                )
-                .into()
-            )),
-        );
-        assert_eq!(
-            Node::try_from("3==5"),
-            Ok(Node::new(
-                Binary::equals::<TyValue, TyValue>(3.into(), 5.into()).into()
-            )),
-        );
-        assert_eq!(
-            Node::try_from("3 > 5"),
-            Ok(Node::new(
-                Binary::gt::<TyValue, TyValue>(3.into(), 5.into()).into()
-            )),
-        );
-        assert_eq!(
-            Node::try_from("5x"),
-            Ok(Node::new(
-                Binary::mul::<TyValue, HN>(
-                    5.into(),
-                    Node::new(Var::new_untyped("x").into()).into()
-                )
-                .into()
-            )),
-        );
-
+        let (x, y) = (Node::var("x"), Node::var("y"));
+        assert_eq!(Node::try_from("3 + 5"), Ok(3 + Node::from(5)));
+        assert_eq!(Node::try_from("-5"), Ok(-Node::from(5)));
+        assert_eq!(Node::try_from("3--5"), Ok(3 - -Node::from(5)));
+        assert_eq!(Node::try_from("3==5"), Ok(Binary::equals(3, 5).into()));
+        assert_eq!(Node::try_from("3 > 5"), Ok(Binary::gt(3, 5).into()));
+        assert_eq!(Node::try_from("5x"), Ok(5 * x.clone()));
         assert_eq!(
             Node::try_from("x ± 4 * y"),
-            Ok(Node::new(
-                Binary::plus_or_minus::<HN, HN>(
-                    Node::new(Var::new_untyped("x").into()).into(),
-                    Node::new(
-                        Binary::mul::<TyValue, HN>(
-                            4.into(),
-                            Node::new(Var::new_untyped("y").into()).into(),
-                        )
-                        .into()
-                    )
-                    .into(),
-                )
-                .into()
-            )),
+            Ok(Binary::plus_or_minus(x, 4 * y).into())
         );
-
-        assert_eq!(
-            Node::try_from("sqrt(4)"),
-            Ok(Node::new(
-                Binary::root::<TyValue, TyValue>(4.into(), 2.into(),).into()
-            )),
-        );
-        assert_eq!(
-            Node::try_from("root(8, 3)"),
-            Ok(Node::new(
-                Binary::root::<TyValue, TyValue>(8.into(), 3.into(),).into()
-            )),
-        );
+        assert_eq!(Node::try_from("sqrt(4)"), Ok(Binary::root(4, 2).into()));
+        assert_eq!(Node::try_from("root(8, 3)"), Ok(Binary::root(8, 3).into()));
     }
 
     #[test]
     fn parse_piecewise() {
+        let x = Node::var("x");
         assert_eq!(
             Node::try_from("{2x if x == 0; otherwise x}"),
-            Ok(Node::new(NodeInner::from(Piecewise::new(
-                vec![(
-                    Node::try_from("2x").unwrap().into(),
-                    Node::try_from("x == 0").unwrap().into(),
-                )],
-                Node::try_from("x").unwrap().into(),
-            )))),
+            Ok(Node::from(Piecewise::new(
+                vec![(2 * x.clone(), Binary::equals(x.clone(), 0).into())],
+                x,
+            )))
         );
     }
 
     #[test]
     fn fmt_basic() {
+        let (a, b, x) = (Node::var("a"), Node::var("b"), Node::var("x"));
+        assert_eq!((3 * (a.clone() + b.clone())).to_string(), "3 * (a + b)");
+        assert_eq!(((a.clone() + b.clone()) * 3).to_string(), "(a + b) * 3");
+        assert_eq!((3 + a.clone() * b.clone()).to_string(), "3 + a * b");
+        assert_eq!((a * b + 3).to_string(), "a * b + 3");
+        assert_eq!((3 - x.clone()).to_string(), "3 - x");
         assert_eq!(
-            "3 * (a + b)",
-            format!(
-                "{}",
-                Node::new(
-                    Binary::mul::<TyValue, HN>(
-                        3.into(),
-                        Node::new(
-                            Binary::add::<HN, HN>(
-                                Node::new(Var::new_untyped("a").into()).into(),
-                                Node::new(Var::new_untyped("b").into()).into(),
-                            )
-                            .into()
-                        )
-                        .into(),
-                    )
-                    .into()
-                )
-            )
+            Node::from(Binary::plus_or_minus(3, x.clone())).to_string(),
+            "3 ± x"
         );
+        assert_eq!((3 - -Node::from(5)).to_string(), "3 - (-5)");
+        assert_eq!((3 - Node::from(Unary::abs(5))).to_string(), "3 - |5|");
         assert_eq!(
-            "(a + b) * 3",
-            format!(
-                "{}",
-                Node::new(
-                    Binary::mul::<HN, TyValue>(
-                        Node::new(
-                            Binary::add::<HN, HN>(
-                                Node::new(Var::new_untyped("a").into()).into(),
-                                Node::new(Var::new_untyped("b").into()).into(),
-                            )
-                            .into()
-                        )
-                        .into(),
-                        3.into(),
-                    )
-                    .into()
-                )
-            )
-        );
-        assert_eq!(
-            "3 + a * b",
-            format!(
-                "{}",
-                Node::new(
-                    Binary::add::<TyValue, HN>(
-                        3.into(),
-                        Node::new(
-                            Binary::mul::<HN, HN>(
-                                Node::new(Var::new_untyped("a").into()).into(),
-                                Node::new(Var::new_untyped("b").into()).into(),
-                            )
-                            .into()
-                        )
-                        .into(),
-                    )
-                    .into()
-                )
-            )
-        );
-        assert_eq!(
-            "a * b + 3",
-            format!(
-                "{}",
-                Node::new(
-                    Binary::add::<HN, TyValue>(
-                        Node::new(
-                            Binary::mul::<HN, HN>(
-                                Node::new(Var::new_untyped("a").into()).into(),
-                                Node::new(Var::new_untyped("b").into()).into(),
-                            )
-                            .into()
-                        )
-                        .into(),
-                        3.into(),
-                    )
-                    .into()
-                )
-            )
-        );
-
-        assert_eq!(
-            "3 - x",
-            format!(
-                "{}",
-                Node::new(
-                    Binary::sub::<TyValue, HN>(
-                        3.into(),
-                        Node::new(Var::new_untyped("x").into()).into(),
-                    )
-                    .into()
-                )
-            )
-        );
-        assert_eq!(
-            "3 ± x",
-            format!(
-                "{}",
-                Node::new(
-                    Binary::plus_or_minus::<TyValue, HN>(
-                        3.into(),
-                        Node::new(Var::new_untyped("x").into()).into(),
-                    )
-                    .into()
-                )
-            )
-        );
-
-        assert_eq!(
-            "3 - (-5)",
-            format!(
-                "{}",
-                Node::new(
-                    Binary::sub::<TyValue, HN>(
-                        3.into(),
-                        Node::new(Unary::negate::<TyValue>(5.into()).into()).into(),
-                    )
-                    .into()
-                )
-            )
-        );
-
-        assert_eq!(
-            "3 - |5|",
-            format!(
-                "{}",
-                Node::new(
-                    Binary::sub::<TyValue, HN>(
-                        3.into(),
-                        Node::new(Unary::abs::<TyValue>(5.into()).into()).into(),
-                    )
-                    .into()
-                )
-            )
-        );
-
-        assert_eq!(
-            "{2x if x == 0; otherwise x}",
-            format!(
-                "{}",
-                Node::new(NodeInner::from(Piecewise::new(
-                    vec![(
-                        Node::try_from("2x").unwrap().into(),
-                        Node::try_from("x == 0").unwrap().into(),
-                    )],
-                    Node::try_from("x").unwrap().into(),
-                )))
-            )
+            Node::from(Piecewise::new(
+                vec![(2 * x.clone(), Binary::equals(x.clone(), 0).into())],
+                x,
+            ))
+            .to_string(),
+            "{2x if x == 0; otherwise x}"
         );
     }
 
@@ -1152,17 +870,37 @@ mod tests {
     fn parse_rejects_trailing_input() {
         assert_eq!(
             Node::try_from("1.5x"),
-            Err("unexpected input: `x`".to_string())
+            Err(ParseError::TrailingInput("x".to_string()))
         );
         assert_eq!(
             Node::try_from("2 3"),
-            Err("unexpected input: `3`".to_string())
+            Err(ParseError::TrailingInput("3".to_string()))
         );
         assert_eq!(
             Node::try_from("x y"),
-            Err("unexpected input: `y`".to_string())
+            Err(ParseError::TrailingInput("y".to_string()))
         );
         assert_eq!(Node::try_from(" x + 1 "), Node::try_from("x + 1"));
+    }
+
+    #[test]
+    fn decimals_are_exact() {
+        assert_eq!(
+            Node::try_from("0.1"),
+            Ok(Node::constant(num::BigRational::new(1.into(), 10.into())))
+        );
+        assert_eq!(
+            Node::try_from("2.50"),
+            Node::try_from("5 / 2").map(|n| { Node::constant(n.finite_eval(&()).unwrap()) })
+        );
+        let long = format!("{}.5", "9".repeat(400));
+        assert!(Node::try_from(long.as_str()).is_ok());
+    }
+
+    #[test]
+    fn parse_errors_have_kinds() {
+        assert!(matches!(Node::try_from("+"), Err(ParseError::Syntax(_))));
+        assert_eq!("x".parse::<Node>(), Ok(Node::var("x")));
     }
 
     #[test]
@@ -1295,21 +1033,21 @@ mod tests {
     fn get() {
         assert_eq!(
             Node::try_from("3 + 2*5").unwrap().get(vec![0].into_iter()),
-            Some(&NodeInner::new_const(3)),
+            Some(&Node::constant(3)),
         );
         assert_eq!(
             Node::try_from("3 + 2*5")
                 .unwrap()
                 .get(vec![1, 0].into_iter()),
-            Some(&NodeInner::new_const(2)),
+            Some(&Node::constant(2)),
         );
         assert_eq!(
             Node::try_from("3 + 2*5").unwrap().get(vec![1].into_iter()),
-            Some(Node::try_from("2 * 5").unwrap().as_inner()),
+            Some(&Node::try_from("2 * 5").unwrap()),
         );
         assert_eq!(
             Node::try_from("3 + 2*5").unwrap().get(vec![].into_iter()),
-            Some(Node::try_from("3 + 2 * 5").unwrap().as_inner()),
+            Some(&Node::try_from("3 + 2 * 5").unwrap()),
         );
 
         assert_eq!(
@@ -1318,26 +1056,25 @@ mod tests {
         );
 
         // Piecewise
-        let p: Node = NodeInner::from(Piecewise::new(
+        let p: Node = Node::from(Piecewise::new(
             vec![(
-                Node::try_from("x").unwrap().into(),
-                Node::try_from("x == 0").unwrap().into(),
+                Node::try_from("x").unwrap(),
+                Node::try_from("x == 0").unwrap(),
             )],
-            Node::try_from("0").unwrap().into(),
-        ))
-        .into();
+            Node::try_from("0").unwrap(),
+        ));
         assert_eq!(p.get(vec![99].into_iter()), None);
         assert_eq!(
             p.get(vec![0].into_iter()),
-            Some(Node::try_from("x").unwrap().as_inner()),
+            Some(&Node::try_from("x").unwrap()),
         );
         assert_eq!(
             p.get(vec![1].into_iter()),
-            Some(Node::try_from("x == 0").unwrap().as_inner()),
+            Some(&Node::try_from("x == 0").unwrap()),
         );
         assert_eq!(
             p.get(vec![2].into_iter()),
-            Some(Node::try_from("0").unwrap().as_inner()),
+            Some(&Node::try_from("0").unwrap()),
         );
     }
 }

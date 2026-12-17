@@ -1,5 +1,5 @@
 //! Predicate rules/matching for AST nodes.
-use crate::ast::{AstNode, BinaryOp, CmpOp, NodeInner, UnaryOp};
+use crate::ast::{BinaryOp, CmpOp, Node, UnaryOp};
 use crate::{Path, TyValue};
 
 /// Describes a predicate on the operation.
@@ -15,22 +15,27 @@ pub enum PredicateOp {
 }
 
 impl PredicateOp {
-    /// Indicates if the operation matches that of the given [AstNode].
-    pub fn matches<N: AstNode>(&self, n: &N) -> bool {
-        match (self, n.as_inner()) {
-            (Self::Unary(po), NodeInner::Unary(n)) => po.eq(&n.op),
-            (Self::Binary(po), NodeInner::Binary(n)) => po.eq(&n.op),
-            (Self::Comparison, NodeInner::Binary(n)) => matches!(n.op, BinaryOp::Cmp(_)),
-            (Self::Piecewise, NodeInner::Piecewise(_)) => true,
-            (Self::Const, NodeInner::Const(_)) => true,
-            (Self::Var, NodeInner::Var(_)) => true,
+    /// Indicates if the operation matches that of the given [Node].
+    pub fn matches(&self, n: &Node) -> bool {
+        match (self, n) {
+            (Self::Unary(po), Node::Unary(n)) => po.eq(&n.op),
+            (Self::Binary(po), Node::Binary(n)) => po.eq(&n.op),
+            (Self::Comparison, Node::Binary(n)) => matches!(n.op, BinaryOp::Cmp(_)),
+            (Self::Piecewise, Node::Piecewise(_)) => true,
+            (Self::Const, Node::Const(_)) => true,
+            (Self::Var, Node::Var(_)) => true,
             _ => false,
         }
     }
 }
 
+/// An error from parsing the name of a [PredicateOp].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("unknown operator `{0}`")]
+pub struct UnknownPredicateOp(pub String);
+
 impl TryFrom<&str> for PredicateOp {
-    type Error = ();
+    type Error = UnknownPredicateOp;
 
     fn try_from(s: &str) -> Result<Self, Self::Error> {
         match s {
@@ -56,7 +61,7 @@ impl TryFrom<&str> for PredicateOp {
             "<=" => Ok(Self::Binary(BinaryOp::Cmp(CmpOp::LessThan(true)))),
             ">" => Ok(Self::Binary(BinaryOp::Cmp(CmpOp::GreaterThan(false)))),
             ">=" => Ok(Self::Binary(BinaryOp::Cmp(CmpOp::GreaterThan(true)))),
-            _ => Err(()),
+            _ => Err(UnknownPredicateOp(s.to_string())),
         }
     }
 }
@@ -190,17 +195,17 @@ impl Predicate {
         }
     }
 
-    /// Indicates if the predicate matches a given [AstNode].
-    pub fn matches<N: AstNode>(&self, n: &N) -> bool {
+    /// Indicates if the predicate matches a given [Node].
+    pub fn matches(&self, n: &Node) -> bool {
         if !self.op.map(|po| po.matches(n)).unwrap_or(true) {
             return false;
         }
         if self.not_op.map(|po| po.matches(n)).unwrap_or(false) {
             return false;
         }
-        match (self.const_value.as_ref(), n.as_inner()) {
+        match (self.const_value.as_ref(), n) {
             (None, _) => {}
-            (Some(v), NodeInner::Const(c)) => {
+            (Some(v), Node::Const(c)) => {
                 if c.value() != v {
                     return false;
                 }
@@ -220,14 +225,14 @@ impl Predicate {
             }
         }
         if let Some(arity) = self.arity {
-            if !match (arity, n.as_inner()) {
-                (0, NodeInner::Const(_) | NodeInner::Var(_)) => true,
-                (_, NodeInner::Const(_) | NodeInner::Var(_)) => false,
-                (2, NodeInner::Binary(_)) => true,
-                (_, NodeInner::Binary(_)) => false,
-                (1, NodeInner::Unary(_)) => true,
-                (_, NodeInner::Unary(_)) => false,
-                (a, NodeInner::Piecewise(p)) => a == 2 * p.iter_branches().count(),
+            if !match (arity, n) {
+                (0, Node::Const(_) | Node::Var(_)) => true,
+                (_, Node::Const(_) | Node::Var(_)) => false,
+                (2, Node::Binary(_)) => true,
+                (_, Node::Binary(_)) => false,
+                (1, Node::Unary(_)) => true,
+                (_, Node::Unary(_)) => false,
+                (a, Node::Piecewise(p)) => a == 2 * p.iter_branches().count(),
             } {
                 return false;
             }
@@ -246,8 +251,8 @@ impl Predicate {
 
         if !self.children.is_empty() {
             // TODO: piecewise shouldnt be special-cased, but supported via
-            // iter_children() path.
-            if let NodeInner::Piecewise(_) = n.as_inner() {
+            // children() path.
+            if let Node::Piecewise(_) = n {
                 let all_meets = self.children.iter().enumerate().all(|(i, pc)| {
                     if let Some(pc) = pc {
                         if let Some(c) = n.get(Path::with_next(i).iter()) {
@@ -263,7 +268,7 @@ impl Predicate {
                     return false;
                 }
             } else {
-                if !self.children.iter().zip(n.iter_children()).all(|(pc, c)| {
+                if !self.children.iter().zip(n.children()).all(|(pc, c)| {
                     if let Some(pc) = pc {
                         pc.matches(c)
                     } else {

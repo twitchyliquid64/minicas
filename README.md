@@ -27,11 +27,25 @@ coefficient, so `2y` is `2 * y`. A piecewise expression has the form
 ```rust
 use minicas::prelude::*;
 
-let n = Node::try_from("{x if x > y; otherwise y}").unwrap();
-assert_eq!(
-    n.finite_eval(&vec![("x", 42.into()), ("y", 4.into())]),
-    Ok(42.into()),
-);
+let n: Node = "{x if x > y; otherwise y}".parse().unwrap();
+assert_eq!(n.finite_eval(&[("x", 42.into()), ("y", 4.into())]), Ok(42.into()));
+```
+
+The values of the variables can be in a slice, an array, a `Vec` or a map.
+
+### Build an expression
+
+`Node::var` and `Node::constant` make the leaves of an expression. The
+arithmetic operators join expressions, and also accept an `i32` as either
+operand:
+
+```rust
+use minicas::prelude::*;
+
+let x = Node::var("x");
+let n = 3 * (x.clone() + 1) - x;
+assert_eq!(n, "3 * (x + 1) - x".parse().unwrap());
+assert_eq!(n.to_string(), "3 * (x + 1) - x");
 ```
 
 Evaluate an expression over intervals. Each variable has a lower bound and
@@ -41,12 +55,9 @@ every value of the expression:
 ```rust
 use minicas::prelude::*;
 
-let n = Node::try_from("x - 2y").unwrap();
+let n: Node = "x - 2y".parse().unwrap();
 let intervals = n
-    .eval_interval(&vec![
-        ("x", (1.into(), 2.into())),
-        ("y", (5.into(), 6.into())),
-    ])
+    .eval_interval(&[("x", (1.into(), 2.into())), ("y", (5.into(), 6.into()))])
     .unwrap()
     .collect::<Result<Vec<_>, _>>();
 assert_eq!(intervals, Ok(vec![((-11).into(), (-8).into())]));
@@ -116,14 +127,9 @@ result replaces `lhs`. This example rearranges `y = 3x + 2` for `x`:
 use minicas::prelude::*;
 use minicas::algs::make_subject;
 
-let mut lhs = NodeInner::new_var("y");
-make_subject(
-    &mut lhs,
-    &Node::try_from("3x + 2").unwrap(),
-    &Node::try_from("x").unwrap(),
-)
-.unwrap();
-assert_eq!(&lhs, Node::try_from("(y - 2) / 3").unwrap().as_inner());
+let mut lhs = Node::var("y");
+make_subject(&mut lhs, &"3x + 2".parse().unwrap(), &Node::var("x")).unwrap();
+assert_eq!(lhs, "(y - 2) / 3".parse().unwrap());
 ```
 
 When the rearrangement has more than one solution, the result uses `±`:
@@ -133,19 +139,14 @@ use minicas::prelude::*;
 use minicas::algs::make_subject;
 
 // The distance between two points, rearranged for x2.
-let mut lhs = NodeInner::new_var("d");
+let mut lhs = Node::var("d");
 make_subject(
     &mut lhs,
-    &Node::try_from("sqrt(pow(x2 - x1, 2) + pow(y2 - y1, 2))").unwrap(),
-    &Node::try_from("x2").unwrap(),
+    &"sqrt(pow(x2 - x1, 2) + pow(y2 - y1, 2))".parse().unwrap(),
+    &Node::var("x2"),
 )
 .unwrap();
-assert_eq!(
-    &lhs,
-    Node::try_from("0 ± sqrt(pow(d, 2) - pow(y2 - y1, 2)) + x1")
-        .unwrap()
-        .as_inner(),
-);
+assert_eq!(lhs, "0 ± sqrt(pow(d, 2) - pow(y2 - y1, 2)) + x1".parse().unwrap());
 ```
 
 ## Rewrite rules

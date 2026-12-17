@@ -1,7 +1,7 @@
-use crate::ast::{Const, Node};
+use super::{SpecError, parse_spec_expression};
+use crate::ast::Const;
 use crate::pred::{Predicate, PredicateOp, UnknownValueClass, ValueClass};
 use serde::Deserialize;
-use std::convert::TryInto;
 
 #[derive(Deserialize, Default, Debug, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -74,81 +74,73 @@ pub struct PredSpec {
     pub children: Option<Vec<PredSpec>>,
 }
 
-impl TryInto<Predicate> for PredSpec {
-    type Error = String;
+impl TryFrom<PredSpec> for Predicate {
+    type Error = SpecError;
 
-    fn try_into(self) -> Result<Predicate, Self::Error> {
-        let mut children = match (self.lhs, self.rhs) {
-            (Some(lhs), None) => vec![Some((*lhs).try_into().map_err(|e| format!("lhs: {}", e))?)],
-            (Some(lhs), Some(rhs)) => vec![
-                Some((*lhs).try_into().map_err(|e| format!("lhs: {}", e))?),
-                Some((*rhs).try_into().map_err(|e| format!("rhs: {}", e))?),
-            ],
-            (None, Some(rhs)) => vec![
-                None,
-                Some((*rhs).try_into().map_err(|e| format!("rhs: {}", e))?),
-            ],
-            (None, None) => vec![],
+    fn try_from(spec: PredSpec) -> Result<Self, Self::Error> {
+        let operand = |p: Option<Box<PredSpec>>, field: &str| {
+            p.map(|p| Predicate::try_from(*p).map_err(|e| e.in_field(field)))
+                .transpose()
         };
-        if !children.is_empty() && self.children.is_some() {
-            return Err("both lhs/rhs/operand and children[] specified".into());
-        }
-        if let Some(c) = self.children {
-            children = c
+        let (lhs, rhs) = (operand(spec.lhs, "lhs")?, operand(spec.rhs, "rhs")?);
+        let operands = match (lhs, rhs) {
+            (None, None) => vec![],
+            (lhs, None) => vec![lhs],
+            (lhs, rhs) => vec![lhs, rhs],
+        };
+        let children = match (operands.is_empty(), spec.children) {
+            (false, Some(_)) => return Err(SpecError::OperandsAndChildren),
+            (_, Some(children)) => children
                 .into_iter()
                 .enumerate()
-                .map(|(i, p)| match p.try_into() {
-                    Ok(p) => Ok(Some(p)),
-                    Err(e) => Err(format!("children.{}: {}", i, e)),
+                .map(|(i, p)| {
+                    Predicate::try_from(p)
+                        .map(Some)
+                        .map_err(|e| e.in_field(format!("children.{i}")))
                 })
-                .collect::<Result<Vec<Option<Predicate>>, Self::Error>>()?;
-        }
+                .collect::<Result<Vec<Option<Predicate>>, SpecError>>()?,
+            (_, None) => operands,
+        };
 
-        let equivalent = self
+        let equivalent = spec
             .equal
             .map(|v| v.into_iter().map(|p| (p.l.into(), p.r.into())).collect())
-            .unwrap_or(vec![]);
+            .unwrap_or_default();
+        let op = match spec.op {
+            Some(op) => Some(
+                PredicateOp::try_from(op.as_str())
+                    .map_err(|e| SpecError::from(e).in_field("op"))?,
+            ),
+            None => spec.const_val.as_ref().map(|_| PredicateOp::Const),
+        };
+        let not_op = spec
+            .not_op
+            .map(|op| {
+                PredicateOp::try_from(op.as_str())
+                    .map_err(|e| SpecError::from(e).in_field("not_op"))
+            })
+            .transpose()?;
+        let const_value = spec
+            .const_val
+            .map(|text| match parse_spec_expression(&text)?.as_const() {
+                Some(Const(value)) => Ok(value.clone()),
+                None => Err(SpecError::NotConstant(text)),
+            })
+            .transpose()
+            .map_err(|e| e.in_field("const"))?;
+        let value_classes = spec
+            .is
+            .map(|names| names.classes())
+            .transpose()
+            .map_err(|e| SpecError::from(e).in_field("is"))?
+            .unwrap_or_default();
 
         Ok(Predicate {
-            op: match self.op {
-                Some(op) => Some(
-                    op.as_str()
-                        .try_into()
-                        .map_err(|_| format!("unknown op: {}", op))?,
-                ),
-                None => {
-                    if self.const_val.is_some() {
-                        Some(PredicateOp::Const)
-                    } else {
-                        None
-                    }
-                }
-            },
-            not_op: match self.not_op {
-                Some(not_op) => Some(
-                    not_op
-                        .as_str()
-                        .try_into()
-                        .map_err(|_| format!("unknown op: {}", not_op))?,
-                ),
-                None => None,
-            },
-            const_value: match self.const_val {
-                Some(s) => match Node::try_from(s.as_str())?.as_const() {
-                    Some(Const(tv)) => Some(tv.clone()),
-                    None => {
-                        return Err(format!("const value {} is not a constant expression", s));
-                    }
-                },
-                None => None,
-            },
-            value_classes: self
-                .is
-                .map(|names| names.classes())
-                .transpose()
-                .map_err(|e| e.to_string())?
-                .unwrap_or_default(),
-            arity: self.arity,
+            op,
+            not_op,
+            const_value,
+            value_classes,
+            arity: spec.arity,
             equivalent,
             children,
         })
@@ -227,8 +219,10 @@ mod tests {
             })
         );
         assert_eq!(
-            TryInto::<Predicate>::try_into(de::from_str::<PredSpec>(r#"is = 'prime'"#).unwrap()),
-            Err("unknown value class `prime`".to_string())
+            Predicate::try_from(de::from_str::<PredSpec>(r#"is = 'prime'"#).unwrap()),
+            Err(
+                SpecError::UnknownValueClass(UnknownValueClass("prime".to_string())).in_field("is")
+            )
         );
     }
 

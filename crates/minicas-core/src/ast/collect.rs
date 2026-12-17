@@ -8,7 +8,7 @@
 //! again.
 
 use crate::TyValue;
-use crate::ast::{AstNode, Binary, BinaryOp, NodeInner, Unary, UnaryOp};
+use crate::ast::{Binary, BinaryOp, Node, Unary, UnaryOp};
 use num::{BigInt, BigRational, One, Signed, Zero};
 
 /// The sign of a term in a sum.
@@ -68,20 +68,18 @@ impl Side {
 ///     ]
 /// );
 /// ```
-pub fn sum_terms(n: &NodeInner) -> Vec<(Sign, &NodeInner)> {
-    fn collect<'a>(n: &'a NodeInner, sign: Sign, out: &mut Vec<(Sign, &'a NodeInner)>) {
+pub fn sum_terms(n: &Node) -> Vec<(Sign, &Node)> {
+    fn collect<'a>(n: &'a Node, sign: Sign, out: &mut Vec<(Sign, &'a Node)>) {
         match n {
-            NodeInner::Binary(b) if b.op == BinaryOp::Add => {
+            Node::Binary(b) if b.op == BinaryOp::Add => {
                 collect(b.lhs(), sign, out);
                 collect(b.rhs(), sign, out);
             }
-            NodeInner::Binary(b) if b.op == BinaryOp::Sub => {
+            Node::Binary(b) if b.op == BinaryOp::Sub => {
                 collect(b.lhs(), sign, out);
                 collect(b.rhs(), sign.flip(), out);
             }
-            NodeInner::Unary(u) if u.op == UnaryOp::Negate => {
-                collect(u.operand(), sign.flip(), out)
-            }
+            Node::Unary(u) if u.op == UnaryOp::Negate => collect(u.operand(), sign.flip(), out),
             _ => out.push((sign, n)),
         }
     }
@@ -110,14 +108,14 @@ pub fn sum_terms(n: &NodeInner) -> Vec<(Sign, &NodeInner)> {
 ///     ]
 /// );
 /// ```
-pub fn product_factors(n: &NodeInner) -> Vec<(Side, &NodeInner)> {
-    fn collect<'a>(n: &'a NodeInner, side: Side, out: &mut Vec<(Side, &'a NodeInner)>) {
+pub fn product_factors(n: &Node) -> Vec<(Side, &Node)> {
+    fn collect<'a>(n: &'a Node, side: Side, out: &mut Vec<(Side, &'a Node)>) {
         match n {
-            NodeInner::Binary(b) if b.op == BinaryOp::Mul => {
+            Node::Binary(b) if b.op == BinaryOp::Mul => {
                 collect(b.lhs(), side, out);
                 collect(b.rhs(), side, out);
             }
-            NodeInner::Binary(b) if b.op == BinaryOp::Div => {
+            Node::Binary(b) if b.op == BinaryOp::Div => {
                 collect(b.lhs(), side, out);
                 collect(b.rhs(), side.flip(), out);
             }
@@ -159,7 +157,7 @@ pub fn product_factors(n: &NodeInner) -> Vec<(Side, &NodeInner)> {
 /// let mut n = Node::try_from("x + y").unwrap();
 /// assert!(!collect_like_terms(&mut n));
 /// ```
-pub fn collect_like_terms<N: AstNode>(n: &mut N) -> bool {
+pub fn collect_like_terms(n: &mut Node) -> bool {
     n.get_mut(std::iter::empty())
         .map(|n| collect_recursive(n, None))
         .expect("an empty path refers to the node itself")
@@ -175,21 +173,21 @@ enum Kind {
 }
 
 /// Returns the kind of expression that the root node of `n` is part of.
-fn kind(n: &NodeInner) -> Option<Kind> {
+fn kind(n: &Node) -> Option<Kind> {
     match n {
-        NodeInner::Binary(b) => match b.op {
+        Node::Binary(b) => match b.op {
             BinaryOp::Add | BinaryOp::Sub => Some(Kind::Sum),
             BinaryOp::Mul | BinaryOp::Div => Some(Kind::Product),
             _ => None,
         },
-        NodeInner::Unary(u) if u.op == UnaryOp::Negate => Some(Kind::Sum),
+        Node::Unary(u) if u.op == UnaryOp::Negate => Some(Kind::Sum),
         _ => None,
     }
 }
 
 /// Combines the like terms and factors in `n`. `parent` is the kind of the
 /// parent node of `n`. Returns true if `n` changed.
-fn collect_recursive(n: &mut NodeInner, parent: Option<Kind>) -> bool {
+fn collect_recursive(n: &mut Node, parent: Option<Kind>) -> bool {
     let kind = kind(n);
     // Combine the subexpressions first. Do not stop at the first change.
     let children_changed = n
@@ -218,9 +216,9 @@ fn collect_recursive(n: &mut NodeInner, parent: Option<Kind>) -> bool {
 
 /// Returns the rational value of a constant node or of a negated constant
 /// node, or `None` if the node is neither.
-fn rational(n: &NodeInner) -> Option<BigRational> {
+fn rational(n: &Node) -> Option<BigRational> {
     match n {
-        NodeInner::Unary(u) if u.op == UnaryOp::Negate => rational(u.operand()).map(|r| -r),
+        Node::Unary(u) if u.op == UnaryOp::Negate => rational(u.operand()).map(|r| -r),
         _ => match n.as_const().map(|c| c.value()) {
             Some(TyValue::Rational(r)) => Some(r.clone()),
             _ => None,
@@ -229,20 +227,20 @@ fn rational(n: &NodeInner) -> Option<BigRational> {
 }
 
 /// Returns a constant node with the value.
-fn constant(value: BigRational) -> NodeInner {
-    NodeInner::new_const(TyValue::Rational(value))
+fn constant(value: BigRational) -> Node {
+    Node::constant(TyValue::Rational(value))
 }
 
 /// Returns true if the node is a boolean constant. A sum or a product with
 /// a boolean operand has no numeric value, so it does not change.
-fn is_bool(n: &NodeInner) -> bool {
+fn is_bool(n: &Node) -> bool {
     matches!(n.as_const().map(|c| c.value()), Some(TyValue::Bool(_)))
 }
 
 /// Returns true if the two lists of factors are equal when the order is not
 /// important. A factor that contains `±` is not equal to any factor.
-fn same_factors(a: &[(Side, &NodeInner)], b: &[(Side, &NodeInner)]) -> bool {
-    let count = |list: &[(Side, &NodeInner)], factor: &(Side, &NodeInner)| {
+fn same_factors(a: &[(Side, &Node)], b: &[(Side, &Node)]) -> bool {
+    let count = |list: &[(Side, &Node)], factor: &(Side, &Node)| {
         list.iter().filter(|f| *f == factor).count()
     };
     a.len() == b.len()
@@ -254,18 +252,18 @@ fn same_factors(a: &[(Side, &NodeInner)], b: &[(Side, &NodeInner)]) -> bool {
 /// The bases with a negative exponent go in the denominator. The constant
 /// coefficient is the first factor of the numerator and of the denominator.
 /// With no bases, the product is the constant.
-fn build_product(coefficient: &BigRational, powers: Vec<(NodeInner, BigInt)>) -> NodeInner {
+fn build_product(coefficient: &BigRational, powers: Vec<(Node, BigInt)>) -> Node {
     if powers.is_empty() {
         return constant(coefficient.clone());
     }
-    let power = |base: NodeInner, exponent: BigInt| -> NodeInner {
+    let power = |base: Node, exponent: BigInt| -> Node {
         if exponent.is_one() {
             base
         } else {
             Binary::pow(base, constant(BigRational::from_integer(exponent))).into()
         }
     };
-    let product = |coefficient: BigInt, factors: Vec<NodeInner>| -> Option<NodeInner> {
+    let product = |coefficient: BigInt, factors: Vec<Node>| -> Option<Node> {
         (!coefficient.is_one())
             .then(|| constant(BigRational::from_integer(coefficient)))
             .into_iter()
@@ -292,12 +290,12 @@ fn build_product(coefficient: &BigRational, powers: Vec<(NodeInner, BigInt)>) ->
 struct Term<'a> {
     coefficient: BigRational,
     /// The non-constant factors. A constant term has no factors.
-    factors: Vec<(Side, &'a NodeInner)>,
+    factors: Vec<(Side, &'a Node)>,
 }
 
 impl<'a> Term<'a> {
     /// Splits a term of a sum into a coefficient and the other factors.
-    fn new(sign: Sign, term: &'a NodeInner) -> Self {
+    fn new(sign: Sign, term: &'a Node) -> Self {
         let (constants, factors): (Vec<_>, Vec<_>) = product_factors(term)
             .into_iter()
             .partition(|(_, f)| rational(f).is_some());
@@ -326,7 +324,7 @@ impl<'a> Term<'a> {
 
 /// Returns the sum with its like terms combined, or `None` if the sum does
 /// not change.
-fn combine_sum(n: &NodeInner) -> Option<NodeInner> {
+fn combine_sum(n: &Node) -> Option<Node> {
     let terms = sum_terms(n);
     if terms.iter().any(|(_, t)| is_bool(t)) || terms.iter().all(|(_, t)| rational(t).is_some()) {
         return None;
@@ -384,7 +382,7 @@ fn combine_sum(n: &NodeInner) -> Option<NodeInner> {
         });
     Some(
         signed_terms
-            .fold(None, |sum: Option<NodeInner>, (negative, t)| {
+            .fold(None, |sum: Option<Node>, (negative, t)| {
                 Some(match (sum, negative) {
                     (None, false) => t,
                     (None, true) => Unary::negate(t).into(),
@@ -398,7 +396,7 @@ fn combine_sum(n: &NodeInner) -> Option<NodeInner> {
 
 /// Returns the product with its like factors combined, or `None` if the
 /// product does not change.
-fn combine_product(n: &NodeInner) -> Option<NodeInner> {
+fn combine_product(n: &Node) -> Option<Node> {
     let factors = product_factors(n);
     if factors.iter().any(|(_, f)| is_bool(f)) || factors.iter().all(|(_, f)| rational(f).is_some())
     {
@@ -430,7 +428,7 @@ fn combine_product(n: &NodeInner) -> Option<NodeInner> {
         .map(|(side, factor)| {
             let integer_power = factor.as_binary().and_then(|b| match rational(b.rhs()) {
                 Some(e) if b.op == BinaryOp::Pow && e.is_integer() => {
-                    Some((b.lhs().as_inner(), e.to_integer()))
+                    Some((b.lhs(), e.to_integer()))
                 }
                 _ => None,
             });
@@ -441,7 +439,7 @@ fn combine_product(n: &NodeInner) -> Option<NodeInner> {
             }
         })
         .fold(
-            Vec::<(&NodeInner, BigInt)>::new(),
+            Vec::<(&Node, BigInt)>::new(),
             |mut groups, (base, exponent)| {
                 match groups
                     .iter_mut()
@@ -453,7 +451,7 @@ fn combine_product(n: &NodeInner) -> Option<NodeInner> {
                 groups
             },
         );
-    let powers: Vec<(NodeInner, BigInt)> = powers
+    let powers: Vec<(Node, BigInt)> = powers
         .into_iter()
         .filter(|(_, e)| !e.is_zero())
         .map(|(b, e)| (b.clone(), e))

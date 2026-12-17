@@ -13,7 +13,7 @@
 //! assert_eq!(n, Node::try_from("10 * pow(x, 2)").unwrap());
 //! ```
 
-use minicas_core::ast::{AstNode, Node};
+use minicas_core::ast::{Node, Order};
 use minicas_core::rules::{ActionError, Rule, RuleSpec};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -84,7 +84,7 @@ pub enum SimplifyError {
 ///
 /// ```
 /// # use minicas_crs::simplify;
-/// # use minicas_core::ast::{AstNode, Node};
+/// # use minicas_core::ast::Node;
 /// let mut n = Node::try_from("(a - a) / b").unwrap();
 /// simplify(&mut n, false).unwrap();
 /// assert_eq!(n, Node::try_from("0").unwrap());
@@ -108,9 +108,8 @@ fn simplify_pass(n: &mut Node, all: bool) -> Result<bool, SimplifyError> {
     let mut rule_matched = false;
     let mut error = None;
 
-    // walk_mut cannot stop a depth-first walk early. After an error, skip the
-    // remaining nodes.
-    n.walk_mut(true, &mut |n| {
+    // walk_mut cannot stop early. After an error, skip the remaining nodes.
+    n.walk_mut(Order::Post, &mut |n| {
         for (name, rule) in RULES.iter() {
             if error.is_some() {
                 break;
@@ -127,7 +126,6 @@ fn simplify_pass(n: &mut Node, all: bool) -> Result<bool, SimplifyError> {
                 }
             }
         }
-        error.is_none()
     });
 
     error.map_or(Ok(()), Err)?;

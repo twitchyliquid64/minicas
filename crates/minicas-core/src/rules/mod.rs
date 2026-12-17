@@ -1,12 +1,65 @@
 //! Defines the syntax and processing for the rules engine: used by the `minicas_crs` crate.
 
 use crate::TyValue;
-use crate::ast::{AstNode, Const, Node, NodeInner, Unary};
-use crate::pred::{Predicate, PredicateOp};
+use crate::ast::{Const, Node, Order, ParseError, Unary};
+use crate::pred::{Predicate, PredicateOp, UnknownPredicateOp, UnknownValueClass};
 use serde::{Deserialize, Deserializer};
 
 mod pred_spec;
 pub use pred_spec::{PredSpec, ValueClassNames};
+
+/// An error in the specification of a rule.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SpecError {
+    /// A field of the specification has an error. The string is the name
+    /// of the field, such as `lhs` or `children.1`.
+    #[error("{field}: {source}")]
+    Field {
+        field: String,
+        #[source]
+        source: Box<SpecError>,
+    },
+    /// A predicate has `lhs` or `rhs`, and also `children`.
+    #[error("a predicate cannot have both `lhs` or `rhs` and `children`")]
+    OperandsAndChildren,
+    /// The name of an operator is not known.
+    #[error(transparent)]
+    UnknownOp(#[from] UnknownPredicateOp),
+    /// The name of a value class is not known.
+    #[error(transparent)]
+    UnknownValueClass(#[from] UnknownValueClass),
+    /// The text of a `const` field is an expression that is not a constant.
+    #[error("`{0}` is not a constant")]
+    NotConstant(String),
+    /// The text of an expression cannot be parsed.
+    #[error("cannot parse `{text}`")]
+    Parse {
+        text: String,
+        #[source]
+        source: ParseError,
+    },
+    /// The rule is commutative, but its operator is not commutative.
+    #[error("a commutative rule must match a commutative operator")]
+    NotCommutative,
+}
+
+impl SpecError {
+    /// Returns the error as the error of the named field.
+    fn in_field(self, field: impl Into<String>) -> Self {
+        Self::Field {
+            field: field.into(),
+            source: Box::new(self),
+        }
+    }
+}
+
+/// Parses the text of an expression in a specification.
+fn parse_spec_expression(text: &str) -> Result<Node, SpecError> {
+    Node::try_from(text).map_err(|source| SpecError::Parse {
+        text: text.to_string(),
+        source,
+    })
+}
 
 /// Describes a rule test, which consists of the expected AST
 /// before and after applying a rule.
@@ -18,10 +71,13 @@ pub struct TestSpec {
 }
 
 impl TryFrom<TestSpec> for (Node, Node) {
-    type Error = String;
+    type Error = SpecError;
 
     fn try_from(s: TestSpec) -> Result<Self, Self::Error> {
-        Ok((s.from.as_str().try_into()?, s.to.as_str().try_into()?))
+        Ok((
+            parse_spec_expression(&s.from)?,
+            parse_spec_expression(&s.to)?,
+        ))
     }
 }
 
@@ -42,11 +98,11 @@ pub enum RuleActionSpec {
     Replace {
         /// The indexing sequence to fetch the node to be written.
         ///
-        /// See [AstNode::get] for more details on indexing.
+        /// See [Node::get](crate::ast::Node::get) for more details on indexing.
         from: Vec<usize>,
         /// The indexing sequence the node should be written to.
         ///
-        /// See [AstNode::get] for more details on indexing.
+        /// See [Node::get](crate::ast::Node::get) for more details on indexing.
         to: Vec<usize>,
     },
     /// Swaps two nodes in the AST.
@@ -68,22 +124,19 @@ pub enum RuleActionSpec {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ActionError {
     /// The node has no descendant at the path. The path is a list of
-    /// operand indices, as [AstNode::get] uses.
+    /// operand indices, as [Node::get](crate::ast::Node::get) uses.
     #[error("no node at path {0:?}")]
     NoNodeAtPath(Vec<usize>),
 }
 
 /// Returns the descendant of `n` at `path`.
-fn node_at<'a, N: AstNode>(n: &'a N, path: &[usize]) -> Result<&'a NodeInner, ActionError> {
+fn node_at<'a>(n: &'a Node, path: &[usize]) -> Result<&'a Node, ActionError> {
     n.get(path.iter().copied())
         .ok_or_else(|| ActionError::NoNodeAtPath(path.to_vec()))
 }
 
 /// Returns the descendant of `n` at `path`, as a mutable reference.
-fn node_at_mut<'a, N: AstNode>(
-    n: &'a mut N,
-    path: &[usize],
-) -> Result<&'a mut NodeInner, ActionError> {
+fn node_at_mut<'a>(n: &'a mut Node, path: &[usize]) -> Result<&'a mut Node, ActionError> {
     n.get_mut(path.iter().copied())
         .ok_or_else(|| ActionError::NoNodeAtPath(path.to_vec()))
 }
@@ -91,17 +144,16 @@ fn node_at_mut<'a, N: AstNode>(
 /// Writes each negative constant in `n` as the negation of a positive
 /// constant. The parser gives this form for a negative number, so the result
 /// of a rule can be equal to a parsed expression.
-fn negate_negative_constants(n: &mut NodeInner) {
+fn negate_negative_constants(n: &mut Node) {
     use num::Signed;
-    n.walk_mut(true, &mut |n| {
+    n.walk_mut(Order::Post, &mut |n| {
         let positive = match n.as_const().map(Const::value) {
             Some(TyValue::Rational(r)) if r.is_negative() => Some(-r),
             _ => None,
         };
         if let Some(positive) = positive {
-            *n = NodeInner::Unary(Unary::negate(NodeInner::new_const(positive)));
+            *n = Node::Unary(Unary::negate(Node::constant(positive)));
         }
-        true
     });
 }
 
@@ -112,14 +164,14 @@ impl RuleActionSpec {
     ///
     /// Returns [ActionError::NoNodeAtPath] if a path in the action does not
     /// name a node. The node can be partly changed when an error occurs.
-    pub fn apply<N: AstNode + From<Node>>(&self, n: &mut N) -> Result<(), ActionError> {
+    pub fn apply(&self, n: &mut Node) -> Result<(), ActionError> {
         match self {
             Self::Replace { from, to } => {
                 let from = node_at(n, from)?.clone();
                 *node_at_mut(n, to)? = from;
             }
             Self::Swap { swap: (a, b) } => {
-                let mut tmp = NodeInner::new_const(false);
+                let mut tmp = Node::constant(false);
                 std::mem::swap(&mut tmp, node_at_mut(n, a)?);
                 std::mem::swap(&mut tmp, node_at_mut(n, b)?);
                 std::mem::swap(&mut tmp, node_at_mut(n, a)?);
@@ -129,7 +181,7 @@ impl RuleActionSpec {
                 replace,
                 fold,
             } => {
-                let mut out: N = N::from(base.clone());
+                let mut out = base.clone();
 
                 for (from, to) in replace {
                     *node_at_mut(&mut out, to)? = node_at(n, from)?.clone();
@@ -254,15 +306,13 @@ impl Rule {
     /// A commutative rule that does not match the node also tries the node
     /// with its two operands in the other order. If that matches, the
     /// action applies to the node with the operands in the other order.
-    pub fn eval<N: AstNode + From<Node>>(&self, n: &mut N) -> Result<bool, ActionError> {
+    pub fn eval(&self, n: &mut Node) -> Result<bool, ActionError> {
         if self.pred.matches(n) {
             self.action.apply(n)?;
             return Ok(true);
         }
-        let swappable = self.meta.commutative
-            && n.as_inner()
-                .as_binary()
-                .is_some_and(|b| b.op().commutative());
+        let swappable =
+            self.meta.commutative && n.as_binary().is_some_and(|b| b.op().commutative());
         if !swappable {
             return Ok(false);
         }
@@ -356,14 +406,14 @@ impl Rule {
 }
 
 impl TryFrom<RuleSpec> for Rule {
-    type Error = String;
+    type Error = SpecError;
 
     fn try_from(s: RuleSpec) -> Result<Self, Self::Error> {
-        let pred: Predicate = s.predicate.try_into()?;
+        let pred = Predicate::try_from(s.predicate).map_err(|e| e.in_field("match"))?;
         if s.meta.commutative
             && !matches!(pred.op, Some(PredicateOp::Binary(op)) if op.commutative())
         {
-            return Err("a commutative rule must match a commutative operator".into());
+            return Err(SpecError::NotCommutative);
         }
         Ok(Self {
             meta: s.meta,
@@ -372,13 +422,19 @@ impl TryFrom<RuleSpec> for Rule {
             tests: s
                 .tests
                 .into_iter()
-                .map(<TestSpec as TryInto<(Node, Node)>>::try_into)
-                .collect::<Result<Vec<(Node, Node)>, String>>()?,
+                .enumerate()
+                .map(|(i, t)| {
+                    <(Node, Node)>::try_from(t).map_err(|e| e.in_field(format!("tests.{i}")))
+                })
+                .collect::<Result<Vec<(Node, Node)>, SpecError>>()?,
             no_match: s
                 .no_match
                 .iter()
-                .map(|e| Node::try_from(e.as_str()))
-                .collect::<Result<Vec<Node>, String>>()?,
+                .enumerate()
+                .map(|(i, e)| {
+                    parse_spec_expression(e).map_err(|e| e.in_field(format!("no_match.{i}")))
+                })
+                .collect::<Result<Vec<Node>, SpecError>>()?,
         })
     }
 }
@@ -634,10 +690,7 @@ mod tests {
         )
         .unwrap()
         .try_into();
-        assert_eq!(
-            rule,
-            Err("a commutative rule must match a commutative operator".to_string())
-        );
+        assert_eq!(rule, Err(SpecError::NotCommutative));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Implements algorithms for rearranging an equation.
 use crate::TyValue;
-use crate::ast::{AstNode, Binary, BinaryOp, Const, NodeInner, Unary, UnaryOp};
+use crate::ast::{Binary, BinaryOp, Const, Node, Unary, UnaryOp};
 
 /// An error when attempting to rearrange an equation.
 #[derive(PartialEq, Eq, Clone, Debug, thiserror::Error)]
@@ -20,56 +20,56 @@ pub enum RaiseError {
 /// An operation to apply when rearranging a equation.
 #[derive(PartialEq, Eq, Clone, Debug)]
 enum ReverseOp {
-    Multiply(NodeInner),
-    Divide(NodeInner),
-    Add(NodeInner),
-    Sub(NodeInner),
-    // DivideUnder(NodeInner),
-    Power(NodeInner),
-    Root(NodeInner, bool),
+    Multiply(Node),
+    Divide(Node),
+    Add(Node),
+    Sub(Node),
+    // DivideUnder(Node),
+    Power(Node),
+    Root(Node, bool),
 }
 
 impl ReverseOp {
-    fn apply(ops: Vec<Self>, n: &mut NodeInner) {
+    fn apply(ops: Vec<Self>, n: &mut Node) {
         for op in ops.into_iter().rev() {
             use ReverseOp::*;
             match op {
                 Multiply(i) => {
-                    let mut old_n = NodeInner::new_const(false);
+                    let mut old_n = Node::constant(false);
                     std::mem::swap(&mut old_n, n);
 
                     *n = Binary::mul(old_n, i).into();
                 }
                 Divide(i) => {
-                    let mut old_n = NodeInner::new_const(false);
+                    let mut old_n = Node::constant(false);
                     std::mem::swap(&mut old_n, n);
 
                     *n = Binary::div(old_n, i).into();
                 }
                 Add(i) => {
-                    let mut old_n = NodeInner::new_const(false);
+                    let mut old_n = Node::constant(false);
                     std::mem::swap(&mut old_n, n);
 
                     *n = Binary::add(old_n, i).into();
                 }
                 Sub(i) => {
-                    let mut old_n = NodeInner::new_const(false);
+                    let mut old_n = Node::constant(false);
                     std::mem::swap(&mut old_n, n);
 
                     *n = Binary::sub(old_n, i).into();
                 }
                 Power(i) => {
-                    let mut old_n = NodeInner::new_const(false);
+                    let mut old_n = Node::constant(false);
                     std::mem::swap(&mut old_n, n);
 
                     *n = Binary::pow(old_n, i).into();
                 }
                 Root(i, pm) => {
-                    let mut old_n = NodeInner::new_const(false);
+                    let mut old_n = Node::constant(false);
                     std::mem::swap(&mut old_n, n);
 
                     *n = if pm {
-                        Binary::plus_or_minus::<TyValue, NodeInner>(
+                        Binary::plus_or_minus::<TyValue, Node>(
                             0.into(),
                             Binary::root(old_n, i).into(),
                         )
@@ -90,19 +90,15 @@ impl ReverseOp {
 /// ```
 /// # use minicas_core::ast::*;
 /// // Rearrange: y = 3x + 2 (for x)
-/// let mut lhs = NodeInner::new_var("y");
+/// let mut lhs = Node::var("y");
 /// make_subject(
 ///     &mut lhs,
 ///     &Node::try_from("3x + 2").unwrap(),
 ///     &Node::try_from("x").unwrap()
 /// ).unwrap();
-/// assert_eq!(&lhs, Node::try_from("(y-2) / 3").unwrap().as_inner());
+/// assert_eq!(lhs, Node::try_from("(y-2) / 3").unwrap());
 /// ```
-pub fn make_subject(
-    lhs: &mut NodeInner,
-    rhs: &NodeInner,
-    target: &NodeInner,
-) -> Result<(), RaiseError> {
+pub fn make_subject(lhs: &mut Node, rhs: &Node, target: &Node) -> Result<(), RaiseError> {
     match raise_for(rhs, target)? {
         None => Err(RaiseError::TargetNotFound),
         Some(ops) => {
@@ -114,13 +110,13 @@ pub fn make_subject(
 
 /// Computes the set of operations needed to make the target
 /// the subject of the expression.
-fn raise_for(n: &NodeInner, target: &NodeInner) -> Result<Option<Vec<ReverseOp>>, RaiseError> {
+fn raise_for(n: &Node, target: &Node) -> Result<Option<Vec<ReverseOp>>, RaiseError> {
     if n == target {
         return Ok(Some(Vec::with_capacity(6)));
     }
 
-    match n.as_inner() {
-        NodeInner::Unary(Unary {
+    match n {
+        Node::Unary(Unary {
             op: UnaryOp::Negate,
             val,
         }) => {
@@ -129,14 +125,14 @@ fn raise_for(n: &NodeInner, target: &NodeInner) -> Result<Option<Vec<ReverseOp>>
                 None => Ok(None),
                 Some(mut ops) => {
                     ops.push(ReverseOp::Multiply(
-                        Unary::negate(NodeInner::new_const::<TyValue>(1.into())).into(),
+                        Unary::negate(Node::constant::<TyValue>(1.into())).into(),
                     ));
                     Ok(Some(ops))
                 }
             }
         }
 
-        NodeInner::Binary(Binary {
+        Node::Binary(Binary {
             op: BinaryOp::Add,
             lhs,
             rhs,
@@ -147,17 +143,17 @@ fn raise_for(n: &NodeInner, target: &NodeInner) -> Result<Option<Vec<ReverseOp>>
                 (Some(_), Some(_)) => Err(RaiseError::BothTermsNotSupported),
                 (None, None) => Ok(None),
                 (Some(mut ops), _) => {
-                    ops.push(ReverseOp::Sub(rhs.as_inner().clone()));
+                    ops.push(ReverseOp::Sub(rhs.as_ref().clone()));
                     Ok(Some(ops))
                 }
                 (_, Some(mut ops)) => {
-                    ops.push(ReverseOp::Sub(lhs.as_inner().clone()));
+                    ops.push(ReverseOp::Sub(lhs.as_ref().clone()));
                     Ok(Some(ops))
                 }
             }
         }
 
-        NodeInner::Binary(Binary {
+        Node::Binary(Binary {
             op: BinaryOp::Sub,
             lhs,
             rhs,
@@ -168,17 +164,17 @@ fn raise_for(n: &NodeInner, target: &NodeInner) -> Result<Option<Vec<ReverseOp>>
                 (Some(_), Some(_)) => Err(RaiseError::BothTermsNotSupported),
                 (None, None) => Ok(None),
                 (Some(mut ops), _) => {
-                    ops.push(ReverseOp::Add(rhs.as_inner().clone()));
+                    ops.push(ReverseOp::Add(rhs.as_ref().clone()));
                     Ok(Some(ops))
                 }
                 (_, Some(mut ops)) => {
-                    ops.push(ReverseOp::Add(lhs.as_inner().clone()));
+                    ops.push(ReverseOp::Add(lhs.as_ref().clone()));
                     Ok(Some(ops))
                 }
             }
         }
 
-        NodeInner::Binary(Binary {
+        Node::Binary(Binary {
             op: BinaryOp::Mul,
             lhs,
             rhs,
@@ -189,17 +185,17 @@ fn raise_for(n: &NodeInner, target: &NodeInner) -> Result<Option<Vec<ReverseOp>>
                 (Some(_), Some(_)) => Err(RaiseError::BothTermsNotSupported),
                 (None, None) => Ok(None),
                 (Some(mut ops), _) => {
-                    ops.push(ReverseOp::Divide(rhs.as_inner().clone()));
+                    ops.push(ReverseOp::Divide(rhs.as_ref().clone()));
                     Ok(Some(ops))
                 }
                 (_, Some(mut ops)) => {
-                    ops.push(ReverseOp::Divide(lhs.as_inner().clone()));
+                    ops.push(ReverseOp::Divide(lhs.as_ref().clone()));
                     Ok(Some(ops))
                 }
             }
         }
 
-        NodeInner::Binary(Binary {
+        Node::Binary(Binary {
             op: BinaryOp::Div,
             lhs,
             rhs,
@@ -210,17 +206,17 @@ fn raise_for(n: &NodeInner, target: &NodeInner) -> Result<Option<Vec<ReverseOp>>
                 (Some(_), Some(_)) => Err(RaiseError::BothTermsNotSupported),
                 (None, None) => Ok(None),
                 (Some(mut ops), _) => {
-                    ops.push(ReverseOp::Multiply(rhs.as_inner().clone()));
+                    ops.push(ReverseOp::Multiply(rhs.as_ref().clone()));
                     Ok(Some(ops))
                 }
                 (_, Some(mut ops)) => {
-                    ops.push(ReverseOp::Multiply(lhs.as_inner().clone()));
+                    ops.push(ReverseOp::Multiply(lhs.as_ref().clone()));
                     Ok(Some(ops))
                 }
             }
         }
 
-        NodeInner::Binary(Binary {
+        Node::Binary(Binary {
             op: BinaryOp::Pow,
             lhs,
             rhs,
@@ -233,9 +229,9 @@ fn raise_for(n: &NodeInner, target: &NodeInner) -> Result<Option<Vec<ReverseOp>>
                 (Some(mut ops), _) => {
                     use num::ToPrimitive;
                     ops.push(ReverseOp::Root(
-                        rhs.as_inner().clone(),
-                        match rhs.as_inner() {
-                            NodeInner::Const(Const(TyValue::Rational(v))) => {
+                        rhs.as_ref().clone(),
+                        match &**rhs {
+                            Node::Const(Const(TyValue::Rational(v))) => {
                                 let v = v % num::BigRational::from_integer(2.into());
                                 v.to_usize().unwrap() == 0
                             }
@@ -247,7 +243,7 @@ fn raise_for(n: &NodeInner, target: &NodeInner) -> Result<Option<Vec<ReverseOp>>
                 }
             }
         }
-        NodeInner::Binary(Binary {
+        Node::Binary(Binary {
             op: BinaryOp::Root,
             lhs,
             rhs,
@@ -258,13 +254,13 @@ fn raise_for(n: &NodeInner, target: &NodeInner) -> Result<Option<Vec<ReverseOp>>
                 (Some(_), Some(_)) => Err(RaiseError::BothTermsNotSupported),
                 (None, None) | (_, Some(_)) => Ok(None),
                 (Some(mut ops), _) => {
-                    ops.push(ReverseOp::Power(rhs.as_inner().clone()));
+                    ops.push(ReverseOp::Power(rhs.as_ref().clone()));
                     Ok(Some(ops))
                 }
             }
         }
 
-        NodeInner::Const(_) | NodeInner::Var(_) => Ok(None),
+        Node::Const(_) | Node::Var(_) => Ok(None),
         _ => Err(RaiseError::Unhandled),
     }
 }
@@ -286,7 +282,7 @@ mod tests {
                 &Node::try_from("x").unwrap()
             ),
             Ok(Some(vec![ReverseOp::Multiply(
-                Node::try_from("-1").unwrap().into()
+                Node::try_from("-1").unwrap()
             )]))
         );
 
@@ -295,27 +291,21 @@ mod tests {
                 &Node::try_from("x + y").unwrap(),
                 &Node::try_from("x").unwrap()
             ),
-            Ok(Some(vec![ReverseOp::Sub(
-                Node::try_from("y").unwrap().into()
-            )]))
+            Ok(Some(vec![ReverseOp::Sub(Node::try_from("y").unwrap())]))
         );
         assert_eq!(
             raise_for(
                 &Node::try_from("y + x").unwrap(),
                 &Node::try_from("x").unwrap()
             ),
-            Ok(Some(vec![ReverseOp::Sub(
-                Node::try_from("y").unwrap().into()
-            )]))
+            Ok(Some(vec![ReverseOp::Sub(Node::try_from("y").unwrap())]))
         );
         assert_eq!(
             raise_for(
                 &Node::try_from("x * y").unwrap(),
                 &Node::try_from("x").unwrap()
             ),
-            Ok(Some(vec![ReverseOp::Divide(
-                Node::try_from("y").unwrap().into()
-            )]))
+            Ok(Some(vec![ReverseOp::Divide(Node::try_from("y").unwrap())]))
         );
         assert_eq!(
             raise_for(
@@ -323,7 +313,7 @@ mod tests {
                 &Node::try_from("x").unwrap()
             ),
             Ok(Some(vec![ReverseOp::Root(
-                Node::try_from("2").unwrap().into(),
+                Node::try_from("2").unwrap(),
                 true,
             )]))
         );
@@ -334,7 +324,7 @@ mod tests {
                 &Node::try_from("x").unwrap()
             ),
             Ok(Some(vec![ReverseOp::Divide(
-                Node::try_from("y-5").unwrap().into()
+                Node::try_from("y-5").unwrap()
             ),]))
         );
     }
@@ -347,8 +337,8 @@ mod tests {
                 &Node::try_from("x").unwrap()
             ),
             Ok(Some(vec![
-                ReverseOp::Add(Node::try_from("6").unwrap().into()),
-                ReverseOp::Divide(Node::try_from("y").unwrap().into()),
+                ReverseOp::Add(Node::try_from("6").unwrap()),
+                ReverseOp::Divide(Node::try_from("y").unwrap()),
             ]))
         );
 
@@ -358,15 +348,15 @@ mod tests {
                 &Node::try_from("x").unwrap()
             ),
             Ok(Some(vec![
-                ReverseOp::Add(Node::try_from("6").unwrap().into()),
-                ReverseOp::Multiply(Node::try_from("y").unwrap().into()),
+                ReverseOp::Add(Node::try_from("6").unwrap()),
+                ReverseOp::Multiply(Node::try_from("y").unwrap()),
             ]))
         );
     }
 
     #[test]
     fn make_subject_basic() {
-        let mut lhs = NodeInner::new_const::<TyValue>(0.into());
+        let mut lhs = Node::constant::<TyValue>(0.into());
         assert_eq!(
             make_subject(
                 &mut lhs,
@@ -375,9 +365,9 @@ mod tests {
             ),
             Ok(())
         );
-        assert_eq!(&lhs, Node::try_from("0").unwrap().as_inner());
+        assert_eq!(lhs, Node::try_from("0").unwrap());
 
-        let mut lhs = NodeInner::new_const::<TyValue>(0.into());
+        let mut lhs = Node::constant::<TyValue>(0.into());
         assert_eq!(
             make_subject(
                 &mut lhs,
@@ -386,9 +376,9 @@ mod tests {
             ),
             Ok(())
         );
-        assert_eq!(&lhs, Node::try_from("0-5").unwrap().as_inner());
+        assert_eq!(lhs, Node::try_from("0-5").unwrap());
 
-        let mut lhs = NodeInner::new_var("y");
+        let mut lhs = Node::var("y");
         assert_eq!(
             make_subject(
                 &mut lhs,
@@ -397,9 +387,9 @@ mod tests {
             ),
             Ok(())
         );
-        assert_eq!(&lhs, Node::try_from("(y-2) / 3").unwrap().as_inner());
+        assert_eq!(lhs, Node::try_from("(y-2) / 3").unwrap());
 
-        let mut lhs = NodeInner::new_var("y");
+        let mut lhs = Node::var("y");
         assert_eq!(
             make_subject(
                 &mut lhs,
@@ -408,12 +398,12 @@ mod tests {
             ),
             Ok(())
         );
-        assert_eq!(&lhs, Node::try_from("pow(y, 2)").unwrap().as_inner());
+        assert_eq!(lhs, Node::try_from("pow(y, 2)").unwrap());
     }
 
     #[test]
     fn make_subject_pows() {
-        let mut lhs = NodeInner::new_const::<TyValue>(4.into());
+        let mut lhs = Node::constant::<TyValue>(4.into());
         assert_eq!(
             make_subject(
                 &mut lhs,
@@ -422,8 +412,8 @@ mod tests {
             ),
             Ok(())
         );
-        assert_eq!(&lhs, Node::try_from("0 ± sqrt(4)").unwrap().as_inner());
-        let mut lhs = NodeInner::new_const::<TyValue>(99.into());
+        assert_eq!(lhs, Node::try_from("0 ± sqrt(4)").unwrap());
+        let mut lhs = Node::constant::<TyValue>(99.into());
         assert_eq!(
             make_subject(
                 &mut lhs,
@@ -432,7 +422,7 @@ mod tests {
             ),
             Ok(())
         );
-        assert_eq!(&lhs, Node::try_from("root(99, 5)").unwrap().as_inner());
+        assert_eq!(lhs, Node::try_from("root(99, 5)").unwrap());
     }
 
     #[test]
@@ -443,7 +433,7 @@ mod tests {
         // d^2 - (y2 - y1)^2            = (x2 - x1)^2
         // sqrt(d^2 - (y2 - y1)^2)      =  x2 - x1
         // sqrt(d^2 - (y2 - y1)^2) + x1 =  x2
-        let mut lhs = NodeInner::new_var("d");
+        let mut lhs = Node::var("d");
         assert_eq!(
             make_subject(
                 &mut lhs,
@@ -453,10 +443,8 @@ mod tests {
             Ok(())
         );
         assert_eq!(
-            &lhs,
-            Node::try_from("0 ± sqrt(pow(d, 2) - pow(y2 - y1, 2)) + x1")
-                .unwrap()
-                .as_inner(),
+            lhs,
+            Node::try_from("0 ± sqrt(pow(d, 2) - pow(y2 - y1, 2)) + x1").unwrap(),
             "mismatch, got: {}\n",
             lhs
         );

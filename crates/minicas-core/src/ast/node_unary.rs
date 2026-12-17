@@ -1,6 +1,4 @@
-use crate::ast::{
-    AstNode, EvalContext, EvalContextInterval, EvalError, EvalIter, HN, IntervalIter,
-};
+use crate::ast::{EvalContext, EvalContextInterval, EvalError, EvalIter, IntervalIter, Node};
 use crate::{Ty, TyValue};
 use std::fmt;
 
@@ -22,17 +20,6 @@ impl UnaryOp {
             (Abs, Some(Bool)) => false,
         }
     }
-
-    /// Returns whether the operator is left-associative, and its precedence.
-    ///
-    /// None is returned if precedence is unambiguous.
-    pub fn parsing_precedence(&self) -> Option<(bool, usize)> {
-        use UnaryOp::*;
-        match self {
-            Negate => Some((true, 1)),
-            Abs => None,
-        }
-    }
 }
 
 impl fmt::Display for UnaryOp {
@@ -49,29 +36,29 @@ impl fmt::Display for UnaryOp {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Unary {
     pub op: UnaryOp,
-    pub val: HN,
+    pub val: Box<Node>,
 }
 
 impl Unary {
     /// Constructs a new unary node.
-    pub fn new<V: Into<HN>>(op: UnaryOp, operand: V) -> Self {
+    pub fn new<V: Into<Node>>(op: UnaryOp, operand: V) -> Self {
         Self {
             op,
-            val: operand.into(),
+            val: Box::new(operand.into()),
         }
     }
     /// Constructs a new negation node.
-    pub fn negate<V: Into<HN>>(operand: V) -> Self {
+    pub fn negate<V: Into<Node>>(operand: V) -> Self {
         Self {
             op: UnaryOp::Negate,
-            val: operand.into(),
+            val: Box::new(operand.into()),
         }
     }
     /// Constructs a new absolute value node.
-    pub fn abs<V: Into<HN>>(operand: V) -> Self {
+    pub fn abs<V: Into<Node>>(operand: V) -> Self {
         Self {
             op: UnaryOp::Abs,
-            val: operand.into(),
+            val: Box::new(operand.into()),
         }
     }
 
@@ -86,16 +73,16 @@ impl Unary {
     }
 
     /// Returns a reference to the operand.
-    pub fn operand(&self) -> &HN {
+    pub fn operand(&self) -> &Node {
         &self.val
     }
     /// Returns a mutable reference to the operand.
-    pub fn operand_mut(&mut self) -> &mut HN {
+    pub fn operand_mut(&mut self) -> &mut Node {
         &mut self.val
     }
 
     /// Computes a single finite solution, if possible.
-    pub fn finite_eval<C: EvalContext>(&self, ctx: &C) -> Result<TyValue, EvalError> {
+    pub fn finite_eval<C: EvalContext + ?Sized>(&self, ctx: &C) -> Result<TyValue, EvalError> {
         use UnaryOp::*;
         match self.op {
             Negate => match self.val.finite_eval(ctx)? {
@@ -112,7 +99,7 @@ impl Unary {
         }
     }
 
-    pub fn eval<C: EvalContext>(&self, ctx: &C) -> Result<EvalIter<'_>, EvalError> {
+    pub fn eval<C: EvalContext + ?Sized>(&self, ctx: &C) -> Result<EvalIter<'_>, EvalError> {
         use UnaryOp::*;
         let iter = self.val.eval(ctx)?;
         Ok(Box::new(iter.map(|v| match self.op {
@@ -132,7 +119,7 @@ impl Unary {
         })))
     }
 
-    pub fn eval_interval<C: EvalContextInterval>(
+    pub fn eval_interval<C: EvalContextInterval + ?Sized>(
         &self,
         ctx: &C,
     ) -> Result<IntervalIter<'_>, EvalError> {
@@ -174,7 +161,7 @@ impl Unary {
     }
 
     /// Returns the binding power of the node when it is printed. See
-    /// [NodeInner::binding_power].
+    /// [Node::binding_power].
     pub(crate) fn binding_power(&self) -> usize {
         use crate::ast::print::*;
         match self.op {

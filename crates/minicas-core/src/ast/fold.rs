@@ -1,5 +1,5 @@
 //! Implements constant folding/propagation of an AST.
-use crate::ast::{AstNode, Binary, EvalError, NodeInner, Unary};
+use crate::ast::{Binary, EvalError, Node, Order, Unary};
 
 /// Performs constant folding on an AST.
 ///
@@ -16,27 +16,27 @@ use crate::ast::{AstNode, Binary, EvalError, NodeInner, Unary};
 /// assert_eq!(fold(&mut n), Ok(()),);
 /// assert_eq!(n, Node::try_from("5").unwrap());
 /// ```
-pub fn fold<N: AstNode>(n: &mut N) -> Result<(), EvalError> {
+pub fn fold(n: &mut Node) -> Result<(), EvalError> {
     let mut err = Ok(());
-    n.walk_mut(true, &mut |n| {
+    n.walk_mut(Order::Post, &mut |n| {
         let is_const_expr = match n {
-            NodeInner::Unary(Unary { val, .. }) => val.as_const().is_some(),
-            NodeInner::Binary(Binary { lhs, rhs, .. }) => {
+            Node::Unary(Unary { val, .. }) => val.as_const().is_some(),
+            Node::Binary(Binary { lhs, rhs, .. }) => {
                 lhs.as_const().is_some() && rhs.as_const().is_some()
             }
-            NodeInner::Piecewise(p) => {
+            Node::Piecewise(p) => {
                 p.iter_branches()
                     .all(|e| e.0.as_const().is_some() && e.1.as_const().is_some())
                     && p.else_branch().as_const().is_some()
             }
 
-            NodeInner::Const(_) | NodeInner::Var(_) => false,
+            Node::Const(_) | Node::Var(_) => false,
         };
 
         if is_const_expr {
             match n.finite_eval(&()) {
                 Ok(v) => {
-                    *n = NodeInner::new_const(v);
+                    *n = Node::constant(v);
                 }
                 // Ignore multiple, just means we cant simplify in this case
                 Err(EvalError::Multiple) => {}
@@ -45,7 +45,6 @@ pub fn fold<N: AstNode>(n: &mut N) -> Result<(), EvalError> {
                 }
             }
         }
-        true
     });
 
     err
@@ -100,24 +99,22 @@ mod tests {
 
     #[test]
     fn piecewise() {
-        let mut n: Node = NodeInner::from(Piecewise::new(
+        let mut n: Node = Node::from(Piecewise::new(
             vec![(
-                Node::try_from("x == 5").unwrap().into(),
-                Node::try_from("x == y").unwrap().into(),
+                Node::try_from("x == 5").unwrap(),
+                Node::try_from("x == y").unwrap(),
             )],
-            Node::try_from("5").unwrap().into(),
-        ))
-        .into();
+            Node::try_from("5").unwrap(),
+        ));
         assert_eq!(fold(&mut n), Ok(()),);
 
-        let mut n: Node = NodeInner::from(Piecewise::new(
+        let mut n: Node = Node::from(Piecewise::new(
             vec![(
-                Node::try_from("5").unwrap().into(),
-                Node::try_from("true").unwrap().into(),
+                Node::try_from("5").unwrap(),
+                Node::try_from("true").unwrap(),
             )],
-            Node::try_from("1").unwrap().into(),
-        ))
-        .into();
+            Node::try_from("1").unwrap(),
+        ));
         assert_eq!(fold(&mut n), Ok(()),);
         assert_eq!(n, Node::try_from("5").unwrap());
     }

@@ -1,6 +1,4 @@
-use crate::ast::{
-    AstNode, EvalContext, EvalContextInterval, EvalError, EvalIter, HN, IntervalIter, NodeInner,
-};
+use crate::ast::{EvalContext, EvalContextInterval, EvalError, EvalIter, IntervalIter, Node};
 use crate::{Ty, TyValue};
 use itertools::Itertools;
 use num::{BigInt, BigRational, CheckedDiv};
@@ -123,7 +121,7 @@ impl BinaryOp {
     /// Returns whether the operator is left-associative, and its precedence.
     ///
     /// None is returned if precedence is unambiguous.
-    pub fn parsing_precedence(&self) -> Option<(bool, usize)> {
+    pub(crate) fn parsing_precedence(&self) -> Option<(bool, usize)> {
         use BinaryOp::*;
         match self {
             Add => Some((true, 2)),
@@ -177,129 +175,129 @@ impl fmt::Display for BinaryOp {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Binary {
     pub op: BinaryOp,
-    pub lhs: HN,
-    pub rhs: HN,
+    pub lhs: Box<Node>,
+    pub rhs: Box<Node>,
 }
 
 impl Binary {
     /// Constructs a new binary node for the specified operation.
-    pub fn new<V1: Into<HN>, V2: Into<HN>>(op: BinaryOp, lhs: V1, rhs: V2) -> Self {
+    pub fn new<V1: Into<Node>, V2: Into<Node>>(op: BinaryOp, lhs: V1, rhs: V2) -> Self {
         Self {
             op,
-            lhs: lhs.into(),
-            rhs: rhs.into(),
+            lhs: Box::new(lhs.into()),
+            rhs: Box::new(rhs.into()),
         }
     }
     /// Constructs a new addition node.
-    pub fn add<V1: Into<HN>, V2: Into<HN>>(lhs: V1, rhs: V2) -> Self {
+    pub fn add<V1: Into<Node>, V2: Into<Node>>(lhs: V1, rhs: V2) -> Self {
         Self {
             op: BinaryOp::Add,
-            lhs: lhs.into(),
-            rhs: rhs.into(),
+            lhs: Box::new(lhs.into()),
+            rhs: Box::new(rhs.into()),
         }
     }
     /// Constructs a new subtraction node.
-    pub fn sub<V1: Into<HN>, V2: Into<HN>>(lhs: V1, rhs: V2) -> Self {
+    pub fn sub<V1: Into<Node>, V2: Into<Node>>(lhs: V1, rhs: V2) -> Self {
         Self {
             op: BinaryOp::Sub,
-            lhs: lhs.into(),
-            rhs: rhs.into(),
+            lhs: Box::new(lhs.into()),
+            rhs: Box::new(rhs.into()),
         }
     }
     /// Constructs a new plus-or-minus node.
-    pub fn plus_or_minus<V1: Into<HN>, V2: Into<HN>>(lhs: V1, rhs: V2) -> Self {
+    pub fn plus_or_minus<V1: Into<Node>, V2: Into<Node>>(lhs: V1, rhs: V2) -> Self {
         Self {
             op: BinaryOp::PlusOrMinus,
-            lhs: lhs.into(),
-            rhs: rhs.into(),
+            lhs: Box::new(lhs.into()),
+            rhs: Box::new(rhs.into()),
         }
     }
     /// Constructs a new multiplication node.
-    pub fn mul<V1: Into<HN>, V2: Into<HN>>(lhs: V1, rhs: V2) -> Self {
+    pub fn mul<V1: Into<Node>, V2: Into<Node>>(lhs: V1, rhs: V2) -> Self {
         Self {
             op: BinaryOp::Mul,
-            lhs: lhs.into(),
-            rhs: rhs.into(),
+            lhs: Box::new(lhs.into()),
+            rhs: Box::new(rhs.into()),
         }
     }
     /// Constructs a new division node.
-    pub fn div<V1: Into<HN>, V2: Into<HN>>(lhs: V1, rhs: V2) -> Self {
+    pub fn div<V1: Into<Node>, V2: Into<Node>>(lhs: V1, rhs: V2) -> Self {
         Self {
             op: BinaryOp::Div,
-            lhs: lhs.into(),
-            rhs: rhs.into(),
+            lhs: Box::new(lhs.into()),
+            rhs: Box::new(rhs.into()),
         }
     }
     /// Constructs a new power-of node.
-    pub fn pow<V1: Into<HN>, V2: Into<HN>>(lhs: V1, rhs: V2) -> Self {
+    pub fn pow<V1: Into<Node>, V2: Into<Node>>(lhs: V1, rhs: V2) -> Self {
         Self {
             op: BinaryOp::Pow,
-            lhs: lhs.into(),
-            rhs: rhs.into(),
+            lhs: Box::new(lhs.into()),
+            rhs: Box::new(rhs.into()),
         }
     }
     /// Constructs a new root node.
-    pub fn root<V1: Into<HN>, V2: Into<HN>>(lhs: V1, rhs: V2) -> Self {
+    pub fn root<V1: Into<Node>, V2: Into<Node>>(lhs: V1, rhs: V2) -> Self {
         Self {
             op: BinaryOp::Root,
-            lhs: lhs.into(),
-            rhs: rhs.into(),
+            lhs: Box::new(lhs.into()),
+            rhs: Box::new(rhs.into()),
         }
     }
     /// Constructs a new min node.
-    pub fn min<V1: Into<HN>, V2: Into<HN>>(lhs: V1, rhs: V2) -> Self {
+    pub fn min<V1: Into<Node>, V2: Into<Node>>(lhs: V1, rhs: V2) -> Self {
         Self {
             op: BinaryOp::Min,
-            lhs: lhs.into(),
-            rhs: rhs.into(),
+            lhs: Box::new(lhs.into()),
+            rhs: Box::new(rhs.into()),
         }
     }
     /// Constructs a new max node.
-    pub fn max<V1: Into<HN>, V2: Into<HN>>(lhs: V1, rhs: V2) -> Self {
+    pub fn max<V1: Into<Node>, V2: Into<Node>>(lhs: V1, rhs: V2) -> Self {
         Self {
             op: BinaryOp::Max,
-            lhs: lhs.into(),
-            rhs: rhs.into(),
+            lhs: Box::new(lhs.into()),
+            rhs: Box::new(rhs.into()),
         }
     }
     /// Constructs a new equals node.
-    pub fn equals<V1: Into<HN>, V2: Into<HN>>(lhs: V1, rhs: V2) -> Self {
+    pub fn equals<V1: Into<Node>, V2: Into<Node>>(lhs: V1, rhs: V2) -> Self {
         Self {
             op: BinaryOp::Cmp(CmpOp::Equals),
-            lhs: lhs.into(),
-            rhs: rhs.into(),
+            lhs: Box::new(lhs.into()),
+            rhs: Box::new(rhs.into()),
         }
     }
     /// Constructs a new less-than node.
-    pub fn lt<V1: Into<HN>, V2: Into<HN>>(lhs: V1, rhs: V2) -> Self {
+    pub fn lt<V1: Into<Node>, V2: Into<Node>>(lhs: V1, rhs: V2) -> Self {
         Self {
             op: BinaryOp::Cmp(CmpOp::LessThan(false)),
-            lhs: lhs.into(),
-            rhs: rhs.into(),
+            lhs: Box::new(lhs.into()),
+            rhs: Box::new(rhs.into()),
         }
     }
     /// Constructs a new less-than-or-equal node.
-    pub fn lte<V1: Into<HN>, V2: Into<HN>>(lhs: V1, rhs: V2) -> Self {
+    pub fn lte<V1: Into<Node>, V2: Into<Node>>(lhs: V1, rhs: V2) -> Self {
         Self {
             op: BinaryOp::Cmp(CmpOp::LessThan(true)),
-            lhs: lhs.into(),
-            rhs: rhs.into(),
+            lhs: Box::new(lhs.into()),
+            rhs: Box::new(rhs.into()),
         }
     }
     /// Constructs a new greater-than node.
-    pub fn gt<V1: Into<HN>, V2: Into<HN>>(lhs: V1, rhs: V2) -> Self {
+    pub fn gt<V1: Into<Node>, V2: Into<Node>>(lhs: V1, rhs: V2) -> Self {
         Self {
             op: BinaryOp::Cmp(CmpOp::GreaterThan(false)),
-            lhs: lhs.into(),
-            rhs: rhs.into(),
+            lhs: Box::new(lhs.into()),
+            rhs: Box::new(rhs.into()),
         }
     }
     /// Constructs a new greater-than-or-equal node.
-    pub fn gte<V1: Into<HN>, V2: Into<HN>>(lhs: V1, rhs: V2) -> Self {
+    pub fn gte<V1: Into<Node>, V2: Into<Node>>(lhs: V1, rhs: V2) -> Self {
         Self {
             op: BinaryOp::Cmp(CmpOp::GreaterThan(true)),
-            lhs: lhs.into(),
-            rhs: rhs.into(),
+            lhs: Box::new(lhs.into()),
+            rhs: Box::new(rhs.into()),
         }
     }
 
@@ -328,19 +326,19 @@ impl Binary {
     }
 
     /// Returns a reference to the left operand.
-    pub fn lhs(&self) -> &HN {
+    pub fn lhs(&self) -> &Node {
         &self.lhs
     }
     /// Returns a reference to the right operand.
-    pub fn rhs(&self) -> &HN {
+    pub fn rhs(&self) -> &Node {
         &self.rhs
     }
     /// Returns a mutable reference to the left operand.
-    pub fn lhs_mut(&mut self) -> &mut HN {
+    pub fn lhs_mut(&mut self) -> &mut Node {
         &mut self.lhs
     }
     /// Returns a mutable reference to the right operand.
-    pub fn rhs_mut(&mut self) -> &mut HN {
+    pub fn rhs_mut(&mut self) -> &mut Node {
         &mut self.rhs
     }
 
@@ -440,11 +438,11 @@ impl Binary {
     }
 
     /// Computes a single finite solution, if possible.
-    pub fn finite_eval<C: EvalContext>(&self, c: &C) -> Result<TyValue, EvalError> {
+    pub fn finite_eval<C: EvalContext + ?Sized>(&self, c: &C) -> Result<TyValue, EvalError> {
         Binary::eval_op(&self.op, self.lhs.finite_eval(c)?, self.rhs.finite_eval(c)?)
     }
 
-    pub fn eval<C: EvalContext>(&self, ctx: &C) -> Result<EvalIter<'_>, EvalError> {
+    pub fn eval<C: EvalContext + ?Sized>(&self, ctx: &C) -> Result<EvalIter<'_>, EvalError> {
         let (l, r) = (
             self.lhs.eval(ctx)?.collect::<Result<Vec<_>, _>>()?,
             self.rhs.eval(ctx)?.collect::<Result<Vec<_>, _>>()?,
@@ -470,7 +468,7 @@ impl Binary {
         }
     }
 
-    pub fn eval_interval<C: EvalContextInterval>(
+    pub fn eval_interval<C: EvalContextInterval + ?Sized>(
         &self,
         ctx: &C,
     ) -> Result<IntervalIter<'_>, EvalError> {
@@ -685,7 +683,7 @@ impl Binary {
     fn is_coefficient_form(&self) -> bool {
         use num::Signed;
         self.op == BinaryOp::Mul
-            && matches!(&**self.rhs, NodeInner::Var(_))
+            && matches!(*self.rhs, Node::Var(_))
             && matches!(
                 self.lhs.as_const().map(|c| c.value()),
                 Some(TyValue::Rational(r)) if r.is_integer() && !r.is_negative()
@@ -693,7 +691,7 @@ impl Binary {
     }
 
     /// Returns the binding power of the node when it is printed. See
-    /// [NodeInner::binding_power].
+    /// [Node::binding_power].
     pub(crate) fn binding_power(&self) -> usize {
         use crate::ast::print::*;
         use BinaryOp::*;

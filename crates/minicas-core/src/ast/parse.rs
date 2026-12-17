@@ -3,7 +3,7 @@ use nom::{
     branch::alt,
     bytes::complete::tag,
     character::complete::{alpha1, digit0, digit1, multispace0, multispace1},
-    combinator::{fail, map_res},
+    combinator::{fail, map, map_res},
     multi::many0,
     sequence::{delimited, preceded, separated_pair},
 };
@@ -13,7 +13,9 @@ use nom_language::precedence::{Assoc, Operation, binary_op, unary_op};
 #[derive(Clone, Debug, PartialEq)]
 pub enum ParseNode<'a> {
     Int(i64),
-    Float(f64),
+    /// A decimal number: the digits before the point and the digits after
+    /// the point.
+    Decimal(&'a str, &'a str),
     Bool(bool),
     Ident(String),
     IdentWithCoefficient(u64, String),
@@ -61,18 +63,9 @@ fn parser(i: &str) -> IResult<&str, ParseNode<'_>> {
             )),
         ),
         alt((
-            map_res(
+            map(
                 preceded(multispace0, (digit1, tag("."), digit1)),
-                |(major, _dot, minor): (&str, &str, &str)| {
-                    let mut s = String::from(major);
-                    s.push('.');
-                    s.push_str(minor);
-
-                    if let Ok(f) = s.parse::<f64>() {
-                        return Ok(ParseNode::Float(f));
-                    }
-                    Err(())
-                },
+                |(major, _dot, minor): (&str, &str, &str)| ParseNode::Decimal(major, minor),
             ),
             map_res(
                 preceded(multispace0, (digit1, alpha1, digit0)),
@@ -226,7 +219,7 @@ fn parser(i: &str) -> IResult<&str, ParseNode<'_>> {
 #[test]
 fn literals() {
     assert_eq!(parser("3"), Ok(("", ParseNode::Int(3))));
-    assert_eq!(parser("2.5"), Ok(("", ParseNode::Float(2.5))));
+    assert_eq!(parser("2.5"), Ok(("", ParseNode::Decimal("2", "5"))));
     assert_eq!(parser("true"), Ok(("", ParseNode::Bool(true))));
     assert_eq!(parser("false "), Ok((" ", ParseNode::Bool(false))));
 }

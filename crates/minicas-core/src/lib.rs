@@ -1,68 +1,51 @@
-//! Internals of minicas, a small Computer Algebra System.
+//! Internals of minicas, a small computer algebra system.
 //!
-//! In this crate, you will generally work on implementations of [ast::AstNode]. These are:
-//!
-//!  * The enum [ast::NodeInner], which concretely implements the different variants of the AST
-//!  * The wrapper [ast::Node], which wraps a [ast::NodeInner]
-//!  * The heap-allocated wrapper [ast::HN], which is a node on the heap.
-//!
-//! Creating an AST is easiest done by parsing it from a string:
+//! An expression is an [ast::Node]. Parse an expression from text, or build
+//! it with the constructors and the arithmetic operators:
 //!
 //! ```
-//! use minicas_core::ast::*;
-//! let mut n = Node::try_from("5x * 2x").unwrap();
-//! ```
-//! Though an AST may be constructed manually (see tests for examples of this).
+//! use minicas_core::ast::Node;
 //!
-//! Once you have an AST, you can typically work with it by calling methods on it, such as [ast::AstNode::finite_eval]:
-//!
-//! ```
-//! # use minicas_core::ast::*;
-//! // EG: Evaluating an expression with variables
-//! assert_eq!(
-//!     Node::try_from("{x if x > y; otherwise y}")
-//!         .unwrap()
-//!         .finite_eval(&vec![("x", 42.into()), ("y", 4.into())]),
-//!     Ok(42.into()),
-//! );
-//!
-//! // EG: Interval arithmetic
-//! assert_eq!(
-//!     Node::try_from("x - 2y")
-//!         .unwrap()
-//!         .eval_interval(&vec![
-//!             ("x", (1.into(), 2.into())),
-//!             ("y", (5.into(), 6.into()))
-//!         ])
-//!         .unwrap()
-//!         .collect::<Result<Vec<_>, _>>(),
-//!     Ok(vec![((-11).into(), (-8).into())]),
-//! );
+//! let parsed: Node = "5x * 2 + 1".parse().unwrap();
+//! let built = 5 * Node::var("x") * 2 + 1;
+//! assert_eq!(parsed, built);
 //! ```
 //!
-//! Theres also a number of algorithm modules in [ast]:
+//! Evaluate an expression with values for its variables, or with intervals
+//! for its variables:
 //!
 //! ```
-//! use minicas_core::ast::*;
+//! # use minicas_core::ast::Node;
+//! let n: Node = "{x if x > y; otherwise y}".parse().unwrap();
+//! assert_eq!(n.finite_eval(&[("x", 42.into()), ("y", 4.into())]), Ok(42.into()));
 //!
-//! // EG: Rearrange the equation
-//! let mut lhs = NodeInner::new_var("d");
+//! let n: Node = "x - 2y".parse().unwrap();
+//! let intervals: Result<Vec<_>, _> = n
+//!     .eval_interval(&[("x", (1.into(), 2.into())), ("y", (5.into(), 6.into()))])
+//!     .unwrap()
+//!     .collect();
+//! assert_eq!(intervals, Ok(vec![((-11).into(), (-8).into())]));
+//! ```
+//!
+//! The [ast] module also has algorithms that change an expression:
+//!
+//! ```
+//! use minicas_core::ast::{Node, fold, make_subject};
+//!
+//! // Rearrange d = sqrt(pow(x2 - x1, 2) + pow(y2 - y1, 2)) for x2.
+//! let mut lhs = Node::var("d");
 //! make_subject(
 //!     &mut lhs,
-//!     &Node::try_from("sqrt(pow(x2 - x1, 2) + pow(y2 - y1, 2))").unwrap(),
-//!     &Node::try_from("x2").unwrap() // rearrange for x2
-//! );
-//! assert_eq!(
-//!     &lhs,
-//!     Node::try_from("0 ± sqrt(pow(d, 2) - pow(y2 - y1, 2)) + x1")
-//!         .unwrap()
-//!         .as_inner(),
-//! );
+//!     &"sqrt(pow(x2 - x1, 2) + pow(y2 - y1, 2))".parse().unwrap(),
+//!     &Node::var("x2"),
+//! )
+//! .unwrap();
+//! assert_eq!(lhs, "0 ± sqrt(pow(d, 2) - pow(y2 - y1, 2)) + x1".parse().unwrap());
 //!
-//! // EG: Constant folding
-//! let mut n = Node::try_from("x + (3 * --2)").unwrap();
-//! assert_eq!(fold(&mut n), Ok(()),);
-//! assert_eq!(n, Node::try_from("x + 6").unwrap());
+//! // Constant folding.
+//! let mut n: Node = "x + (3 * --2)".parse().unwrap();
+//! assert_eq!(fold(&mut n), Ok(()));
+//! assert_eq!(n, "x + 6".parse().unwrap());
 //! ```
 
 pub mod ast;

@@ -10,7 +10,7 @@
 //! other points.
 
 use minicas_core::TyValue;
-use minicas_core::ast::{AstNode, Node, NodeInner};
+use minicas_core::ast::Node;
 use num::{BigInt, BigRational, ToPrimitive};
 use std::collections::BTreeSet;
 
@@ -71,16 +71,14 @@ impl From<TyValue> for Value {
 
 /// Returns the names of the variables in the expressions, in order.
 fn variables<'a>(nodes: impl IntoIterator<Item = &'a Node>) -> Vec<String> {
-    let mut names = BTreeSet::new();
-    nodes.into_iter().for_each(|n| {
-        n.walk(true, &mut |n| {
-            if let NodeInner::Var(v) = n {
-                names.insert(v.ident().to_string());
-            }
-            true
-        })
-    });
-    names.into_iter().collect()
+    nodes
+        .into_iter()
+        .flat_map(Node::iter)
+        .filter_map(Node::as_var)
+        .map(|v| v.ident().to_string())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 /// Returns the sample points for `count` variables.
