@@ -7,6 +7,8 @@ use crate::{Path, TyValue};
 pub enum PredicateOp {
     Unary(UnaryOp),
     Binary(BinaryOp),
+    /// Any comparison: `==`, `<`, `<=`, `>` or `>=`.
+    Comparison,
     Piecewise,
     Const,
     Var,
@@ -18,6 +20,7 @@ impl PredicateOp {
         match (self, n.as_inner()) {
             (Self::Unary(po), NodeInner::Unary(n)) => po.eq(&n.op),
             (Self::Binary(po), NodeInner::Binary(n)) => po.eq(&n.op),
+            (Self::Comparison, NodeInner::Binary(n)) => matches!(n.op, BinaryOp::Cmp(_)),
             (Self::Piecewise, NodeInner::Piecewise(_)) => true,
             (Self::Const, NodeInner::Const(_)) => true,
             (Self::Var, NodeInner::Var(_)) => true,
@@ -34,6 +37,7 @@ impl TryFrom<&str> for PredicateOp {
             "const" => Ok(Self::Const),
             "var" => Ok(Self::Var),
             "piecewise" => Ok(Self::Piecewise),
+            "cmp" => Ok(Self::Comparison),
 
             "neg" => Ok(Self::Unary(UnaryOp::Negate)),
             "abs" => Ok(Self::Unary(UnaryOp::Abs)),
@@ -290,6 +294,17 @@ mod tests {
         assert!(!PredicateOp::Const.matches(&Node::try_from("-5").unwrap()),);
         assert!(PredicateOp::Const.matches(&Node::try_from("5").unwrap()),);
         assert!(PredicateOp::Piecewise.matches(&Node::try_from("{otherwise 5}").unwrap()),);
+    }
+
+    #[test]
+    fn comparison_matches_each_comparison() {
+        ["a == b", "a < b", "a <= b", "a > b", "a >= b"]
+            .into_iter()
+            .for_each(|s| assert!(PredicateOp::Comparison.matches(&Node::try_from(s).unwrap())));
+        ["a + b", "a", "-(a < b)"]
+            .into_iter()
+            .for_each(|s| assert!(!PredicateOp::Comparison.matches(&Node::try_from(s).unwrap())));
+        assert_eq!(PredicateOp::try_from("cmp"), Ok(PredicateOp::Comparison));
     }
 
     #[test]

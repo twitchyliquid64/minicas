@@ -129,6 +129,7 @@ The rules are TOML files in `crates/minicas-crs/rules/`. The build script of
 `minicas-crs` validates each file and embeds it in the crate. Each rule has:
 
 - `match`: the predicate that selects the node. `match.op` is the operator.
+  `op = 'cmp'` matches each comparison operator.
   `match.lhs` and `match.rhs` are predicates on the operands. `is` matches
   an expression with no variables whose value is in a class: `integer`,
   `even`, `odd`, `positive`, `negative`, `nonnegative` or `nonzero`. A list
