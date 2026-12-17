@@ -74,8 +74,13 @@ pub enum SimplifyError {
 pub enum RuleSet {
     /// The simplification rules. [simplify] applies this set.
     Default,
-    /// The simplification rules, the factorisation rules and the rules that
-    /// write piecewise functions as `min`, `max` or `abs`.
+    /// The simplification rules and the factorisation rules: each rule that
+    /// is not an alternative form.
+    ///
+    /// No rule set contains an alternative form (`alt_form = true`), such as
+    /// the rules that write a piecewise function as `min`, `max` or `abs`.
+    /// An alternative form is not simpler, and some alternative forms undo
+    /// each other.
     All,
 }
 

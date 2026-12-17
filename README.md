@@ -168,7 +168,8 @@ it in the crate. Each rule has:
   nodes) or `rewrite` (build a new node from a template). Each node is given
   by its path from the matched node, as a list of operand indices.
 - `meta`: `is_simplify = true` puts the rule in `RuleSet::Default`.
-  `alt_form = true` marks an equivalent form that is not simpler.
+  `alt_form = true` marks an equivalent form that is not simpler. No
+  rule set applies an alternative form.
   `commutative = true` also matches the node with its two operands in the
   other order. The operator must be `+`, `*`, `min` or `max`.
 - `tests`: pairs of `{from, to}` expressions. The build script makes one
