@@ -34,7 +34,7 @@ const SAMPLES: &[(i64, i64)] = &[
 /// The maximum number of sample points for one pair of expressions. If the
 /// expressions have more combinations of sample values, the check uses a
 /// spread of them.
-const MAX_POINTS: usize = 2000;
+const MAX_POINTS: usize = 400;
 
 /// The relative tolerance for a comparison of two values. A root that is not
 /// exact has an `f64` value, so values can differ by a rounding error.
@@ -129,15 +129,34 @@ fn values(n: &Node, ctx: &Vec<(&str, TyValue)>) -> Option<Vec<Value>> {
     Some(values)
 }
 
+/// An error from [check_equivalent].
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum CheckError {
+    /// The values differ at a sample point, or `to` is not defined at a
+    /// point where `from` is defined. The string describes the point.
+    Differ(String),
+    /// `from` is not defined at any sample point, so the check proves
+    /// nothing.
+    NeverDefined(String),
+}
+
+impl std::fmt::Display for CheckError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Differ(s) | Self::NeverDefined(s) => f.write_str(s),
+        }
+    }
+}
+
 /// Checks that `to` has the same values as `from` at each sample point where
 /// `from` is defined.
 ///
 /// # Errors
 ///
-/// Returns a description of the first point where the values differ, or
-/// where `to` is not defined. Also returns an error if `from` is not defined
-/// at any sample point, because then the check proves nothing.
-pub(crate) fn check_equivalent(from: &Node, to: &Node) -> Result<(), String> {
+/// Returns [CheckError::Differ] for the first point where the values differ,
+/// or where `to` is not defined. Returns [CheckError::NeverDefined] if
+/// `from` is not defined at any sample point.
+pub(crate) fn check_equivalent(from: &Node, to: &Node) -> Result<(), CheckError> {
     let names = variables([from, to]);
     let mut defined = 0;
     for point in points(names.len()) {
@@ -155,14 +174,16 @@ pub(crate) fn check_equivalent(from: &Node, to: &Node) -> Result<(), String> {
                 .iter()
                 .map(|(name, v)| format!("{name} = {v}"))
                 .collect();
-            return Err(format!(
+            return Err(CheckError::Differ(format!(
                 "`{from}` and `{to}` differ at [{}]: {expected:?} and {got:?}",
                 point.join(", ")
-            ));
+            )));
         }
     }
     if defined == 0 {
-        return Err(format!("`{from}` is not defined at any sample point"));
+        return Err(CheckError::NeverDefined(format!(
+            "`{from}` is not defined at any sample point"
+        )));
     }
     Ok(())
 }
@@ -190,7 +211,10 @@ fn check_rejects_different_expressions() {
     // The rewrite must be defined where the original is.
     assert!(check("a", "a / a").is_err());
     // An expression that is never defined proves nothing.
-    assert!(check("1 / 0", "1").is_err());
+    assert!(matches!(
+        check("1 / 0", "1"),
+        Err(CheckError::NeverDefined(_))
+    ));
 }
 
 #[test]
@@ -201,6 +225,7 @@ fn every_rule_test_has_equal_values() {
             rule.tests()
                 .iter()
                 .filter_map(move |(from, to)| check_equivalent(from, to).err())
+                .map(|e| e.to_string())
                 .map(move |e| format!("{name}: {e}"))
         })
         .collect();

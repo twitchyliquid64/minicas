@@ -25,6 +25,8 @@ include!(concat!(env!("OUT_DIR"), "/rules.rs"));
 mod e2e;
 #[cfg(test)]
 mod numeric;
+#[cfg(test)]
+mod random;
 
 /// Returns all CRS rules.
 fn rules() -> BTreeMap<String, RuleSpec> {

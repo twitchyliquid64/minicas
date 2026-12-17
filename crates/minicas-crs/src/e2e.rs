@@ -569,3 +569,31 @@ mod piecewise {
         simplifies("{-x if x < 0; otherwise x}", "{-x if x < 0; otherwise x}");
     }
 }
+
+mod plus_or_minus {
+    use super::*;
+
+    #[test]
+    fn equal_operands_with_plus_or_minus_do_not_cancel() {
+        simplifies("(x ± 1) - (x ± 1)", "(x ± 1) - (x ± 1)");
+        simplifies("(x ± 1) / (x ± 1)", "(x ± 1) / (x ± 1)");
+        simplifies("(0 ± 2x) * (0 ± 2x)", "(0 ± 2x) * (0 ± 2x)");
+    }
+
+    #[test]
+    fn plus_or_minus_zero() {
+        simplifies("x ± 0", "x");
+    }
+}
+
+mod undefined {
+    use super::*;
+    use crate::simplify;
+
+    #[test]
+    fn rule_keeps_constant_subexpression_with_no_value() {
+        let mut n = Node::try_from("|(1 / 0) * 3|").unwrap();
+        assert_eq!(simplify(&mut n, false), Ok(()));
+        assert_eq!(n, Node::try_from("3 * (1 / 0)").unwrap());
+    }
+}
