@@ -1,0 +1,63 @@
+name: CI
+on:
+    push:
+        branches: ["main"]
+    pull_request:
+        branches: ["main"]
+    workflow_dispatch:
+
+env:
+    CARGO_TERM_COLOR: always
+    CARGO_INCREMENTAL: "0"
+    CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+# Cancel an in-progress run when a newer commit is pushed to the same ref.
+# main is excluded so a push to main never gets cancelled mid-flight.
+concurrency:
+    group: ci-${{ github.ref }}
+    cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+    fmt:
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+              with:
+                  persist-credentials: false
+            - name: Run rustfmt
+              run: cargo fmt --all -- --check
+
+    clippy:
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+              with:
+                  persist-credentials: false
+            - name: Run Clippy
+              run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+    test:
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+              with:
+                  persist-credentials: false
+            - name: Run tests
+              run: cargo test --workspace --all-features --locked -- --include-ignored
+
+    # The crates are published, so check that they build with the MSRV in
+    # the workspace Cargo.toml.
+    msrv:
+        runs-on: ubuntu-latest
+        timeout-minutes: 30
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+              with:
+                  persist-credentials: false
+            - name: Install the MSRV toolchain
+              run: rustup toolchain install 1.85 --profile minimal
+            - name: Check with the MSRV
+              run: cargo +1.85 check --workspace --all-targets --all-features --locked
