@@ -137,3 +137,65 @@ mod negation {
         simplifies_all("3x * -2", "-(6x)");
     }
 }
+
+mod like_terms {
+    use super::*;
+
+    #[test]
+    fn term_and_multiple_combine() {
+        simplifies("x + 3x", "4x");
+        simplifies("3x + x", "4x");
+        simplifies("x + x + x", "3x");
+        simplifies("3x + x + x", "5x");
+        simplifies("2x + 3x", "5x");
+    }
+
+    #[test]
+    fn differences_of_like_terms_combine() {
+        simplifies("3x - x", "2x");
+        simplifies("x - 3x", "-(2x)");
+        simplifies("5x - 2x", "3x");
+        simplifies("2x - 5x", "-(3x)");
+        simplifies("3x - 3x", "0");
+        simplifies("5x -- 2x", "7x");
+        simplifies("x - 2x", "-x");
+    }
+
+    #[test]
+    fn like_terms_in_compound_terms_combine() {
+        simplifies("2 * (a + b) + (a + b)", "3 * (a + b)");
+        simplifies("x * y + x * y", "2 * (x * y)");
+    }
+
+    #[test]
+    fn constant_offsets_combine() {
+        simplifies("x + 2 + 3", "x + 5");
+        simplifies("2 + x + 3", "x + 5");
+        simplifies("x + 2 - 5", "x - 3");
+        simplifies("x - 2 - 3", "x - 5");
+        simplifies("x - 5 + 2", "x - 3");
+        simplifies("x - 2 + 2", "x");
+        simplifies("x + 2 - 2", "x");
+    }
+
+    #[test]
+    fn constant_minus_term_combines_with_offsets() {
+        simplifies("5 - x + 2", "7 - x");
+        simplifies("5 - x - 2", "3 - x");
+        simplifies("2 - x - 5", "-(x + 3)");
+        simplifies("5 - (x + 2)", "3 - x");
+        simplifies("5 - (x - 2)", "7 - x");
+    }
+
+    #[test]
+    fn terms_cancel_in_sums_and_differences() {
+        simplifies("(a + b) - a", "b");
+        simplifies("(a + b) - b", "a");
+        simplifies("(a - b) + b", "a");
+        simplifies("b + (a - b)", "a");
+        simplifies("a - (a + b)", "-b");
+        simplifies("a - (b + a)", "-b");
+        simplifies("a - (a - b)", "b");
+        simplifies("(a - b) - a", "-b");
+    }
+}

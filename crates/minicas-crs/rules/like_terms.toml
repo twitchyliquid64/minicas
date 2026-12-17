@@ -1,0 +1,407 @@
+# Rules that combine like terms and constant offsets, and that cancel terms
+# in sums and differences.
+
+[add-with-identical-operands]
+meta = {is_simplify = true}
+match.op = '+'
+match.lhs = {not_op = 'const'}
+match.rhs = {not_op = 'const'}
+match.equal = [{l = [0], r = [1]}]
+
+tests = [
+	{from = 'a + a', to = '2a'},
+	{from = 'x * y + x * y', to = '2 * (x * y)'},
+	{from = '-a + -a', to = '2 * -a'},
+]
+no_match = ['a + b', '2 + 2', 'a + 2a']
+[add-with-identical-operands.rewrite]
+base = "2 * 1"
+replace = [
+    [[0], [1]],
+]
+
+[sub-with-identical-operands]
+meta = {is_simplify = true}
+match.op = '-'
+match.equal = [{l = [0], r = [1]}]
+
+tests = [
+    {from = 'a - a', to = '0'},
+    {from = '(x + 1) - (x + 1)', to = '0'},
+    {from = '2 - 2', to = '0'},
+]
+no_match = ['a - b', 'a - 2a']
+[sub-with-identical-operands.rewrite]
+base = "0"
+replace = []
+
+# A multiple of a term plus the term is one multiple of the term.
+[add-like-terms-coefficient-and-term]
+meta = {is_simplify = true, commutative = true}
+match.op = '+'
+match.lhs = {op = '*', lhs = {op = 'const'}}
+match.equal = [{l = [0, 1], r = [1]}]
+tests = [
+	{from = '3x + x', to = '4x'},
+	{from = 'x + 3x', to = '4x'},
+	{from = '2 * (a + b) + (a + b)', to = '3 * (a + b)'},
+	{from = '0.5 * y + y', to = '1.5 * y'},
+]
+no_match = ['3x + y', 'x * 3 + x', 'x + y * 3']
+[add-like-terms-coefficient-and-term.rewrite]
+base = "(1 + 1) * 1"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1], [1]],
+]
+fold = [[0]]
+
+# A sum of two multiples of a term is one multiple of the term.
+[add-like-terms-coefficients]
+meta = {is_simplify = true}
+match.op = '+'
+match.lhs = {op = '*', lhs = {op = 'const'}}
+match.rhs = {op = '*', lhs = {op = 'const'}}
+match.equal = [{l = [0, 1], r = [1, 1]}]
+tests = [
+	{from = '2x + 3x', to = '5x'},
+	{from = '0.5 * (x * y) + 1.5 * (x * y)', to = '2 * (x * y)'},
+]
+no_match = ['2x + 3y', 'x + 3x']
+[add-like-terms-coefficients.rewrite]
+base = "(1 + 1) * 1"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1, 0], [0, 1]],
+    [[0, 1], [1]],
+]
+fold = [[0]]
+
+# A multiple of a term minus the term is one multiple of the term.
+[sub-like-terms-coefficient-and-term]
+meta = {is_simplify = true}
+match.op = '-'
+match.lhs = {op = '*', lhs = {op = 'const'}}
+match.equal = [{l = [0, 1], r = [1]}]
+tests = [
+	{from = '3x - x', to = '2x'},
+	{from = '1.5 * y - y', to = '0.5 * y'},
+	{from = '0.5 * y - y', to = '-0.5 * y'},
+]
+no_match = ['3x - y', 'x - 3x']
+[sub-like-terms-coefficient-and-term.rewrite]
+base = "(1 - 1) * 1"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1], [1]],
+]
+fold = [[0]]
+
+# A term minus a multiple of the term is one multiple of the term.
+[sub-like-terms-term-and-coefficient]
+meta = {is_simplify = true}
+match.op = '-'
+match.rhs = {op = '*', lhs = {op = 'const'}}
+match.equal = [{l = [0], r = [1, 1]}]
+tests = [
+	{from = 'x - 3x', to = '-2 * x'},
+	{from = 'y - 0.5 * y', to = '0.5 * y'},
+	{from = '(a + b) - 2 * (a + b)', to = '-1 * (a + b)'},
+]
+no_match = ['y - 3x', '3x - x']
+[sub-like-terms-term-and-coefficient.rewrite]
+base = "(1 - 1) * 1"
+replace = [
+    [[1, 0], [0, 1]],
+    [[0], [1]],
+]
+fold = [[0]]
+
+# A difference of two multiples of a term is one multiple of the term.
+[sub-like-terms-coefficients]
+meta = {is_simplify = true}
+match.op = '-'
+match.lhs = {op = '*', lhs = {op = 'const'}}
+match.rhs = {op = '*', lhs = {op = 'const'}}
+match.equal = [{l = [0, 1], r = [1, 1]}]
+tests = [
+	{from = '5x - 2x', to = '3x'},
+	{from = '2x - 5x', to = '-3 * x'},
+	{from = '2x - 2x', to = '0 * x'},
+]
+no_match = ['5x - 2y', 'x - 2x']
+[sub-like-terms-coefficients.rewrite]
+base = "(1 - 1) * 1"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1, 0], [0, 1]],
+    [[0, 1], [1]],
+]
+fold = [[0]]
+
+# Two constant offsets of a sum combine.
+[add-offsets]
+meta = {is_simplify = true}
+match.op = '+'
+match.lhs = {op = '+', rhs = {op = 'const'}}
+match.rhs = {op = 'const'}
+tests = [
+	{from = '(x + 2) + 3', to = 'x + 5'},
+	{from = '(x * y + 0.5) + 1', to = 'x * y + 1.5'},
+]
+no_match = ['(x + y) + 3', '(x + 2) + y', '(2 + x) + 3']
+[add-offsets.rewrite]
+base = "1 + (1 + 1)"
+replace = [
+    [[0, 0], [0]],
+    [[0, 1], [1, 0]],
+    [[1], [1, 1]],
+]
+fold = [[1]]
+
+# A constant subtracted from a sum with a constant offset combines with the offset.
+[sub-offset-from-add]
+meta = {is_simplify = true}
+match.op = '-'
+match.lhs = {op = '+', rhs = {op = 'const'}}
+match.rhs = {op = 'const'}
+tests = [
+	{from = '(x + 5) - 2', to = 'x + 3'},
+	{from = '(x + 2) - 5', to = 'x + -3'},
+	{from = '(x + 2) - 2', to = 'x + 0'},
+]
+no_match = ['(x + y) - 2', '(x + 2) - y']
+[sub-offset-from-add.rewrite]
+base = "1 + (1 - 1)"
+replace = [
+    [[0, 0], [0]],
+    [[0, 1], [1, 0]],
+    [[1], [1, 1]],
+]
+fold = [[1]]
+
+# A constant added to a difference with a constant offset combines with the offset.
+[add-offset-to-sub]
+meta = {is_simplify = true}
+match.op = '+'
+match.lhs = {op = '-', rhs = {op = 'const'}}
+match.rhs = {op = 'const'}
+tests = [
+	{from = '(x - 2) + 5', to = 'x + 3'},
+	{from = '(x - 5) + 2', to = 'x + -3'},
+]
+no_match = ['(x - y) + 2', '(2 - x) + 5']
+[add-offset-to-sub.rewrite]
+base = "1 + (1 - 1)"
+replace = [
+    [[0, 0], [0]],
+    [[1], [1, 0]],
+    [[0, 1], [1, 1]],
+]
+fold = [[1]]
+
+# Two constants subtracted in turn combine.
+[sub-offsets]
+meta = {is_simplify = true}
+match.op = '-'
+match.lhs = {op = '-', rhs = {op = 'const'}}
+match.rhs = {op = 'const'}
+tests = [
+	{from = '(x - 2) - 3', to = 'x - 5'},
+	{from = '(2x - 0.5) - 1', to = '2x - 1.5'},
+]
+no_match = ['(x - y) - 3', '(2 - x) - 3']
+[sub-offsets.rewrite]
+base = "1 - (1 + 1)"
+replace = [
+    [[0, 0], [0]],
+    [[0, 1], [1, 0]],
+    [[1], [1, 1]],
+]
+fold = [[1]]
+
+# A constant added to a constant minus a term combines with the first constant.
+[add-to-constant-minus-term]
+meta = {is_simplify = true}
+match.op = '+'
+match.lhs = {op = '-', lhs = {op = 'const'}}
+match.rhs = {op = 'const'}
+tests = [
+	{from = '(5 - x) + 2', to = '7 - x'},
+]
+no_match = ['(5 - x) + y', '(x - 5) + 2']
+[add-to-constant-minus-term.rewrite]
+base = "(1 + 1) - 1"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1], [0, 1]],
+    [[0, 1], [1]],
+]
+fold = [[0]]
+
+# A constant subtracted from a constant minus a term combines with the first constant.
+[sub-from-constant-minus-term]
+meta = {is_simplify = true}
+match.op = '-'
+match.lhs = {op = '-', lhs = {op = 'const'}}
+match.rhs = {op = 'const'}
+tests = [
+	{from = '(5 - x) - 2', to = '3 - x'},
+	{from = '(2 - x) - 5', to = '-3 - x'},
+]
+no_match = ['(5 - x) - y', '(x - 5) - 2']
+[sub-from-constant-minus-term.rewrite]
+base = "(1 - 1) - 1"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1], [0, 1]],
+    [[0, 1], [1]],
+]
+fold = [[0]]
+
+# A constant minus a sum with a constant offset is a difference with one constant.
+[sub-offset-sum-from-constant]
+meta = {is_simplify = true}
+match.op = '-'
+match.lhs = {op = 'const'}
+match.rhs = {op = '+', rhs = {op = 'const'}}
+tests = [
+	{from = '5 - (x + 2)', to = '3 - x'},
+	{from = '2 - (x + 5)', to = '-3 - x'},
+]
+no_match = ['5 - (x + y)', 'x - (y + 2)']
+[sub-offset-sum-from-constant.rewrite]
+base = "(1 - 1) - 1"
+replace = [
+    [[0], [0, 0]],
+    [[1, 1], [0, 1]],
+    [[1, 0], [1]],
+]
+fold = [[0]]
+
+# A constant minus a difference with a constant offset is a difference with one constant.
+[sub-offset-difference-from-constant]
+meta = {is_simplify = true}
+match.op = '-'
+match.lhs = {op = 'const'}
+match.rhs = {op = '-', rhs = {op = 'const'}}
+tests = [
+	{from = '5 - (x - 2)', to = '7 - x'},
+]
+no_match = ['5 - (x - y)', '5 - (2 - x)']
+[sub-offset-difference-from-constant.rewrite]
+base = "(1 + 1) - 1"
+replace = [
+    [[0], [0, 0]],
+    [[1, 1], [0, 1]],
+    [[1, 0], [1]],
+]
+fold = [[0]]
+
+# A sum minus its first operand is its second operand.
+[sub-cancel-add-lhs]
+meta = {is_simplify = true}
+match.op = '-'
+match.lhs = {op = '+'}
+match.equal = [{l = [0, 0], r = [1]}]
+tests = [
+	{from = '(a + b) - a', to = 'b'},
+	{from = '(2x + y * z) - 2x', to = 'y * z'},
+]
+no_match = ['(a + b) - c', '(b + a) - a', 'a - (a + b)']
+replace.from = [0, 1]
+replace.to = []
+
+# A sum minus its second operand is its first operand.
+[sub-cancel-add-rhs]
+meta = {is_simplify = true}
+match.op = '-'
+match.lhs = {op = '+'}
+match.equal = [{l = [0, 1], r = [1]}]
+tests = [
+	{from = '(a + b) - b', to = 'a'},
+	{from = '(x + 1) - 1', to = 'x'},
+]
+no_match = ['(a + b) - c', '(a + b) - a']
+replace.from = [0, 0]
+replace.to = []
+
+# A difference plus its subtrahend is its minuend.
+[add-cancel-sub]
+meta = {is_simplify = true, commutative = true}
+match.op = '+'
+match.lhs = {op = '-'}
+match.equal = [{l = [0, 1], r = [1]}]
+tests = [
+	{from = '(a - b) + b', to = 'a'},
+	{from = 'b + (a - b)', to = 'a'},
+	{from = '(x - 2y) + 2y', to = 'x'},
+]
+no_match = ['(a - b) + a', '(a - b) + c']
+replace.from = [0, 0]
+replace.to = []
+
+# A term minus a sum with the term as first operand is the negation of the second operand.
+[sub-cancel-from-add-lhs]
+meta = {is_simplify = true}
+match.op = '-'
+match.rhs = {op = '+'}
+match.equal = [{l = [0], r = [1, 0]}]
+tests = [
+	{from = 'a - (a + b)', to = '-b'},
+	{from = 'x - (x + 1)', to = '-1'},
+]
+no_match = ['a - (b + c)', '(a + b) - a']
+[sub-cancel-from-add-lhs.rewrite]
+base = "-1"
+replace = [
+    [[1, 1], [0]],
+]
+
+# A term minus a sum with the term as second operand is the negation of the first operand.
+[sub-cancel-from-add-rhs]
+meta = {is_simplify = true}
+match.op = '-'
+match.rhs = {op = '+'}
+match.equal = [{l = [0], r = [1, 1]}]
+tests = [
+	{from = 'a - (b + a)', to = '-b'},
+	{from = 'x - (2y + x)', to = '-(2y)'},
+]
+no_match = ['a - (b + c)', 'a - (a + b)']
+[sub-cancel-from-add-rhs.rewrite]
+base = "-1"
+replace = [
+    [[1, 0], [0]],
+]
+
+# A term minus a difference with the term as minuend is the subtrahend.
+[sub-cancel-from-sub]
+meta = {is_simplify = true}
+match.op = '-'
+match.rhs = {op = '-'}
+match.equal = [{l = [0], r = [1, 0]}]
+tests = [
+	{from = 'a - (a - b)', to = 'b'},
+	{from = '2x - (2x - 1)', to = '1'},
+]
+no_match = ['a - (b - a)', 'a - (b - c)']
+replace.from = [1, 1]
+replace.to = []
+
+# A difference minus its minuend is the negation of its subtrahend.
+[sub-cancel-sub-lhs]
+meta = {is_simplify = true}
+match.op = '-'
+match.lhs = {op = '-'}
+match.equal = [{l = [0, 0], r = [1]}]
+tests = [
+	{from = '(a - b) - a', to = '-b'},
+	{from = '(x - 1) - x', to = '-1'},
+]
+no_match = ['(a - b) - b', '(a - b) - c']
+[sub-cancel-sub-lhs.rewrite]
+base = "-1"
+replace = [
+    [[0, 1], [0]],
+]
