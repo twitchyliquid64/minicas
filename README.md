@@ -67,6 +67,18 @@ assert_eq!(n, Node::try_from("10 * pow(x, 2)").unwrap());
 let mut n = Node::try_from("(a - a) / b").unwrap();
 simplify(&mut n, false).unwrap();
 assert_eq!(n, Node::try_from("0").unwrap());
+
+let mut n = Node::try_from("x + 3x - 2 + 5").unwrap();
+simplify(&mut n, false).unwrap();
+assert_eq!(n, Node::try_from("4x + 3").unwrap());
+
+let mut n = Node::try_from("pow(2x, 3) / x").unwrap();
+simplify(&mut n, false).unwrap();
+assert_eq!(n, Node::try_from("8 * pow(x, 2)").unwrap());
+
+let mut n = Node::try_from("{1 if x < x; otherwise sqrt(pow(y, 2))}").unwrap();
+simplify(&mut n, false).unwrap();
+assert_eq!(n, Node::try_from("|y|").unwrap());
 ```
 
 ### Constant folding
@@ -125,8 +137,11 @@ assert_eq!(
 
 ## Rewrite rules
 
-The rules are TOML files in `crates/minicas-crs/rules/`. The build script of
-`minicas-crs` validates each file and embeds it in the crate. Each rule has:
+The rules are TOML files in `crates/minicas-crs/rules/`, one file for each
+class of rule: identities, negation, like terms, factoring, powers, roots,
+fractions, absolute values, minimum and maximum, comparisons and piecewise
+functions. The build script of `minicas-crs` validates each file and embeds
+it in the crate. Each rule has:
 
 - `match`: the predicate that selects the node. `match.op` is the operator.
   `op = 'cmp'` matches each comparison operator.
@@ -145,6 +160,11 @@ The rules are TOML files in `crates/minicas-crs/rules/`. The build script of
   test for each rule, and the test checks each pair.
 - `no_match`: expressions that the predicate must not match. The test of the
   rule checks each expression.
+
+A further test evaluates both expressions of each `{from, to}` pair at many
+values of the variables, and requires the same values wherever `from` has a
+value. A test of random expressions also checks that `simplify` keeps the
+values of each expression.
 
 ```toml
 [elim-negation-of-negation]
