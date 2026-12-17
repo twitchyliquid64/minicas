@@ -1,4 +1,4 @@
-use num::{BigRational, FromPrimitive, ToPrimitive};
+use num::{BigRational, FromPrimitive, ToPrimitive, Zero};
 use std::fmt;
 
 /// The type of some data being computed on.
@@ -35,7 +35,7 @@ impl Ty {
 
     pub fn make_default(&self) -> TyValue {
         match self {
-            Ty::Rational => TyValue::Rational(BigRational::from_usize(0).unwrap()),
+            Ty::Rational => TyValue::Rational(BigRational::zero()),
             Ty::Bool => TyValue::Bool(false),
         }
     }
@@ -50,7 +50,7 @@ pub enum TyValue {
 
 impl Default for TyValue {
     fn default() -> Self {
-        TyValue::Rational(BigRational::from_usize(0).unwrap())
+        TyValue::Rational(BigRational::zero())
     }
 }
 
@@ -99,42 +99,81 @@ impl From<BigRational> for TyValue {
 }
 impl From<usize> for TyValue {
     fn from(input: usize) -> Self {
-        TyValue::Rational(BigRational::from_usize(input).unwrap())
+        TyValue::Rational(BigRational::from_integer(input.into()))
     }
 }
 impl From<isize> for TyValue {
     fn from(input: isize) -> Self {
-        TyValue::Rational(BigRational::from_isize(input).unwrap())
+        TyValue::Rational(BigRational::from_integer(input.into()))
     }
 }
 impl From<u32> for TyValue {
     fn from(input: u32) -> Self {
-        TyValue::Rational(BigRational::from_u32(input).unwrap())
+        TyValue::Rational(BigRational::from_integer(input.into()))
     }
 }
 impl From<i32> for TyValue {
     fn from(input: i32) -> Self {
-        TyValue::Rational(BigRational::from_i32(input).unwrap())
+        TyValue::Rational(BigRational::from_integer(input.into()))
     }
 }
 impl From<u64> for TyValue {
     fn from(input: u64) -> Self {
-        TyValue::Rational(BigRational::from_u64(input).unwrap())
+        TyValue::Rational(BigRational::from_integer(input.into()))
     }
 }
 impl From<i64> for TyValue {
     fn from(input: i64) -> Self {
-        TyValue::Rational(BigRational::from_i64(input).unwrap())
+        TyValue::Rational(BigRational::from_integer(input.into()))
     }
 }
-impl From<f32> for TyValue {
-    fn from(input: f32) -> Self {
-        TyValue::Rational(BigRational::from_f32(input).unwrap())
+/// An error from the conversion of a float that is NaN or infinite to a
+/// [TyValue].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+#[error("the number is not finite")]
+pub struct NonFiniteFloat;
+
+/// Converts a finite float to its exact rational value.
+///
+/// # Errors
+///
+/// Returns [NonFiniteFloat] if the float is NaN or infinite.
+///
+/// ```
+/// # use minicas_core::{NonFiniteFloat, TyValue};
+/// # use num::BigRational;
+/// assert_eq!(TyValue::try_from(0.5f32), Ok(BigRational::new(1.into(), 2.into()).into()));
+/// assert_eq!(TyValue::try_from(f32::NAN), Err(NonFiniteFloat));
+/// ```
+impl TryFrom<f32> for TyValue {
+    type Error = NonFiniteFloat;
+
+    fn try_from(input: f32) -> Result<Self, Self::Error> {
+        BigRational::from_f32(input)
+            .map(TyValue::Rational)
+            .ok_or(NonFiniteFloat)
     }
 }
-impl From<f64> for TyValue {
-    fn from(input: f64) -> Self {
-        TyValue::Rational(BigRational::from_f64(input).unwrap())
+
+/// Converts a finite float to its exact rational value.
+///
+/// # Errors
+///
+/// Returns [NonFiniteFloat] if the float is NaN or infinite.
+///
+/// ```
+/// # use minicas_core::{NonFiniteFloat, TyValue};
+/// # use num::BigRational;
+/// assert_eq!(TyValue::try_from(0.25), Ok(BigRational::new(1.into(), 4.into()).into()));
+/// assert_eq!(TyValue::try_from(f64::INFINITY), Err(NonFiniteFloat));
+/// ```
+impl TryFrom<f64> for TyValue {
+    type Error = NonFiniteFloat;
+
+    fn try_from(input: f64) -> Result<Self, Self::Error> {
+        BigRational::from_f64(input)
+            .map(TyValue::Rational)
+            .ok_or(NonFiniteFloat)
     }
 }
 

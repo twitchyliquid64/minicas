@@ -50,7 +50,7 @@
 
 pub mod ast;
 mod ty;
-pub use ty::{Ty, TyValue};
+pub use ty::{NonFiniteFloat, Ty, TyValue};
 
 pub mod pred;
 

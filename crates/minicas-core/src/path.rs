@@ -95,7 +95,7 @@ impl Iterator for PathIter<'_> {
                     if possible == 0 {
                         None
                     } else if (possible & 0b11) == 0b11 {
-                        todo!("support longer formats")
+                        unreachable!("stuffed_val_push never writes a step with both low bits set")
                     } else {
                         Some(((possible >> 1) & 0b11) as usize)
                     }

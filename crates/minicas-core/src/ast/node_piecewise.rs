@@ -78,7 +78,11 @@ impl Piecewise {
         ctx: &C,
     ) -> Result<IntervalIter<'_>, EvalError> {
         for (e, cond) in self.r#if.iter() {
-            match cond.eval_interval(ctx)?.next().unwrap() {
+            match cond
+                .eval_interval(ctx)?
+                .next()
+                .expect("an interval evaluation gives at least one interval")
+            {
                 Ok((TyValue::Bool(true), _)) => {
                     return e.eval_interval(ctx);
                 }

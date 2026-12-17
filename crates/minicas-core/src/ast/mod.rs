@@ -70,6 +70,10 @@ pub enum EvalError {
     /// A value is too large to represent.
     #[error("the value is too large to represent")]
     Overflow,
+    /// The operation has no interval evaluation for its operands, for
+    /// example a power with an exponent that is not a constant integer.
+    #[error("the operation has no interval evaluation for these operands")]
+    UnsupportedInterval,
 }
 
 /// An error when text cannot be parsed as an expression.

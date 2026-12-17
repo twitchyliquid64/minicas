@@ -481,199 +481,13 @@ impl Binary {
                 .collect::<Result<Vec<_>, _>>()?,
         );
 
-        use BinaryOp::*;
-        Ok(Box::new(l.into_iter().cartesian_product(r).map(
-            |(l, r)| {
-                match (self.op, l, r) {
-                    (
-                        Add,
-                        (TyValue::Rational(l_min), TyValue::Rational(l_max)),
-                        (TyValue::Rational(r_min), TyValue::Rational(r_max)),
-                    ) => Ok((
-                        TyValue::Rational(l_min + r_min),
-                        TyValue::Rational(l_max + r_max),
-                    )),
-                    (
-                        Sub,
-                        (TyValue::Rational(l_min), TyValue::Rational(l_max)),
-                        (TyValue::Rational(r_min), TyValue::Rational(r_max)),
-                    ) => Ok((
-                        TyValue::Rational(l_min - r_max),
-                        TyValue::Rational(l_max - r_min),
-                    )),
-                    (
-                        Mul,
-                        (TyValue::Rational(l1), TyValue::Rational(l2)),
-                        (TyValue::Rational(r1), TyValue::Rational(r2)),
-                    ) => Ok((
-                        TyValue::Rational(
-                            (l1.clone() * r1.clone())
-                                .min(l1.clone() * r2.clone())
-                                .min(l2.clone() * r1.clone())
-                                .min(l2.clone() * r2.clone()),
-                        ),
-                        TyValue::Rational(
-                            (l1.clone() * r1.clone())
-                                .max(l1.clone() * r2.clone())
-                                .max(l2.clone() * r1.clone())
-                                .max(l2.clone() * r2.clone()),
-                        ),
-                    )),
-
-                    (
-                        Div,
-                        (TyValue::Rational(l1), TyValue::Rational(l2)),
-                        (TyValue::Rational(r1), TyValue::Rational(r2)),
-                    ) => {
-                        let zero = BigRational::from_integer(0.into());
-                        // If denominator includes zero
-                        if r1 <= zero && r2 >= zero {
-                            if r1 == zero && r2 == zero {
-                                return Err(EvalError::DivByZero);
-                            }
-
-                            if l1 == zero && l2 == zero {
-                                return Ok((zero.clone().into(), zero.into()));
-                            }
-                            return Err(EvalError::UnboundedInterval);
-                        }
-
-                        let (a, b) = (l1, l2);
-                        let (c, d) = (r1, r2);
-
-                        // Case 1: [a,b] with a ≥ 0 and [c,d] with c > 0
-                        if a >= zero && c > zero {
-                            return Ok(((a / d).into(), (b / c).into()));
-                        }
-
-                        // Case 2: [a,b] with a ≥ 0 and [c,d] with d < 0
-                        if a >= zero && d < zero {
-                            return Ok(((b / d).into(), (a / c).into()));
-                        }
-
-                        // Case 3: [a,b] with b ≤ 0 and [c,d] with c > 0
-                        if b <= zero && c > zero {
-                            return Ok(((a / c).into(), (b / d).into()));
-                        }
-
-                        // Case 4: [a,b] with b ≤ 0 and [c,d] with d < 0
-                        if b <= zero && d < zero {
-                            return Ok(((b / c).into(), (a / d).into()));
-                        }
-
-                        // Case 5: [a,b] with a < 0 < b and [c,d] with c > 0
-                        if a < zero && b > zero && c > zero {
-                            return Ok(((a / c.clone()).into(), (b / c).into()));
-                        }
-
-                        // Case 6: [a,b] with a < 0 < b and [c,d] with d < 0
-                        if a < zero && b > zero && d < zero {
-                            return Ok(((b / d.clone()).into(), (a / d).into()));
-                        }
-
-                        unreachable!();
-                    }
-
-                    (
-                        Min,
-                        (TyValue::Rational(l_min), TyValue::Rational(l_max)),
-                        (TyValue::Rational(r_min), TyValue::Rational(r_max)),
-                    ) => Ok((
-                        TyValue::Rational(l_min.min(r_min)),
-                        TyValue::Rational(l_max.min(r_max)),
-                    )),
-                    (
-                        Max,
-                        (TyValue::Rational(l_min), TyValue::Rational(l_max)),
-                        (TyValue::Rational(r_min), TyValue::Rational(r_max)),
-                    ) => Ok((
-                        TyValue::Rational(l_min.max(r_min)),
-                        TyValue::Rational(l_max.max(r_max)),
-                    )),
-
-                    // HACK: Supports pow(x, 2), but eventually should support all exponents.
-                    (
-                        Pow,
-                        (TyValue::Rational(l_min), TyValue::Rational(l_max)),
-                        (TyValue::Rational(r_min), TyValue::Rational(r_max)),
-                    ) => {
-                        let two = BigRational::from_integer(2.into());
-
-                        if r_min == two && r_max == two {
-                            use num::traits::Pow;
-                            let (p1, p2): (BigRational, BigRational) = (l_min.pow(2), l_max.pow(2));
-                            return Ok((
-                                TyValue::Rational(p1.clone().min(p2.clone())),
-                                TyValue::Rational(p1.max(p2)),
-                            ));
-                        }
-                        todo!();
-                    }
-                    // HACK: Supports root(x, 2), but eventually should support all roots.
-                    (
-                        Root,
-                        (TyValue::Rational(l_min), TyValue::Rational(l_max)),
-                        (TyValue::Rational(r_min), TyValue::Rational(r_max)),
-                    ) => {
-                        let two = BigRational::from_integer(2.into());
-
-                        if r_min == two && r_max == two {
-                            use num::ToPrimitive;
-                            let p1 = l_min.to_f64().unwrap().powf(2.0f64.recip());
-                            let p2 = l_max.to_f64().unwrap().powf(2.0f64.recip());
-
-                            return Ok((p1.into(), p2.into()));
-                        }
-                        todo!();
-                    }
-
-                    (
-                        Cmp(CmpOp::LessThan(include_eq)),
-                        (TyValue::Rational(l_min), TyValue::Rational(l_max)),
-                        (TyValue::Rational(r_min), TyValue::Rational(r_max)),
-                    ) => {
-                        if l_max > r_min && l_min < r_max {
-                            // Some overlap, comparison cannot be determined
-                            return Err(EvalError::IndeterminatePredicate);
-                        }
-                        let res = if include_eq {
-                            l_max < r_min
-                        } else {
-                            l_max <= r_min
-                        };
-                        Ok((res.into(), res.into()))
-                    }
-                    (
-                        Cmp(CmpOp::GreaterThan(include_eq)),
-                        (TyValue::Rational(l_min), TyValue::Rational(l_max)),
-                        (TyValue::Rational(r_min), TyValue::Rational(r_max)),
-                    ) => {
-                        if l_max > r_min && l_min < r_max {
-                            // Some overlap, comparison cannot be determined
-                            return Err(EvalError::IndeterminatePredicate);
-                        }
-                        let res = if include_eq {
-                            l_max > r_min
-                        } else {
-                            l_max >= r_min
-                        };
-                        Ok((res.into(), res.into()))
-                    }
-                    (
-                        Cmp(CmpOp::Equals),
-                        (TyValue::Rational(l_min), TyValue::Rational(l_max)),
-                        (TyValue::Rational(r_min), TyValue::Rational(r_max)),
-                    ) => {
-                        if l_max > r_min && l_min < r_max {
-                            // Some overlap, comparison cannot be determined
-                            return Err(EvalError::IndeterminatePredicate);
-                        }
-                        let res = l_max == r_min;
-                        Ok((res.into(), res.into()))
-                    }
-
-                    _ => todo!(),
-                }
+        Ok(Box::new(l.into_iter().cartesian_product(r).flat_map(
+            move |(l, r)| match self.op {
+                BinaryOp::PlusOrMinus => vec![
+                    interval_op(BinaryOp::Add, l.clone(), r.clone()),
+                    interval_op(BinaryOp::Sub, l, r),
+                ],
+                op => vec![interval_op(op, l, r)],
             },
         )))
     }
@@ -743,6 +557,230 @@ impl Binary {
 impl fmt::Display for Binary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.pretty_str(None))
+    }
+}
+
+/// Returns the interval of `op` applied to two intervals.
+///
+/// # Errors
+///
+/// Returns an [EvalError] if the result has no value for some operands in
+/// the intervals, if a comparison is true for only part of the intervals,
+/// or if the operation has no interval evaluation for the operands.
+fn interval_op(
+    op: BinaryOp,
+    l: (TyValue, TyValue),
+    r: (TyValue, TyValue),
+) -> Result<(TyValue, TyValue), EvalError> {
+    use BinaryOp::*;
+    use num::Signed;
+    match (op, l, r) {
+        (
+            Add,
+            (TyValue::Rational(l_min), TyValue::Rational(l_max)),
+            (TyValue::Rational(r_min), TyValue::Rational(r_max)),
+        ) => Ok((
+            TyValue::Rational(l_min + r_min),
+            TyValue::Rational(l_max + r_max),
+        )),
+        (
+            Sub,
+            (TyValue::Rational(l_min), TyValue::Rational(l_max)),
+            (TyValue::Rational(r_min), TyValue::Rational(r_max)),
+        ) => Ok((
+            TyValue::Rational(l_min - r_max),
+            TyValue::Rational(l_max - r_min),
+        )),
+        (
+            Mul,
+            (TyValue::Rational(l1), TyValue::Rational(l2)),
+            (TyValue::Rational(r1), TyValue::Rational(r2)),
+        ) => Ok((
+            TyValue::Rational(
+                (l1.clone() * r1.clone())
+                    .min(l1.clone() * r2.clone())
+                    .min(l2.clone() * r1.clone())
+                    .min(l2.clone() * r2.clone()),
+            ),
+            TyValue::Rational(
+                (l1.clone() * r1.clone())
+                    .max(l1.clone() * r2.clone())
+                    .max(l2.clone() * r1.clone())
+                    .max(l2.clone() * r2.clone()),
+            ),
+        )),
+
+        (
+            Div,
+            (TyValue::Rational(l1), TyValue::Rational(l2)),
+            (TyValue::Rational(r1), TyValue::Rational(r2)),
+        ) => {
+            let zero = BigRational::from_integer(0.into());
+            // If denominator includes zero
+            if r1 <= zero && r2 >= zero {
+                if r1 == zero && r2 == zero {
+                    return Err(EvalError::DivByZero);
+                }
+
+                if l1 == zero && l2 == zero {
+                    return Ok((zero.clone().into(), zero.into()));
+                }
+                return Err(EvalError::UnboundedInterval);
+            }
+
+            let (a, b) = (l1, l2);
+            let (c, d) = (r1, r2);
+
+            // Case 1: [a,b] with a ≥ 0 and [c,d] with c > 0
+            if a >= zero && c > zero {
+                return Ok(((a / d).into(), (b / c).into()));
+            }
+
+            // Case 2: [a,b] with a ≥ 0 and [c,d] with d < 0
+            if a >= zero && d < zero {
+                return Ok(((b / d).into(), (a / c).into()));
+            }
+
+            // Case 3: [a,b] with b ≤ 0 and [c,d] with c > 0
+            if b <= zero && c > zero {
+                return Ok(((a / c).into(), (b / d).into()));
+            }
+
+            // Case 4: [a,b] with b ≤ 0 and [c,d] with d < 0
+            if b <= zero && d < zero {
+                return Ok(((b / c).into(), (a / d).into()));
+            }
+
+            // Case 5: [a,b] with a < 0 < b and [c,d] with c > 0
+            if a < zero && b > zero && c > zero {
+                return Ok(((a / c.clone()).into(), (b / c).into()));
+            }
+
+            // Case 6: [a,b] with a < 0 < b and [c,d] with d < 0
+            if a < zero && b > zero && d < zero {
+                return Ok(((b / d.clone()).into(), (a / d).into()));
+            }
+
+            unreachable!();
+        }
+
+        (
+            Min,
+            (TyValue::Rational(l_min), TyValue::Rational(l_max)),
+            (TyValue::Rational(r_min), TyValue::Rational(r_max)),
+        ) => Ok((
+            TyValue::Rational(l_min.min(r_min)),
+            TyValue::Rational(l_max.min(r_max)),
+        )),
+        (
+            Max,
+            (TyValue::Rational(l_min), TyValue::Rational(l_max)),
+            (TyValue::Rational(r_min), TyValue::Rational(r_max)),
+        ) => Ok((
+            TyValue::Rational(l_min.max(r_min)),
+            TyValue::Rational(l_max.max(r_max)),
+        )),
+
+        (
+            Pow,
+            (TyValue::Rational(l_min), TyValue::Rational(l_max)),
+            (TyValue::Rational(r_min), TyValue::Rational(r_max)),
+        ) if r_min == r_max && r_min.is_integer() => {
+            interval_pow(l_min, l_max, &r_min.to_integer())
+        }
+        (
+            Root,
+            (TyValue::Rational(l_min), TyValue::Rational(l_max)),
+            (TyValue::Rational(r_min), TyValue::Rational(r_max)),
+        ) if r_min == r_max && r_min.is_integer() && r_min.is_positive() => {
+            // A root with a positive index increases with its
+            // operand, so the bounds of the operand give the
+            // bounds of the result.
+            let index = r_min.to_integer();
+            Ok((
+                TyValue::Rational(real_root(&l_min, &index)?),
+                TyValue::Rational(real_root(&l_max, &index)?),
+            ))
+        }
+
+        (
+            Cmp(op),
+            (TyValue::Rational(l_min), TyValue::Rational(l_max)),
+            (TyValue::Rational(r_min), TyValue::Rational(r_max)),
+        ) => interval_cmp(op, (&l_min, &l_max), (&r_min, &r_max))
+            .map(|result| (result.into(), result.into())),
+
+        _ => Err(EvalError::UnsupportedInterval),
+    }
+}
+
+/// Returns the interval of `pow(x, exponent)` for `x` in the interval from
+/// `min` to `max`.
+///
+/// # Errors
+///
+/// Returns [EvalError::DivByZero] if the exponent is negative and the
+/// interval contains zero.
+fn interval_pow(
+    min: BigRational,
+    max: BigRational,
+    exponent: &BigInt,
+) -> Result<(TyValue, TyValue), EvalError> {
+    use num::traits::Pow;
+    use num::{Integer, One, Signed, Zero};
+    if exponent.is_zero() {
+        return Ok((BigRational::one().into(), BigRational::one().into()));
+    }
+    let contains_zero = !min.is_positive() && !max.is_negative();
+    if exponent.is_negative() && contains_zero {
+        return Err(EvalError::DivByZero);
+    }
+    let magnitude = exponent.magnitude();
+    let (low, high) = (Pow::pow(&min, magnitude), Pow::pow(&max, magnitude));
+    // An even power has its minimum at zero if the interval contains zero.
+    // Otherwise the power is monotonic on the interval.
+    let (low, high) = match (magnitude.is_even(), contains_zero) {
+        (true, true) => (BigRational::zero(), low.max(high)),
+        _ => (low.clone().min(high.clone()), low.max(high)),
+    };
+    // A negative exponent gives the reciprocal. The interval does not
+    // contain zero, so the reciprocal reverses the order of the bounds.
+    Ok(if exponent.is_negative() {
+        (
+            TyValue::Rational(high.recip()),
+            TyValue::Rational(low.recip()),
+        )
+    } else {
+        (TyValue::Rational(low), TyValue::Rational(high))
+    })
+}
+
+/// Returns the result of a comparison of each value in the interval `l`
+/// with each value in the interval `r`.
+///
+/// # Errors
+///
+/// Returns [EvalError::IndeterminatePredicate] if the comparison is true for
+/// some values in the intervals and false for other values.
+fn interval_cmp(
+    op: CmpOp,
+    (l_min, l_max): (&BigRational, &BigRational),
+    (r_min, r_max): (&BigRational, &BigRational),
+) -> Result<bool, EvalError> {
+    let (always, never) = match op {
+        CmpOp::LessThan(false) => (l_max < r_min, l_min >= r_max),
+        CmpOp::LessThan(true) => (l_max <= r_min, l_min > r_max),
+        CmpOp::GreaterThan(false) => (l_min > r_max, l_max <= r_min),
+        CmpOp::GreaterThan(true) => (l_min >= r_max, l_max < r_min),
+        CmpOp::Equals => (
+            l_min == l_max && r_min == r_max && l_min == r_min,
+            l_max < r_min || l_min > r_max,
+        ),
+    };
+    match (always, never) {
+        (true, _) => Ok(true),
+        (false, true) => Ok(false),
+        (false, false) => Err(EvalError::IndeterminatePredicate),
     }
 }
 
@@ -855,6 +893,110 @@ mod tests {
         );
     }
 
+    /// Returns the intervals of the expression for the intervals of the
+    /// variables.
+    fn intervals(
+        expression: &str,
+        ctx: &[(&str, (i32, i32))],
+    ) -> Result<Vec<(TyValue, TyValue)>, EvalError> {
+        let ctx: Vec<(&str, (TyValue, TyValue))> = ctx
+            .iter()
+            .map(|(name, (low, high))| (*name, ((*low).into(), (*high).into())))
+            .collect();
+        crate::ast::Node::try_from(expression)
+            .unwrap()
+            .eval_interval(&ctx)?
+            .collect()
+    }
+
+    /// Returns the interval from `low` to `high`.
+    fn interval(low: i32, high: i32) -> (TyValue, TyValue) {
+        (low.into(), high.into())
+    }
+
+    #[test]
+    fn even_power_of_interval_with_zero_starts_at_zero() {
+        assert_eq!(
+            intervals("pow(x, 2)", &[("x", (-1, 2))]),
+            Ok(vec![interval(0, 4)])
+        );
+        assert_eq!(
+            intervals("pow(x, 2)", &[("x", (-3, -2))]),
+            Ok(vec![interval(4, 9)])
+        );
+        assert_eq!(
+            intervals("pow(x, 4)", &[("x", (-2, 1))]),
+            Ok(vec![interval(0, 16)])
+        );
+    }
+
+    #[test]
+    fn odd_and_negative_powers_of_intervals() {
+        assert_eq!(
+            intervals("pow(x, 3)", &[("x", (-2, 1))]),
+            Ok(vec![interval(-8, 1)])
+        );
+        assert_eq!(
+            intervals("pow(x, 0)", &[("x", (-2, 1))]),
+            Ok(vec![interval(1, 1)])
+        );
+        assert_eq!(
+            intervals("pow(x, -1)", &[("x", (2, 4))]),
+            Ok(vec![(
+                TyValue::try_from(0.25).unwrap(),
+                TyValue::try_from(0.5).unwrap()
+            )])
+        );
+        assert_eq!(
+            intervals("pow(x, -1)", &[("x", (-1, 1))]),
+            Err(EvalError::DivByZero)
+        );
+        assert_eq!(
+            intervals("pow(x, y)", &[("x", (1, 2)), ("y", (1, 2))]),
+            Err(EvalError::UnsupportedInterval)
+        );
+    }
+
+    #[test]
+    fn roots_of_intervals_are_exact() {
+        assert_eq!(
+            intervals("sqrt(x)", &[("x", (4, 9))]),
+            Ok(vec![interval(2, 3)])
+        );
+        assert_eq!(
+            intervals("root(x, 3)", &[("x", (-8, 27))]),
+            Ok(vec![interval(-2, 3)])
+        );
+        assert_eq!(
+            intervals("sqrt(x)", &[("x", (-1, 4))]),
+            Err(EvalError::NoRealValue)
+        );
+    }
+
+    #[test]
+    fn comparisons_of_intervals() {
+        let both = |e: &str| intervals(e, &[("x", (1, 2)), ("y", (2, 3))]);
+        let t = Ok(vec![(true.into(), true.into())]);
+        let f = Ok(vec![(false.into(), false.into())]);
+        assert_eq!(both("x <= y"), t);
+        assert_eq!(both("x > y"), f);
+        assert_eq!(both("x < y"), Err(EvalError::IndeterminatePredicate));
+        assert_eq!(both("x >= y"), Err(EvalError::IndeterminatePredicate));
+        assert_eq!(both("x == y"), Err(EvalError::IndeterminatePredicate));
+        assert_eq!(intervals("x < 3", &[("x", (1, 2))]), t);
+        assert_eq!(intervals("x == 3", &[("x", (1, 2))]), f);
+        assert_eq!(intervals("x == 3", &[("x", (3, 3))]), t);
+        assert_eq!(intervals("x >= 3", &[("x", (3, 4))]), t);
+    }
+
+    #[test]
+    fn plus_or_minus_of_intervals_gives_two_intervals() {
+        assert_eq!(
+            intervals("x ± 1", &[("x", (1, 2))]),
+            Ok(vec![interval(2, 3), interval(0, 1)])
+        );
+    }
+
     #[test]
     fn interval_eval() {
         use crate::ast::Node;
@@ -916,7 +1058,10 @@ mod tests {
                 ])
                 .unwrap()
                 .collect::<Result<Vec<_>, _>>(),
-            Ok(vec![(0.25.into(), 1.5.into())]),
+            Ok(vec![(
+                TyValue::try_from(0.25).unwrap(),
+                TyValue::try_from(1.5).unwrap()
+            )]),
         );
 
         assert_eq!(
@@ -956,7 +1101,8 @@ mod tests {
                 ])
                 .unwrap()
                 .collect::<Result<Vec<_>, _>>(),
-            Ok(vec![(false.into(), false.into())]),
+            // `a <= b` is true for a = b = 4 and false for other values.
+            Err(EvalError::IndeterminatePredicate),
         );
         assert_eq!(
             Node::try_from("a == b")
@@ -967,7 +1113,8 @@ mod tests {
                 ])
                 .unwrap()
                 .collect::<Result<Vec<_>, _>>(),
-            Ok(vec![(false.into(), false.into())]),
+            // `a == b` is true for a = b = 4 and false for other values.
+            Err(EvalError::IndeterminatePredicate),
         );
     }
 }

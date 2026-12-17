@@ -104,7 +104,7 @@ impl ValueClass {
     /// # use minicas_core::pred::ValueClass;
     /// # use minicas_core::TyValue;
     /// assert!(ValueClass::Negative.contains(&TyValue::from(-2)));
-    /// assert!(!ValueClass::Integer.contains(&TyValue::from(0.5)));
+    /// assert!(!ValueClass::Integer.contains(&TyValue::try_from(0.5).unwrap()));
     /// assert!(!ValueClass::NonZero.contains(&TyValue::from(true)));
     /// ```
     pub fn contains(&self, v: &TyValue) -> bool {
@@ -577,7 +577,7 @@ mod tests {
         );
         assert!(
             !Predicate {
-                const_value: Some(TyValue::from(3.5)),
+                const_value: Some(TyValue::try_from(3.5).unwrap()),
                 ..Default::default()
             }
             .matches(&Node::try_from("3.5 + 2").unwrap()),

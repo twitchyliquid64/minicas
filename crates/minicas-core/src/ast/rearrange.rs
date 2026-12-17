@@ -227,18 +227,16 @@ fn raise_for(n: &Node, target: &Node) -> Result<Option<Vec<ReverseOp>>, RaiseErr
                 (Some(_), Some(_)) => Err(RaiseError::BothTermsNotSupported),
                 (None, None) | (_, Some(_)) => Ok(None),
                 (Some(mut ops), _) => {
-                    use num::ToPrimitive;
-                    ops.push(ReverseOp::Root(
-                        rhs.as_ref().clone(),
-                        match &**rhs {
-                            Node::Const(Const(TyValue::Rational(v))) => {
-                                let v = v % num::BigRational::from_integer(2.into());
-                                v.to_usize().unwrap() == 0
-                            }
-                            // By default, do not assume the base is even
-                            _ => false,
-                        },
-                    ));
+                    use num::Integer;
+                    // The inverse of an even power has two roots, `±`.
+                    // An exponent that is not a constant even integer has
+                    // one root.
+                    let even = matches!(
+                        &**rhs,
+                        Node::Const(Const(TyValue::Rational(v)))
+                            if v.is_integer() && v.to_integer().is_even()
+                    );
+                    ops.push(ReverseOp::Root(rhs.as_ref().clone(), even));
                     Ok(Some(ops))
                 }
             }
