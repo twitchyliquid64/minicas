@@ -1,0 +1,125 @@
+# Rules for roots.
+
+# An even root of an even power is the absolute value: sqrt(pow(-3, 2)) is 3.
+[elim-root-of-even-pow]
+meta = {is_simplify = true}
+match.op = 'root'
+match.lhs = {op = 'pow'}
+match.rhs = {is = 'even'}
+match.equal = [{l = [1], r = [0, 1]}]
+tests = [
+    {from = 'sqrt(pow(a, 2))', to = 'abs(a)'},
+    {from = 'root(pow(b, 4), 4)', to = 'abs(b)'},
+    {from = 'sqrt(pow(x + 1, 2))', to = 'abs(x + 1)'},
+    {from = 'root(pow(a, -2), -2)', to = 'abs(a)'},
+]
+no_match = [
+    'root(pow(b, 3), 3)',
+    'root(pow(b, 2), 4)',
+    'root(pow(b, n), n)',
+    'root(pow(b, 2x + 1), 2x + 1)',
+]
+[elim-root-of-even-pow.rewrite]
+base = "abs(1)"
+replace = [
+    [[0, 0], [0]],
+]
+
+# An odd root of an odd power is the operand: root(pow(-2, 3), 3) is -2.
+[elim-root-of-odd-pow]
+meta = {is_simplify = true}
+match.op = 'root'
+match.lhs = {op = 'pow'}
+match.rhs = {is = 'odd'}
+match.equal = [{l = [1], r = [0, 1]}]
+replace.from = [0, 0]
+replace.to = []
+tests = [
+    {from = 'root(pow(a, 3), 3)', to = 'a'},
+    {from = 'root(pow(x - 1, 5), 5)', to = 'x - 1'},
+    {from = 'root(pow(a, -1), -1)', to = 'a'},
+]
+no_match = [
+    'sqrt(pow(b, 2))',
+    'root(pow(b, 3), 5)',
+    'root(pow(b, n), n)',
+    'root(pow(b, 2x + 1), 2x + 1)',
+]
+
+[elim-root-index-1]
+meta = {is_simplify = true}
+match.op = 'root'
+match.rhs = {const = '1'}
+tests = [
+	{from = 'root(x, 1)', to = 'x'},
+	{from = 'root(x + y, 1)', to = 'x + y'},
+]
+no_match = ['root(x, 2)', 'root(1, x)']
+replace.from = [0]
+replace.to = []
+
+# A root of one is one.
+[root-of-one]
+meta = {is_simplify = true}
+match.op = 'root'
+match.lhs = {const = '1'}
+tests = [
+	{from = 'sqrt(1)', to = '1'},
+	{from = 'root(1, n)', to = '1'},
+	{from = 'root(1, -3)', to = '1'},
+]
+no_match = ['root(2, n)', 'root(n, 1)']
+[root-of-one.rewrite]
+base = "1"
+replace = []
+
+# A root of zero with a positive index is zero.
+[root-of-zero]
+meta = {is_simplify = true}
+match.op = 'root'
+match.lhs = {const = '0'}
+match.rhs = {is = 'positive'}
+tests = [
+	{from = 'sqrt(0)', to = '0'},
+	{from = 'root(0, 3)', to = '0'},
+]
+no_match = ['root(0, -2)', 'root(0, n)', 'root(0, 0)']
+replace.from = [0]
+replace.to = []
+
+# A root raised to the power of its index is the operand of the root. Where
+# the root is defined, this is true for each index.
+[pow-of-root]
+meta = {is_simplify = true}
+match.op = 'pow'
+match.lhs = {op = 'root'}
+match.equal = [{l = [0, 1], r = [1]}]
+tests = [
+	{from = 'pow(sqrt(x), 2)', to = 'x'},
+	{from = 'pow(root(x, 3), 3)', to = 'x'},
+	{from = 'pow(root(x + 1, n), n)', to = 'x + 1'},
+	{from = 'pow(root(x, -2), -2)', to = 'x'},
+]
+no_match = ['pow(sqrt(x), 3)', 'pow(root(x, 3), 2)']
+replace.from = [0, 0]
+replace.to = []
+
+# A root of a root is one root with the product of the indices.
+[root-of-root]
+meta = {is_simplify = true}
+match.op = 'root'
+match.lhs = {op = 'root'}
+tests = [
+	{from = 'root(sqrt(x), 3)', to = 'root(x, 6)'},
+	{from = 'sqrt(sqrt(x))', to = 'root(x, 4)'},
+	{from = 'root(root(x, m), n)', to = 'root(x, m * n)'},
+]
+no_match = ['sqrt(x)', 'root(2, sqrt(x))']
+[root-of-root.rewrite]
+base = "root(1, 1 * 1)"
+replace = [
+    [[0, 0], [0]],
+    [[0, 1], [1, 0]],
+    [[1], [1, 1]],
+]
+fold = [[1]]

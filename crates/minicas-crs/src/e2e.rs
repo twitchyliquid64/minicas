@@ -403,3 +403,35 @@ mod abs {
         simplifies("root(pow(x, 3), 3)", "x");
     }
 }
+
+mod roots {
+    use super::*;
+
+    #[test]
+    fn root_identities() {
+        simplifies("root(x, 1)", "x");
+        simplifies("sqrt(1)", "1");
+        simplifies("sqrt(0)", "0");
+        simplifies("root(0, 3)", "0");
+    }
+
+    #[test]
+    fn power_of_root_is_operand() {
+        simplifies("pow(sqrt(x), 2)", "x");
+        simplifies("sqrt(x) * sqrt(x)", "x");
+        simplifies("pow(root(x, 3), 3)", "x");
+    }
+
+    #[test]
+    fn root_of_root_is_one_root() {
+        simplifies("sqrt(sqrt(x))", "root(x, 4)");
+        simplifies("root(sqrt(x), 3)", "root(x, 6)");
+    }
+
+    #[test]
+    fn root_of_power_with_same_index() {
+        simplifies("root(pow(x, 4), 4)", "|x|");
+        simplifies("root(pow(x, 5), 5)", "x");
+        simplifies("root(pow(x, n), n)", "root(pow(x, n), n)");
+    }
+}
