@@ -1,6 +1,6 @@
 /// A compact representation of the path to take through an AST to
 /// reach a certain node.
-#[derive(Debug, Clone, Eq, Hash)]
+#[derive(Debug, Clone, Eq)]
 pub enum Path {
     Opt(u64, usize),
     Vec(Vec<usize>),
@@ -18,6 +18,15 @@ impl PartialEq for Path {
     }
 }
 
+// Equality compares the steps, not the representation. `Opt` and `Vec` can
+// hold the same path, so the hash must also use only the steps.
+impl std::hash::Hash for Path {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.iter().for_each(|step| step.hash(state));
+        self.iter().count().hash(state);
+    }
+}
+
 impl From<Vec<usize>> for Path {
     fn from(v: Vec<usize>) -> Path {
         let mut out = Path::default();
@@ -28,9 +37,9 @@ impl From<Vec<usize>> for Path {
     }
 }
 
-impl Into<Vec<usize>> for Path {
-    fn into(self: Self) -> Vec<usize> {
-        self.iter().collect()
+impl From<Path> for Vec<usize> {
+    fn from(val: Path) -> Self {
+        val.iter().collect()
     }
 }
 
@@ -170,5 +179,18 @@ mod tests {
         assert_eq!(path.iter().collect::<Vec<_>>(), vec![0, 3, 0, 88]);
         path.push(1);
         assert_eq!(path.iter().collect::<Vec<_>>(), vec![0, 3, 0, 88, 1]);
+    }
+
+    #[test]
+    fn equal_paths_have_equal_hashes() {
+        use std::collections::HashSet;
+
+        let compact = Path::from(vec![0, 3]);
+        let expanded = Path::Vec(vec![0, 3]);
+        assert!(matches!(compact, Path::Opt(..)));
+        assert_eq!(compact, expanded);
+
+        let set: HashSet<Path> = [compact, expanded].into_iter().collect();
+        assert_eq!(set.len(), 1);
     }
 }
