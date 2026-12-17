@@ -1,0 +1,222 @@
+# Rules for minimum and maximum.
+
+# The maximum of a term and itself is the term.
+[max-idempotent]
+meta = {is_simplify = true}
+match.op = 'max'
+match.equal = [{l = [0], r = [1]}]
+tests = [
+	{from = 'max(a, a)', to = 'a'},
+	{from = 'max(x + 1, x + 1)', to = 'x + 1'},
+]
+no_match = ['max(a, b)', 'max(a, -a)']
+replace.from = [0]
+replace.to = []
+
+# The minimum of a term and itself is the term.
+[min-idempotent]
+meta = {is_simplify = true}
+match.op = 'min'
+match.equal = [{l = [0], r = [1]}]
+tests = [
+	{from = 'min(a, a)', to = 'a'},
+	{from = 'min(x + 1, x + 1)', to = 'x + 1'},
+]
+no_match = ['min(a, b)', 'min(a, -a)']
+replace.from = [0]
+replace.to = []
+
+# The maximum of a term and a minimum that has the term as first operand is the
+# term.
+[max-absorbs-min-lhs]
+meta = {is_simplify = true, commutative = true}
+match.op = 'max'
+match.rhs = {op = 'min'}
+match.equal = [{l = [0], r = [1, 0]}]
+tests = [
+	{from = 'max(a, min(a, b))', to = 'a'},
+	{from = 'max(min(a, b), a)', to = 'a'},
+]
+no_match = ['max(a, min(b, c))', 'max(a, max(a, b))']
+replace.from = [0]
+replace.to = []
+
+# The maximum of a term and a minimum that has the term as second operand is the
+# term.
+[max-absorbs-min-rhs]
+meta = {is_simplify = true, commutative = true}
+match.op = 'max'
+match.rhs = {op = 'min'}
+match.equal = [{l = [0], r = [1, 1]}]
+tests = [
+	{from = 'max(a, min(b, a))', to = 'a'},
+	{from = 'max(min(b, a), a)', to = 'a'},
+]
+no_match = ['max(a, min(b, c))', 'max(a, min(a, b) + 1)']
+replace.from = [0]
+replace.to = []
+
+# A maximum that contains the first operand of an inner maximum again is the
+# inner maximum.
+[max-nested-duplicate-lhs]
+meta = {is_simplify = true, commutative = true}
+match.op = 'max'
+match.lhs = {op = 'max'}
+match.equal = [{l = [0, 0], r = [1]}]
+tests = [
+	{from = 'max(max(a, b), a)', to = 'max(a, b)'},
+	{from = 'max(a, max(a, b))', to = 'max(a, b)'},
+]
+no_match = ['max(max(a, b), c)', 'max(min(a, b), a)']
+replace.from = [0]
+replace.to = []
+
+# A maximum that contains the second operand of an inner maximum again is the
+# inner maximum.
+[max-nested-duplicate-rhs]
+meta = {is_simplify = true, commutative = true}
+match.op = 'max'
+match.lhs = {op = 'max'}
+match.equal = [{l = [0, 1], r = [1]}]
+tests = [
+	{from = 'max(max(a, b), b)', to = 'max(a, b)'},
+	{from = 'max(b, max(a, b))', to = 'max(a, b)'},
+]
+no_match = ['max(max(a, b), c)', 'max(min(a, b), b)']
+replace.from = [0]
+replace.to = []
+
+# The minimum of a term and a maximum that has the term as first operand is the
+# term.
+[min-absorbs-max-lhs]
+meta = {is_simplify = true, commutative = true}
+match.op = 'min'
+match.rhs = {op = 'max'}
+match.equal = [{l = [0], r = [1, 0]}]
+tests = [
+	{from = 'min(a, max(a, b))', to = 'a'},
+	{from = 'min(max(a, b), a)', to = 'a'},
+]
+no_match = ['min(a, max(b, c))', 'min(a, min(a, b))']
+replace.from = [0]
+replace.to = []
+
+# The minimum of a term and a maximum that has the term as second operand is the
+# term.
+[min-absorbs-max-rhs]
+meta = {is_simplify = true, commutative = true}
+match.op = 'min'
+match.rhs = {op = 'max'}
+match.equal = [{l = [0], r = [1, 1]}]
+tests = [
+	{from = 'min(a, max(b, a))', to = 'a'},
+	{from = 'min(max(b, a), a)', to = 'a'},
+]
+no_match = ['min(a, max(b, c))', 'min(a, max(a, b) + 1)']
+replace.from = [0]
+replace.to = []
+
+# A minimum that contains the first operand of an inner minimum again is the
+# inner minimum.
+[min-nested-duplicate-lhs]
+meta = {is_simplify = true, commutative = true}
+match.op = 'min'
+match.lhs = {op = 'min'}
+match.equal = [{l = [0, 0], r = [1]}]
+tests = [
+	{from = 'min(min(a, b), a)', to = 'min(a, b)'},
+	{from = 'min(a, min(a, b))', to = 'min(a, b)'},
+]
+no_match = ['min(min(a, b), c)', 'min(max(a, b), a)']
+replace.from = [0]
+replace.to = []
+
+# A minimum that contains the second operand of an inner minimum again is the
+# inner minimum.
+[min-nested-duplicate-rhs]
+meta = {is_simplify = true, commutative = true}
+match.op = 'min'
+match.lhs = {op = 'min'}
+match.equal = [{l = [0, 1], r = [1]}]
+tests = [
+	{from = 'min(min(a, b), b)', to = 'min(a, b)'},
+	{from = 'min(b, min(a, b))', to = 'min(a, b)'},
+]
+no_match = ['min(min(a, b), c)', 'min(max(a, b), b)']
+replace.from = [0]
+replace.to = []
+
+# The maximum of a term and its negation is the absolute value of the term.
+[max-of-negation-pair]
+meta = {is_simplify = true, commutative = true}
+match.op = 'max'
+match.rhs = {op = 'neg'}
+match.equal = [{l = [0], r = [1, 0]}]
+tests = [
+	{from = 'max(a, -a)', to = '|a|'},
+	{from = 'max(-a, a)', to = '|a|'},
+	{from = 'max(x + 1, -(x + 1))', to = '|x + 1|'},
+]
+no_match = ['max(a, -b)', 'min(a, -a)']
+[max-of-negation-pair.rewrite]
+base = "|1|"
+replace = [
+    [[0], [0]],
+]
+
+# The minimum of a term and its negation is the negation of the absolute
+# value of the term.
+[min-of-negation-pair]
+meta = {is_simplify = true, commutative = true}
+match.op = 'min'
+match.rhs = {op = 'neg'}
+match.equal = [{l = [0], r = [1, 0]}]
+tests = [
+	{from = 'min(a, -a)', to = '-|a|'},
+	{from = 'min(-a, a)', to = '-|a|'},
+]
+no_match = ['min(a, -b)', 'max(a, -a)']
+[min-of-negation-pair.rewrite]
+base = "-|1|"
+replace = [
+    [[0], [0, 0]],
+]
+
+# The sum of the minimum and the maximum of two terms is the sum of the terms.
+[add-min-max]
+meta = {is_simplify = true, commutative = true}
+match.op = '+'
+match.lhs = {op = 'min'}
+match.rhs = {op = 'max'}
+match.equal = [{l = [0, 0], r = [1, 0]}, {l = [0, 1], r = [1, 1]}]
+tests = [
+	{from = 'min(a, b) + max(a, b)', to = 'a + b'},
+	{from = 'max(a, b) + min(a, b)', to = 'a + b'},
+]
+no_match = ['min(a, b) + max(a, c)', 'min(a, b) + min(a, b)']
+[add-min-max.rewrite]
+base = "1 + 1"
+replace = [
+    [[0, 0], [0]],
+    [[0, 1], [1]],
+]
+
+# The sum of the minimum and the maximum of two terms is the sum of the terms.
+# This rule matches the operands of the maximum in the other order.
+[add-min-max-swapped]
+meta = {is_simplify = true, commutative = true}
+match.op = '+'
+match.lhs = {op = 'min'}
+match.rhs = {op = 'max'}
+match.equal = [{l = [0, 0], r = [1, 1]}, {l = [0, 1], r = [1, 0]}]
+tests = [
+	{from = 'min(a, b) + max(b, a)', to = 'a + b'},
+	{from = 'max(b, a) + min(a, b)', to = 'a + b'},
+]
+no_match = ['min(a, b) + max(a, b) + c', 'min(a, b) + max(c, a)']
+[add-min-max-swapped.rewrite]
+base = "1 + 1"
+replace = [
+    [[0, 0], [0]],
+    [[0, 1], [1]],
+]

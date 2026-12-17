@@ -435,3 +435,42 @@ mod roots {
         simplifies("root(pow(x, n), n)", "root(pow(x, n), n)");
     }
 }
+
+mod min_max {
+    use super::*;
+
+    #[test]
+    fn minimum_and_maximum_of_a_term_and_itself() {
+        simplifies("max(a, a)", "a");
+        simplifies("min(x + 1, x + 1)", "x + 1");
+    }
+
+    #[test]
+    fn absorption() {
+        simplifies("max(a, min(a, b))", "a");
+        simplifies("max(min(b, a), a)", "a");
+        simplifies("min(a, max(a, b))", "a");
+        simplifies("min(max(b, a), a)", "a");
+    }
+
+    #[test]
+    fn nested_duplicates() {
+        simplifies("max(max(a, b), a)", "max(a, b)");
+        simplifies("max(b, max(a, b))", "max(a, b)");
+        simplifies("min(min(a, b), b)", "min(a, b)");
+        simplifies("min(a, min(a, b))", "min(a, b)");
+        simplifies("max(max(a, b), c)", "max(max(a, b), c)");
+    }
+
+    #[test]
+    fn term_and_its_negation() {
+        simplifies("max(x, -x)", "|x|");
+        simplifies("min(-x, x)", "-|x|");
+    }
+
+    #[test]
+    fn sum_of_minimum_and_maximum() {
+        simplifies("min(a, b) + max(a, b)", "a + b");
+        simplifies("max(b, a) + min(a, b)", "a + b");
+    }
+}
