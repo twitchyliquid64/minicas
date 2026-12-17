@@ -141,18 +141,6 @@ impl TryFrom<&str> for ValueClass {
     }
 }
 
-/// Returns true if the expression contains a `±` operator. Two equal
-/// expressions with a `±` do not have the same value: each `±` chooses its
-/// sign independently, so `(1 ± 1) - (1 ± 1)` has the values -2, 0 and 2.
-fn has_plus_or_minus(n: &NodeInner) -> bool {
-    let mut found = false;
-    n.walk(false, &mut |n| {
-        found |= matches!(n, NodeInner::Binary(b) if b.op == BinaryOp::PlusOrMinus);
-        !found
-    });
-    found
-}
-
 /// Describes a predicate on an AST node.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Predicate {
@@ -249,7 +237,7 @@ impl Predicate {
             self.equivalent
                 .iter()
                 .all(|(l, r)| match (n.get(l.iter()), n.get(r.iter())) {
-                    (Some(l), Some(r)) => l == r && !has_plus_or_minus(l),
+                    (Some(l), Some(r)) => l == r && !l.has_plus_or_minus(),
                     _ => false,
                 });
         if !all_equivalent {

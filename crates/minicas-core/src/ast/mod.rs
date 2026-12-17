@@ -1,5 +1,4 @@
 //! AST types for representing a math formula.
-use crate::Path;
 use crate::ty::{Ty, TyValue};
 use std::fmt;
 use std::iter::once;
@@ -26,8 +25,8 @@ pub type IntervalIter<'a> = Box<dyn Iterator<Item = Result<(TyValue, TyValue), E
 
 mod parse;
 
-mod ac_collect;
-pub use ac_collect::{AcError, ac_collect};
+mod collect;
+pub use collect::{Side, Sign, collect_like_terms, product_factors, sum_terms};
 mod fold;
 mod print;
 pub use fold::fold;
@@ -481,6 +480,36 @@ impl NodeInner {
     /// Creates a new variable node with the given identifier.
     pub fn new_var<S: Into<String>>(ident: S) -> Self {
         Self::Var(Var::new_untyped(ident))
+    }
+
+    /// Returns true if the expression contains a `±` operator. Two equal
+    /// expressions with a `±` do not have the same value: each `±` chooses
+    /// its sign independently, so `(1 ± 1) - (1 ± 1)` has the values -2, 0
+    /// and 2.
+    pub(crate) fn has_plus_or_minus(&self) -> bool {
+        let mut found = false;
+        self.walk(false, &mut |n| {
+            found |= matches!(n, NodeInner::Binary(b) if b.op == BinaryOp::PlusOrMinus);
+            !found
+        });
+        found
+    }
+
+    /// Returns the direct subexpressions of the node, in the order of their
+    /// path indices. The subexpressions of a piecewise function are the body
+    /// and the condition of each branch, then the otherwise value.
+    pub(crate) fn children_mut(&mut self) -> Box<dyn Iterator<Item = &mut NodeInner> + '_> {
+        match self {
+            Self::Const(_) | Self::Var(_) => Box::new(std::iter::empty()),
+            Self::Unary(u) => Box::new(std::iter::once(&mut u.val.0.n)),
+            Self::Binary(b) => Box::new([&mut b.lhs.0.n, &mut b.rhs.0.n].into_iter()),
+            Self::Piecewise(p) => Box::new(
+                p.r#if
+                    .iter_mut()
+                    .flat_map(|(body, condition)| [&mut body.0.n, &mut condition.0.n])
+                    .chain(std::iter::once(&mut p.r#else.0.n)),
+            ),
+        }
     }
 
     /// Returns a ref to the inner [Const] if this node is that variant.
