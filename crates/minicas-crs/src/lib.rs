@@ -61,21 +61,26 @@ pub enum SimplifyError {
         #[source]
         source: ActionError,
     },
-    /// Rules still matched after [MAX_PASSES] passes. The rules can rewrite
-    /// the expression in a cycle.
-    #[error("rules still matched after {MAX_PASSES} passes")]
+    /// The expression still changed after [MAX_PASSES] passes. The rules can
+    /// rewrite the expression in a cycle.
+    #[error("the expression still changed after {MAX_PASSES} passes")]
     NoFixedPoint,
 }
 
-/// Iteratively applies the simplification rules to the given node until none match.
+/// Applies the simplification rules to the expression, and combines like
+/// terms, until the expression does not change.
 ///
-/// When `all` is true, factorization and more aggressive simplification rules are additionally applied.
+/// Each pass applies the rules, then combines the like terms of each sum and
+/// the like factors of each product with
+/// [collect_like_terms](minicas_core::ast::collect_like_terms). When `all`
+/// is true, the factorisation rules and other rules that are not in the
+/// default set also apply.
 ///
 /// # Errors
 ///
 /// Returns [SimplifyError::Rule] if the action of a rule fails, and
-/// [SimplifyError::NoFixedPoint] if rules still match after [MAX_PASSES]
-/// passes. The node can be partly simplified when an error occurs.
+/// [SimplifyError::NoFixedPoint] if the expression still changes after
+/// [MAX_PASSES] passes. The node can be partly simplified when an error occurs.
 ///
 /// ```
 /// # use minicas_crs::simplify;
@@ -83,6 +88,10 @@ pub enum SimplifyError {
 /// let mut n = Node::try_from("(a - a) / b").unwrap();
 /// simplify(&mut n, false).unwrap();
 /// assert_eq!(n, Node::try_from("0").unwrap());
+///
+/// let mut n = Node::try_from("x + y - x + 2y").unwrap();
+/// simplify(&mut n, false).unwrap();
+/// assert_eq!(n, Node::try_from("3y").unwrap());
 /// ```
 pub fn simplify(n: &mut Node, all: bool) -> Result<(), SimplifyError> {
     for _ in 0..MAX_PASSES {
@@ -93,8 +102,8 @@ pub fn simplify(n: &mut Node, all: bool) -> Result<(), SimplifyError> {
     Err(SimplifyError::NoFixedPoint)
 }
 
-/// Applies each enabled rule once to each node of `n`. Returns true if a rule
-/// matched.
+/// Applies each enabled rule once to each node of `n`, then combines like
+/// terms. Returns true if the expression changed.
 fn simplify_pass(n: &mut Node, all: bool) -> Result<bool, SimplifyError> {
     let mut rule_matched = false;
     let mut error = None;
@@ -121,7 +130,9 @@ fn simplify_pass(n: &mut Node, all: bool) -> Result<bool, SimplifyError> {
         error.is_none()
     });
 
-    error.map_or(Ok(rule_matched), Err)
+    error.map_or(Ok(()), Err)?;
+    let collected = minicas_core::ast::collect_like_terms(n);
+    Ok(rule_matched || collected)
 }
 
 #[cfg(test)]

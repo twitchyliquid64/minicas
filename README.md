@@ -54,7 +54,9 @@ assert_eq!(intervals, Ok(vec![((-11).into(), (-8).into())]));
 
 ### Simplify
 
-`simplify` applies the rewrite rules of `minicas-crs` until no rule matches.
+`simplify` applies the rewrite rules of `minicas-crs` and combines like
+terms until the expression does not change. Like terms combine in any
+position of a sum, and like factors combine in any position of a product.
 The second argument also enables the factorisation rules:
 
 ```rust
@@ -79,7 +81,18 @@ assert_eq!(n, Node::try_from("8 * pow(x, 2)").unwrap());
 let mut n = Node::try_from("{1 if x < x; otherwise sqrt(pow(y, 2))}").unwrap();
 simplify(&mut n, false).unwrap();
 assert_eq!(n, Node::try_from("|y|").unwrap());
+
+let mut n = Node::try_from("x * y + z - y * x * 3").unwrap();
+simplify(&mut n, false).unwrap();
+assert_eq!(n, Node::try_from("z - 2 * x * y").unwrap());
+
+let mut n = Node::try_from("(6 * x * y) / (4 * x)").unwrap();
+simplify(&mut n, false).unwrap();
+assert_eq!(n, Node::try_from("(3y) / 2").unwrap());
 ```
+
+`collect_like_terms` in `minicas::core::ast` does only the combination of like
+terms and like factors.
 
 ### Constant folding
 

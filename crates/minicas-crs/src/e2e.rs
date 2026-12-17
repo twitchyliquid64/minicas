@@ -168,6 +168,35 @@ mod like_terms {
     }
 
     #[test]
+    fn like_terms_that_are_not_adjacent_combine() {
+        simplifies("x + y + x", "2x + y");
+        simplifies("x + y - x", "y");
+        simplifies("a + b + c - b - a", "c");
+        simplifies("3x + y - x + 2y", "2x + 3y");
+        simplifies("x - 3x + y", "y - 2x");
+        simplifies("x - y - x + y", "0");
+        simplifies("x + 2 + y + 3", "x + y + 5");
+        simplifies("2 * x * y + z - y * x", "x * y + z");
+        simplifies("x / 2 + y + x / 2", "x + y");
+    }
+
+    #[test]
+    fn like_factors_that_are_not_adjacent_combine() {
+        simplifies("x * y * x", "pow(x, 2) * y");
+        simplifies("x * y / x", "y");
+        simplifies("2x * y * 3x", "6 * pow(x, 2) * y");
+        simplifies("x * y * pow(x, 2) * y", "pow(x, 3) * pow(y, 2)");
+        simplifies("x / (y * pow(x, 3))", "1 / (pow(x, 2) * y)");
+    }
+
+    #[test]
+    fn like_terms_combine_after_other_rules() {
+        simplifies("x + (y - -x)", "2x + y");
+        simplifies("x * y + y * x * 0 + x * y", "2 * (x * y)");
+        simplifies("pow(x, 2) + y + x * x", "2 * pow(x, 2) + y");
+    }
+
+    #[test]
     fn constant_offsets_combine() {
         simplifies("x + 2 + 3", "x + 5");
         simplifies("2 + x + 3", "x + 5");
@@ -327,11 +356,18 @@ mod fractions {
         simplifies("(2x) / y", "2 * (x / y)");
         simplifies("2 * (x / y)", "2 * (x / y)");
         simplifies("x * (2 / y)", "2 * (x / y)");
-        // A division of two constants is not folded.
-        simplifies("(6x) / 3", "(6x) / 3");
         simplifies("3 * (x / 2)", "3 * (x / 2)");
         simplifies("(3x) / 3", "x");
         simplifies("pow(2x, 3) / x", "8 * pow(x, 2)");
+    }
+
+    #[test]
+    fn constant_coefficients_reduce() {
+        simplifies("(6x) / 3", "2x");
+        simplifies("(6x) / 4", "(3x) / 2");
+        simplifies("(2x) / 4", "x / 2");
+        simplifies("(2x) / 3", "(2x) / 3");
+        simplifies("(4 * (x / y)) / 6", "2 * (x / (3 * y))");
     }
 
     #[test]
@@ -595,5 +631,77 @@ mod undefined {
         let mut n = Node::try_from("|(1 / 0) * 3|").unwrap();
         assert_eq!(simplify(&mut n, false), Ok(()));
         assert_eq!(n, Node::try_from("3 * (1 / 0)").unwrap());
+    }
+}
+
+/// Tests for the collection of like terms and like factors in sums and
+/// products of any shape.
+mod collection {
+    use super::*;
+
+    /// The constant terms of a sum combine into one constant term.
+    #[test]
+    fn constant_offsets_in_any_position_combine() {
+        simplifies("(x + 2) + 3", "x + 5");
+        simplifies("(x * y + 0.5) + 1", "x * y + 1.5");
+        simplifies("(x + 5) - 2", "x + 3");
+        simplifies("(x + 2) - 5", "x - 3");
+        simplifies("(x + 2) - 2", "x");
+        simplifies("(x - 2) + 5", "x + 3");
+        simplifies("(x - 5) + 2", "x - 3");
+        simplifies("(x - 2) - 3", "x - 5");
+        simplifies("(2x - 0.5) - 1", "2x - 1.5");
+        simplifies("(5 - x) + 2", "7 - x");
+        simplifies("(5 - x) - 2", "3 - x");
+        simplifies("(2 - x) - 5", "-(x + 3)");
+        simplifies("5 - (x + 2)", "3 - x");
+        simplifies("2 - (x + 5)", "-(x + 3)");
+        simplifies("5 - (x - 2)", "7 - x");
+    }
+
+    /// A term and its negation cancel in any position of a sum.
+    #[test]
+    fn terms_cancel_in_any_position() {
+        simplifies("(a + b) - a", "b");
+        simplifies("(2x + y * z) - 2x", "y * z");
+        simplifies("(a + b) - b", "a");
+        simplifies("(a - b) + b", "a");
+        simplifies("b + (a - b)", "a");
+        simplifies("(x - 2y) + 2y", "x");
+        simplifies("a - (a + b)", "-b");
+        simplifies("x - (x + 1)", "-1");
+        simplifies("a - (b + a)", "-b");
+        simplifies("x - (2y + x)", "-(2y)");
+        simplifies("a - (a - b)", "b");
+        simplifies("2x - (2x - 1)", "1");
+        simplifies("(a - b) - a", "-b");
+        simplifies("(x - 1) - x", "-1");
+        simplifies("a + (b + (c - a))", "b + c");
+        simplifies("(x + 1) + (y - (1 + x))", "y");
+    }
+
+    /// Factors with the same base combine into one power.
+    #[test]
+    fn equal_bases_combine() {
+        simplifies("x * x", "pow(x, 2)");
+        simplifies("(x + 1) * (x + 1)", "pow(x + 1, 2)");
+        simplifies("x * (y * x)", "pow(x, 2) * y");
+        simplifies("x * pow(x, -1)", "1");
+        simplifies("x * pow(x, -3)", "1 / pow(x, 2)");
+        simplifies("pow(x, 2) / pow(x, 5)", "1 / pow(x, 3)");
+        simplifies("x * pow(x, n)", "pow(x, n + 1)");
+        simplifies("pow(x, m) / pow(x, n)", "pow(x, m - n)");
+    }
+
+    /// The constant factors of a product combine into one coefficient.
+    #[test]
+    fn constant_coefficients_combine() {
+        simplifies("2 * 3x", "6x");
+        simplifies("3x * 2", "6x");
+        simplifies("0.5 * (4 * (x + y))", "2 * (x + y)");
+        simplifies("2x * 3x", "6 * pow(x, 2)");
+        simplifies("0.5 * (x + 1) * (4 * (x + 1))", "2 * pow(x + 1, 2)");
+        simplifies("(x*4) * 3x", "12 * pow(x, 2)");
+        simplifies("(3x) / (2x)", "1.5");
     }
 }

@@ -1,7 +1,9 @@
 # Rules for quotients. A term that is not a constant moves into the
 # numerator of a quotient. A constant coefficient stays outside of a
-# quotient. No rule divides one constant by another, because a fraction
-# such as 2/3 is not an integer coefficient.
+# quotient, unless the denominator is a constant. No rule divides one
+# constant by another, because a fraction such as 2/3 is not an integer
+# coefficient. The collection of like factors in `simplify` reduces the
+# constants of a product to a fraction in lowest terms.
 
 [elim-div-denom-1]
 meta = {is_simplify = true}

@@ -53,24 +53,6 @@ no_match = ['pow(0, 0)', 'pow(0, -1)', 'pow(0, n)']
 replace.from = [0]
 replace.to = []
 
-# A product of a term with itself is the square of the term.
-[mul-same-operands]
-meta = {is_simplify = true}
-match.op = '*'
-match.lhs = {not_op = 'const'}
-match.equal = [{l = [0], r = [1]}]
-tests = [
-	{from = 'x * x', to = 'pow(x, 2)'},
-	{from = '(x + 1) * (x + 1)', to = 'pow(x + 1, 2)'},
-	{from = '|a| * |a|', to = 'pow(|a|, 2)'},
-]
-no_match = ['2 * 2', 'x * y', 'x * 2x']
-[mul-same-operands.rewrite]
-base = "pow(1, 2)"
-replace = [
-    [[0], [0]],
-]
-
 # A product of a term and a power of the term is a power of the term.
 [mul-with-pow-same-operand]
 meta = {is_simplify = true, commutative = true}
