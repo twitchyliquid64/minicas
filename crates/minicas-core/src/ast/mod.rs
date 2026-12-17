@@ -378,18 +378,11 @@ impl Node {
         }
     }
 
-    /// Returns a neatly-formatted string representation of the AST.
-    ///
-    /// The text has parentheses if the binding power of the node is less
-    /// than `min_power`. See [Node::binding_power]. Give `None` for
-    /// text with no outer parentheses.
-    ///
-    /// ```
-    /// # use minicas_core::ast::Node;
-    /// let n = Node::try_from("-(x + 3)").unwrap();
-    /// assert_eq!(n.to_string(), "-(x + 3)");
-    /// ```
-    pub fn pretty_str(&self, min_power: Option<usize>) -> String {
+    /// Returns the text of the expression. The text has parentheses if the
+    /// binding power of the node is less than `min_power`. See
+    /// [Node::binding_power]. Give `None` for text with no outer
+    /// parentheses.
+    pub(crate) fn pretty_str(&self, min_power: Option<usize>) -> String {
         match self {
             Self::Const(c) => print::parenthesize(c.to_string(), self.binding_power(), min_power),
             Self::Unary(u) => u.pretty_str(min_power),
@@ -403,14 +396,7 @@ impl Node {
     /// a higher binding power binds more tightly. An operand needs
     /// parentheses if its binding power is less than the binding power of
     /// its position.
-    ///
-    /// ```
-    /// # use minicas_core::ast::Node;
-    /// let sum = Node::try_from("a + b").unwrap();
-    /// let product = Node::try_from("a * b").unwrap();
-    /// assert!(sum.binding_power() < product.binding_power());
-    /// ```
-    pub fn binding_power(&self) -> usize {
+    pub(crate) fn binding_power(&self) -> usize {
         use num::Signed;
         match self {
             Self::Const(c) => match c.value() {
