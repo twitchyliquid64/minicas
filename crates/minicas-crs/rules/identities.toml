@@ -1,3 +1,7 @@
+# Rules for the identities of the arithmetic operators, and for the order of
+# operands that the other rules expect.
+
+# Move a constant to the left operand of a multiplication.
 [mul-coefficients-on-lhs]
 meta = {is_simplify = true}
 match.op = '*'
@@ -7,8 +11,11 @@ action.swap = [[0], [1]]
 tests = [
 	{from = 'x * 4', to = '4x'},
 	{from = '3x * 2', to = '2 * 3x'},
+	{from = '(x + y) * 0.5', to = '0.5 * (x + y)'},
 ]
+no_match = ['4x', '2 * 3', 'x * y']
 
+# Move a constant to the right operand of an addition.
 [add-offsets-on-rhs]
 meta = {is_simplify = true}
 match.op = '+'
@@ -17,7 +24,9 @@ match.rhs = {not_op = 'const'}
 action.swap = [[0], [1]]
 tests = [
 	{from = '4 + x', to = 'x + 4'},
+	{from = '0.5 + x * y', to = 'x * y + 0.5'},
 ]
+no_match = ['x + 4', '1 + 2', 'x + y']
 
 [elim-mul-by-1]
 meta = {is_simplify = true, commutative = true}
@@ -65,7 +74,9 @@ match.op = '-'
 match.lhs = {const = '0'}
 tests = [
 	{from = '0 - a', to = '-a'},
+	{from = '0 - (x + 1)', to = '-(x + 1)'},
 ]
+no_match = ['a - 0', '1 - a']
 [elim-sub-num-0-lhs.rewrite]
 base = "-1"
 replace = [
@@ -80,14 +91,18 @@ replace.from = [0]
 replace.to = []
 tests = [
 	{from = 'a - 0', to = 'a'},
+	{from = '(x * y) - 0', to = 'x * y'},
 ]
+no_match = ['0 - a', 'a - 1']
 
 [elim-pm-by-0]
 meta = {is_simplify = true}
 match.op = 'pm'
 match.rhs = {const = '0'}
-replace.from = [0] # using the numerator (first lhs)
-replace.to = []    # overwrite self
+replace.from = [0]
+replace.to = []
 tests = [
 	{from = 'a ± 0', to = 'a'},
+	{from = '(x + 1) ± 0', to = 'x + 1'},
 ]
+no_match = ['0 ± a', 'a ± 1']

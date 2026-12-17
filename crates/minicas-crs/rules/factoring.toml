@@ -6,7 +6,9 @@ match.equal = [{l = [0, 1], r = [1, 1]}]
 
 tests = [
     {from = '(a*x) - (b*x)', to = '(a-b) * x'},
+    {from = '2x - 5x', to = '-3 * x'},
 ]
+no_match = ['(a*x) - (b*y)', '(x*a) - (x*b)']
 [sub-mul-common-rhs.rewrite]
 base = "(1-2) * 3"
 replace = [
@@ -27,6 +29,7 @@ match.equal = [{l = [0, 0], r = [1, 0]}]
 tests = [
     {from = '(x*a) - (x*b)', to = '(a-b) * x'},
 ]
+no_match = ['(x*a) - (y*b)', '(a*x) - (b*x)']
 [sub-mul-common-lhs.rewrite]
 base = "(1-2) * 3"
 replace = [
@@ -46,7 +49,9 @@ match.equal = [{l = [0, 1], r = [1, 1]}]
 
 tests = [
     {from = '(a*x) + (b*x)', to = '(a+b) * x'},
+    {from = '2x + 3x', to = '5x'},
 ]
+no_match = ['(a*x) + (b*y)', '(x*a) + (x*b)']
 [add-mul-common-rhs.rewrite]
 base = "(1+2) * 3"
 replace = [
@@ -67,6 +72,7 @@ match.equal = [{l = [0, 0], r = [1, 0]}]
 tests = [
     {from = '(x*a) + (x*b)', to = '(a+b) * x'},
 ]
+no_match = ['(x*a) + (y*b)', '(a*x) + (b*x)']
 [add-mul-common-lhs.rewrite]
 base = "(1+2) * 3"
 replace = [
@@ -111,7 +117,9 @@ match.equal = [{l = [0, 1], r = [1, 1]}]
 
 tests = [
     {from = '2x * 3x', to = '6 * pow(x, 2)'},
+    {from = '0.5 * (x + 1) * (4 * (x + 1))', to = '2 * pow(x + 1, 2)'},
 ]
+no_match = ['2x * 3y', 'x * 3x']
 [mul-nested-coefficients-lhs.rewrite]
 base = "(1*2) * pow(3, 2)"
 replace = [
@@ -132,6 +140,7 @@ match.equal = [{l = [0, 0], r = [1, 1]}]
 tests = [
     {from = '(x*4) * 3x', to = '12 * pow(x, 2)'},
 ]
+no_match = ['(x*4) * 3y', '4x * 3x']
 [mul-nested-coefficients-inner.rewrite]
 base = "(1*2) * pow(3, 2)"
 replace = [
@@ -164,7 +173,8 @@ replace = [
 ]
 fold = [[0]]
 
-# A difference of two products that share the right operand of the first and the left operand of the second.
+# A difference of two products that share the right operand of the first and the
+# left operand of the second.
 [sub-mul-common-cross-rhs-lhs]
 match.op = '-'
 match.lhs = {op = '*'}
@@ -183,7 +193,8 @@ replace = [
 ]
 fold = [[0]]
 
-# A difference of two products that share the left operand of the first and the right operand of the second.
+# A difference of two products that share the left operand of the first and the
+# right operand of the second.
 [sub-mul-common-cross-lhs-rhs]
 match.op = '-'
 match.lhs = {op = '*'}
@@ -202,7 +213,8 @@ replace = [
 ]
 fold = [[0]]
 
-# A product plus its right operand is a product with one more of the left operand.
+# A product plus its right operand is a product with one more of the left
+# operand.
 [add-mul-and-right-operand]
 meta = {commutative = true}
 match.op = '+'
@@ -222,7 +234,8 @@ replace = [
 ]
 fold = [[0]]
 
-# A product plus its left operand is a product with one more of the right operand.
+# A product plus its left operand is a product with one more of the right
+# operand.
 [add-mul-and-left-operand]
 meta = {commutative = true}
 match.op = '+'
@@ -241,7 +254,8 @@ replace = [
 ]
 fold = [[0]]
 
-# A product minus its right operand is a product with one less of the left operand.
+# A product minus its right operand is a product with one less of the left
+# operand.
 [sub-mul-and-right-operand]
 match.op = '-'
 match.lhs = {op = '*'}
@@ -259,7 +273,8 @@ replace = [
 ]
 fold = [[0]]
 
-# A product minus its left operand is a product with one less of the right operand.
+# A product minus its left operand is a product with one less of the right
+# operand.
 [sub-mul-and-left-operand]
 match.op = '-'
 match.lhs = {op = '*'}
@@ -276,7 +291,8 @@ replace = [
 ]
 fold = [[0]]
 
-# A term minus a product with the term as right operand is a product with the term.
+# A term minus a product with the term as right operand is a product with the
+# term.
 [sub-right-operand-and-mul]
 match.op = '-'
 match.rhs = {op = '*'}
@@ -294,7 +310,8 @@ replace = [
 ]
 fold = [[0]]
 
-# A term minus a product with the term as left operand is a product with the term.
+# A term minus a product with the term as left operand is a product with the
+# term.
 [sub-left-operand-and-mul]
 match.op = '-'
 match.rhs = {op = '*'}

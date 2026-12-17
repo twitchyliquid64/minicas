@@ -159,7 +159,8 @@ replace = [
 ]
 fold = [[1]]
 
-# A constant subtracted from a sum with a constant offset combines with the offset.
+# A constant subtracted from a sum with a constant offset combines with the
+# offset.
 [sub-offset-from-add]
 meta = {is_simplify = true}
 match.op = '-'
@@ -180,7 +181,8 @@ replace = [
 ]
 fold = [[1]]
 
-# A constant added to a difference with a constant offset combines with the offset.
+# A constant added to a difference with a constant offset combines with the
+# offset.
 [add-offset-to-sub]
 meta = {is_simplify = true}
 match.op = '+'
@@ -239,7 +241,8 @@ replace = [
 ]
 fold = [[0]]
 
-# A constant subtracted from a constant minus a term combines with the first constant.
+# A constant subtracted from a constant minus a term combines with the first
+# constant.
 [sub-from-constant-minus-term]
 meta = {is_simplify = true}
 match.op = '-'
@@ -259,7 +262,8 @@ replace = [
 ]
 fold = [[0]]
 
-# A constant minus a sum with a constant offset is a difference with one constant.
+# A constant minus a sum with a constant offset is a difference with one
+# constant.
 [sub-offset-sum-from-constant]
 meta = {is_simplify = true}
 match.op = '-'
@@ -279,7 +283,8 @@ replace = [
 ]
 fold = [[0]]
 
-# A constant minus a difference with a constant offset is a difference with one constant.
+# A constant minus a difference with a constant offset is a difference with one
+# constant.
 [sub-offset-difference-from-constant]
 meta = {is_simplify = true}
 match.op = '-'
@@ -341,7 +346,8 @@ no_match = ['(a - b) + a', '(a - b) + c']
 replace.from = [0, 0]
 replace.to = []
 
-# A term minus a sum with the term as first operand is the negation of the second operand.
+# A term minus a sum with the term as first operand is the negation of the
+# second operand.
 [sub-cancel-from-add-lhs]
 meta = {is_simplify = true}
 match.op = '-'
@@ -358,7 +364,8 @@ replace = [
     [[1, 1], [0]],
 ]
 
-# A term minus a sum with the term as second operand is the negation of the first operand.
+# A term minus a sum with the term as second operand is the negation of the
+# first operand.
 [sub-cancel-from-add-rhs]
 meta = {is_simplify = true}
 match.op = '-'

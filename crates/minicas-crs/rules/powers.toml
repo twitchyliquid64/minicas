@@ -253,7 +253,8 @@ replace = [
     [[1], [0, 1]],
 ]
 
-# A positive integer power of a product with a constant coefficient has the power of the coefficient as its coefficient.
+# A positive integer power of a product with a constant coefficient has the
+# power of the coefficient as its coefficient.
 [pow-of-coefficient-product]
 meta = {is_simplify = true}
 match.op = 'pow'
