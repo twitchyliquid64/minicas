@@ -1,6 +1,7 @@
 //! Defines the syntax and processing for the rules engine: used by the `minicas_crs` crate.
 
-use crate::ast::{AstNode, EvalError, Node, NodeInner};
+use crate::TyValue;
+use crate::ast::{AstNode, Const, EvalError, Node, NodeInner, Unary};
 use crate::pred::{Predicate, PredicateOp};
 use serde::{Deserialize, Deserializer};
 
@@ -94,6 +95,23 @@ fn node_at_mut<'a, N: AstNode>(
         .ok_or_else(|| ActionError::NoNodeAtPath(path.to_vec()))
 }
 
+/// Writes each negative constant in `n` as the negation of a positive
+/// constant. The parser gives this form for a negative number, so the result
+/// of a rule can be equal to a parsed expression.
+fn negate_negative_constants(n: &mut NodeInner) {
+    use num::Signed;
+    n.walk_mut(true, &mut |n| {
+        let positive = match n.as_const().map(Const::value) {
+            Some(TyValue::Rational(r)) if r.is_negative() => Some(-r),
+            _ => None,
+        };
+        if let Some(positive) = positive {
+            *n = NodeInner::Unary(Unary::negate(NodeInner::new_const(positive)));
+        }
+        true
+    });
+}
+
 impl RuleActionSpec {
     /// Applies the action to the given node.
     ///
@@ -125,12 +143,12 @@ impl RuleActionSpec {
                     *node_at_mut(&mut out, to)? = node_at(n, from)?.clone();
                 }
                 for path in fold {
-                    crate::ast::fold(node_at_mut(&mut out, path)?).map_err(|source| {
-                        ActionError::Fold {
-                            path: path.clone(),
-                            source,
-                        }
+                    let folded = node_at_mut(&mut out, path)?;
+                    crate::ast::fold(folded).map_err(|source| ActionError::Fold {
+                        path: path.clone(),
+                        source,
                     })?;
+                    negate_negative_constants(folded);
                 }
 
                 *n = out;
@@ -374,7 +392,6 @@ impl TryFrom<RuleSpec> for Rule {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::TyValue;
     use crate::ast::BinaryOp;
     use crate::pred::PredicateOp;
     use toml::de;
@@ -675,6 +692,30 @@ mod tests {
         .try_into()
         .unwrap();
         assert_eq!(rule.self_test(), Err(SelfTestError::NoMatch { index: 1 }));
+    }
+
+    #[test]
+    fn fold_writes_negative_constant_as_negation() {
+        let action = RuleActionSpec::Rewrite {
+            base: Node::try_from("(2 - 5) * x").unwrap(),
+            replace: vec![],
+            fold: vec![vec![0]],
+        };
+        let mut ast = Node::try_from("y").unwrap();
+        assert_eq!(action.apply(&mut ast), Ok(()));
+        assert_eq!(ast, Node::try_from("-3 * x").unwrap());
+    }
+
+    #[test]
+    fn fold_keeps_positive_constant() {
+        let action = RuleActionSpec::Rewrite {
+            base: Node::try_from("(2 + 5) * x").unwrap(),
+            replace: vec![],
+            fold: vec![vec![0]],
+        };
+        let mut ast = Node::try_from("y").unwrap();
+        assert_eq!(action.apply(&mut ast), Ok(()));
+        assert_eq!(ast, Node::try_from("7x").unwrap());
     }
 
     #[test]
