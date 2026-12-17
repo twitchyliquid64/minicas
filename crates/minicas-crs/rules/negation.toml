@@ -1,0 +1,234 @@
+# Rules that move a negation out of an expression or remove it.
+
+[elim-negation-of-negation]
+meta = {is_simplify = true}
+match.op = 'neg'
+match.lhs = {op = 'neg'}
+replace.from = [0, 0]
+replace.to = []
+tests = [
+	{from = '--a', to = 'a'},
+]
+
+[div-with-two-negations]
+meta = {is_simplify = true}
+match.op = '/'
+match.lhs = {op = 'neg'}
+match.rhs = {op = 'neg'}
+actions = [
+    {from = [0, 0], to = [0]},
+    {from = [1, 0], to = [1]},
+]
+tests = [
+	{from = '(-a)/(-b)', to = 'a/b'},
+]
+
+[mul-with-two-negations]
+meta = {is_simplify = true}
+match.op = '*'
+match.lhs = {op = 'neg'}
+match.rhs = {op = 'neg'}
+actions = [
+    {from = [0, 0], to = [0]},
+    {from = [1, 0], to = [1]},
+]
+tests = [
+	{from = '(-a) * (-b)', to = 'a*b'},
+]
+
+[add-with-two-negations]
+meta = {is_simplify = true}
+match.op = '+'
+match.lhs = {op = 'neg'}
+match.rhs = {op = 'neg'}
+tests = [
+	{from = '(-a) + (-b)', to = '-(a+b)'},
+]
+[add-with-two-negations.rewrite]
+base = "-(1 + 1)"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1, 0], [0, 1]],
+]
+
+# An addition with one negated operand is a subtraction.
+
+[add-with-one-negation]
+meta = {is_simplify = true, commutative = true}
+match.op = '+'
+match.lhs = {not_op = 'neg'}
+match.rhs = {op = 'neg'}
+tests = [
+	{from = 'a + (-b)', to = 'a - b'},
+	{from = '-a + b', to = 'b - a'},
+	{from = 'x + -2', to = 'x - 2'},
+	{from = '-2 + x', to = 'x - 2'},
+]
+no_match = ['a + b', '-a + -b']
+[add-with-one-negation.rewrite]
+base = "1 - 1"
+replace = [
+    [[0], [0]],
+    [[1, 0], [1]],
+]
+
+[sub-with-lhs-neg]
+meta = {is_simplify = true}
+match.op = '-'
+match.lhs = {op = 'neg'}
+match.rhs = {not_op = 'neg'}
+tests = [
+    {from = '(-a) - b', to = '-(a + b)'},
+]
+[sub-with-lhs-neg.rewrite]
+base = "-(1 + 1)"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1], [0, 1]],
+]
+
+[sub-with-rhs-neg]
+meta = {is_simplify = true}
+match.op = '-'
+match.lhs = {not_op = 'neg'}
+match.rhs = {op = 'neg'}
+tests = [
+    {from = 'a--b', to = 'a + b'},
+]
+[sub-with-rhs-neg.rewrite]
+base = "1 + 1"
+replace = [
+    [[0], [0]],
+    [[1, 0], [1]],
+]
+
+[mul-with-lhs-negation]
+meta = {is_simplify = true}
+match.op = '*'
+match.lhs = {op = 'neg'}
+match.rhs = {not_op = 'neg'}
+tests = [
+	{from = '(-a) * b', to = '-(a * b)'},
+	{from = '-2 * x', to = '-(2x)'},
+	{from = '-(x + 1) * y', to = '-((x + 1) * y)'},
+]
+no_match = ['a * b', '(-a) * (-b)', 'a * (-b)']
+[mul-with-lhs-negation.rewrite]
+base = "-(1 * 1)"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1], [0, 1]],
+]
+
+[mul-with-rhs-negation]
+meta = {is_simplify = true}
+match.op = '*'
+match.lhs = {not_op = 'neg'}
+match.rhs = {op = 'neg'}
+tests = [
+	{from = 'a * (-b)', to = '-(a * b)'},
+	{from = '2 * -x', to = '-(2x)'},
+]
+no_match = ['a * b', '(-a) * (-b)', '(-a) * b']
+[mul-with-rhs-negation.rewrite]
+base = "-(1 * 1)"
+replace = [
+    [[0], [0, 0]],
+    [[1, 0], [0, 1]],
+]
+
+[div-with-lhs-negation]
+meta = {is_simplify = true}
+match.op = '/'
+match.lhs = {op = 'neg'}
+match.rhs = {not_op = 'neg'}
+tests = [
+	{from = '(-a) / b', to = '-(a / b)'},
+	{from = '-1 / x', to = '-(1 / x)'},
+]
+no_match = ['a / b', '(-a) / (-b)', 'a / (-b)']
+[div-with-lhs-negation.rewrite]
+base = "-(1 / 1)"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1], [0, 1]],
+]
+
+[div-with-rhs-negation]
+meta = {is_simplify = true}
+match.op = '/'
+match.lhs = {not_op = 'neg'}
+match.rhs = {op = 'neg'}
+tests = [
+	{from = 'a / (-b)', to = '-(a / b)'},
+	{from = 'x / -2', to = '-(x / 2)'},
+]
+no_match = ['a / b', '(-a) / (-b)', '(-a) / b']
+[div-with-rhs-negation.rewrite]
+base = "-(1 / 1)"
+replace = [
+    [[0], [0, 0]],
+    [[1, 0], [0, 1]],
+]
+
+# A negation of a difference is the difference in the other order.
+[neg-of-sub]
+meta = {is_simplify = true}
+match.op = 'neg'
+match.operand = {op = '-'}
+tests = [
+	{from = '-(a - b)', to = 'b - a'},
+	{from = '-(2x - 1)', to = '1 - 2x'},
+]
+no_match = ['-(a + b)', '-a', 'a - b']
+[neg-of-sub.rewrite]
+base = "1 - 1"
+replace = [
+    [[0, 1], [0]],
+    [[0, 0], [1]],
+]
+
+[sub-with-two-negations]
+meta = {is_simplify = true}
+match.op = '-'
+match.lhs = {op = 'neg'}
+match.rhs = {op = 'neg'}
+tests = [
+	{from = '(-a) - (-b)', to = 'b - a'},
+	{from = '-x - -1', to = '1 - x'},
+]
+no_match = ['a - b', '(-a) - b', 'a - (-b)']
+[sub-with-two-negations.rewrite]
+base = "1 - 1"
+replace = [
+    [[1, 0], [0]],
+    [[0, 0], [1]],
+]
+
+[elim-neg-of-0]
+meta = {is_simplify = true}
+match.op = 'neg'
+match.operand = {const = '0'}
+replace.from = [0]
+replace.to = []
+tests = [
+	{from = '-0', to = '0'},
+]
+no_match = ['-1', '-x']
+
+# The set of values of `a ± -b` is the set of values of `a ± b`.
+[pm-with-rhs-negation]
+meta = {is_simplify = true}
+match.op = 'pm'
+match.rhs = {op = 'neg'}
+tests = [
+	{from = 'a ± (-b)', to = 'a ± b'},
+	{from = '1 ± -x', to = '1 ± x'},
+]
+no_match = ['a ± b', '(-a) ± b']
+[pm-with-rhs-negation.rewrite]
+base = "1 ± 1"
+replace = [
+    [[0], [0]],
+    [[1, 0], [1]],
+]

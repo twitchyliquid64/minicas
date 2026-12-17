@@ -85,3 +85,55 @@ mod identities {
         simplifies("2 * 3", "2 * 3");
     }
 }
+
+mod negation {
+    use super::*;
+
+    #[test]
+    fn negation_moves_out_of_a_product() {
+        simplifies("(-a) * b", "-(a * b)");
+        simplifies("a * (-b)", "-(a * b)");
+        simplifies("(-a) * (-b)", "a * b");
+        simplifies("x * -1", "-x");
+        simplifies("-1 * x", "-x");
+    }
+
+    #[test]
+    fn negation_moves_out_of_a_quotient() {
+        simplifies("(-a) / b", "-(a / b)");
+        simplifies("a / (-b)", "-(a / b)");
+        simplifies("(-a) / (-b)", "a / b");
+        simplifies("a / -1", "-a");
+    }
+
+    #[test]
+    fn negation_of_difference_reverses_it() {
+        simplifies("-(a - b)", "b - a");
+        simplifies("-(-(a - b))", "a - b");
+    }
+
+    #[test]
+    fn subtraction_of_negations() {
+        simplifies("(-a) - (-b)", "b - a");
+        simplifies("(-a) - b", "-(a + b)");
+        simplifies("a - (-b)", "a + b");
+    }
+
+    #[test]
+    fn negations_of_negations_cancel() {
+        simplifies("---a", "-a");
+        simplifies("----a", "a");
+        simplifies("-0", "0");
+    }
+
+    #[test]
+    fn plus_or_minus_ignores_negation() {
+        simplifies("a ± (-b)", "a ± b");
+    }
+
+    #[test]
+    fn negative_coefficient_moves_out() {
+        simplifies_all("-2 * 3x", "-(6x)");
+        simplifies_all("3x * -2", "-(6x)");
+    }
+}

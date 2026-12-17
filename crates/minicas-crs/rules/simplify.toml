@@ -19,18 +19,6 @@ tests = [
 	{from = '4 + x', to = 'x + 4'},
 ]
 
-
-[elim-negation-of-negation]
-meta = {is_simplify = true}
-match.op = 'neg'
-match.lhs = {op = 'neg'}
-replace.from = [0, 0]
-replace.to = []
-tests = [
-	{from = '--a', to = 'a'},
-]
-
-
 [elim-mul-by-1]
 meta = {is_simplify = true, commutative = true}
 match.op = '*'
@@ -78,7 +66,6 @@ tests = [
 	{from = '0 / a', to = '0'},
 ]
 
-
 [abs-of-negation]
 meta = {is_simplify = true}
 match.op = 'abs'
@@ -96,67 +83,6 @@ replace.from = [0]
 replace.to = []
 tests = [
 	{from = '||2x||', to = '|2x|'},
-]
-
-[div-with-two-negations]
-meta = {is_simplify = true}
-match.op = '/'
-match.lhs = {op = 'neg'}
-match.rhs = {op = 'neg'}
-actions = [
-    {from = [0, 0], to = [0]},
-    {from = [1, 0], to = [1]},
-]
-tests = [
-	{from = '(-a)/(-b)', to = 'a/b'},
-]
-
-[mul-with-two-negations]
-meta = {is_simplify = true}
-match.op = '*'
-match.lhs = {op = 'neg'}
-match.rhs = {op = 'neg'}
-actions = [
-    {from = [0, 0], to = [0]},
-    {from = [1, 0], to = [1]},
-]
-tests = [
-	{from = '(-a) * (-b)', to = 'a*b'},
-]
-
-[add-with-two-negations]
-meta = {is_simplify = true}
-match.op = '+'
-match.lhs = {op = 'neg'}
-match.rhs = {op = 'neg'}
-tests = [
-	{from = '(-a) + (-b)', to = '-(a+b)'},
-]
-[add-with-two-negations.rewrite]
-base = "-(1 + 1)"
-replace = [
-    [[0, 0], [0, 0]],
-    [[1, 0], [0, 1]],
-]
-
-# An addition with one negated operand is a subtraction.
-[add-with-one-negation]
-meta = {is_simplify = true, commutative = true}
-match.op = '+'
-match.lhs = {not_op = 'neg'}
-match.rhs = {op = 'neg'}
-tests = [
-	{from = 'a + (-b)', to = 'a - b'},
-	{from = '-a + b', to = 'b - a'},
-	{from = 'x + -2', to = 'x - 2'},
-	{from = '-2 + x', to = 'x - 2'},
-]
-no_match = ['a + b', '-a + -b']
-[add-with-one-negation.rewrite]
-base = "1 - 1"
-replace = [
-    [[0], [0]],
-    [[1, 0], [1]],
 ]
 
 [elim-add-with-0]
@@ -184,36 +110,6 @@ tests = [
 	{from = '1 / (1/(x + 1))', to = 'x + 1'},
 ]
 no_match = ['2 / (1/a)', '1 / (2/a)', '1 / a']
-
-[sub-with-lhs-neg]
-meta = {is_simplify = true}
-match.op = '-'
-match.lhs = {op = 'neg'}
-match.rhs = {not_op = 'neg'}
-tests = [
-    {from = '(-a) - b', to = '-(a + b)'},
-]
-[sub-with-lhs-neg.rewrite]
-base = "-(1 + 1)"
-replace = [
-    [[0, 0], [0, 0]],
-    [[1], [0, 1]],
-]
-
-[sub-with-rhs-neg]
-meta = {is_simplify = true}
-match.op = '-'
-match.lhs = {not_op = 'neg'}
-match.rhs = {op = 'neg'}
-tests = [
-    {from = 'a--b', to = 'a + b'},
-]
-[sub-with-rhs-neg.rewrite]
-base = "1 + 1"
-replace = [
-    [[0], [0]],
-    [[1, 0], [1]],
-]
 
 [elim-sub-num-0-lhs]
 meta = {is_simplify = true}
