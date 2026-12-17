@@ -38,33 +38,20 @@ tests = [
 base = "1"
 replace = []
 
-[elim-mul-div-cancel-lhs-with-denom]
-meta = {is_simplify = true}
+# A product of a quotient and its denominator is the numerator.
+[elim-mul-div-cancel-with-denom]
+meta = {is_simplify = true, commutative = true}
 match.op = '*'
 match.rhs = {op = '/'}
 match.equal = [{l = [0], r = [1, 1]}]
+replace.from = [1, 0]
+replace.to = []
 tests = [
     {from = 'a * (b/a)', to = 'b'},
-]
-[elim-mul-div-cancel-lhs-with-denom.rewrite]
-base = "1"
-replace = [
-    [[1, 0], []],
-]
-
-[elim-mul-div-cancel-rhs-with-denom]
-meta = {is_simplify = true}
-match.op = '*'
-match.lhs = {op = '/'}
-match.equal = [{l = [0, 1], r = [1]}]
-tests = [
     {from = '(b/a) * a', to = 'b'},
+    {from = '(x + 1) * (y / (x + 1))', to = 'y'},
 ]
-[elim-mul-div-cancel-rhs-with-denom.rewrite]
-base = "1"
-replace = [
-    [[0, 0], []],
-]
+no_match = ['a * (a/b)', '(a/b) * b * c']
 
 [elim-div-mul-cancel-lhs-with-denom]
 meta = {is_simplify = true}

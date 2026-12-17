@@ -78,39 +78,26 @@ fold = [
     [0],
 ]
 
-[mul-coefficients-lhs]
+# A constant times a product with a constant coefficient is a product with
+# one coefficient.
+[mul-coefficients]
+meta.commutative = true
 match.op = '*'
 match.lhs = {op = 'const'}
 match.rhs = {op = '*', lhs = {op = 'const'}}
 
 tests = [
     {from = '2 * 3x', to = '6x'},
+    {from = '3x * 2', to = '6x'},
+    {from = '0.5 * (4 * (x + y))', to = '2 * (x + y)'},
 ]
-[mul-coefficients-lhs.rewrite]
+no_match = ['2 * (x * 3)', 'x * 3x']
+[mul-coefficients.rewrite]
 base = "(1*2) * 3"
 replace = [
     [[0], [0, 0]],
     [[1, 0], [0, 1]],
     [[1, 1], [1]],
-]
-fold = [
-    [0],
-]
-
-[mul-coefficients-rhs]
-match.op = '*'
-match.lhs = {op = '*', lhs = {op = 'const'}}
-match.rhs = {op = 'const'}
-
-tests = [
-    {from = '3x * 2', to = '6x'},
-]
-[mul-coefficients-rhs.rewrite]
-base = "(1*2) * 3"
-replace = [
-    [[1], [0, 0]],
-    [[0, 0], [0, 1]],
-    [[0, 1], [1]],
 ]
 fold = [
     [0],

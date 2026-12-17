@@ -22,6 +22,8 @@ use toml::de;
 include!(concat!(env!("OUT_DIR"), "/rules.rs"));
 
 #[cfg(test)]
+mod e2e;
+#[cfg(test)]
 mod numeric;
 
 /// Returns all CRS rules.

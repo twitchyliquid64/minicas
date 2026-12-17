@@ -32,24 +32,31 @@ tests = [
 
 
 [elim-mul-by-1]
-meta = {is_simplify = true}
+meta = {is_simplify = true, commutative = true}
 match.op = '*'
 match.lhs = {const = '1'}
 replace.from = [1]
 replace.to = []
 tests = [
 	{from = '1 * 12', to = '12'},
+	{from = '1 * x', to = 'x'},
+	{from = 'x * 1', to = 'x'},
+	{from = '0.5 * 1', to = '0.5'},
 ]
+no_match = ['2 * x', 'x * 2']
 
 [elim-mul-by-0]
-meta = {is_simplify = true}
+meta = {is_simplify = true, commutative = true}
 match.op = '*'
 match.lhs = {const = '0'}
 replace.from = [0]
 replace.to = []
 tests = [
 	{from = '0 * a', to = '0'},
+	{from = 'a * 0', to = '0'},
+	{from = '0 * (x + 1)', to = '0'},
 ]
+no_match = ['1 * a', 'a * 2']
 
 [elim-div-denom-1]
 meta = {is_simplify = true}
@@ -132,55 +139,38 @@ replace = [
     [[1, 0], [0, 1]],
 ]
 
-[add-with-rhs-negation]
-meta = {is_simplify = true}
+# An addition with one negated operand is a subtraction.
+[add-with-one-negation]
+meta = {is_simplify = true, commutative = true}
 match.op = '+'
 match.lhs = {not_op = 'neg'}
 match.rhs = {op = 'neg'}
 tests = [
 	{from = 'a + (-b)', to = 'a - b'},
+	{from = '-a + b', to = 'b - a'},
+	{from = 'x + -2', to = 'x - 2'},
+	{from = '-2 + x', to = 'x - 2'},
 ]
-[add-with-rhs-negation.rewrite]
+no_match = ['a + b', '-a + -b']
+[add-with-one-negation.rewrite]
 base = "1 - 1"
 replace = [
     [[0], [0]],
     [[1, 0], [1]],
 ]
 
-[add-with-lhs-negation]
-meta = {is_simplify = true}
-match.op = '+'
-match.lhs = {op = 'neg'}
-match.rhs = {not_op = 'neg'}
-tests = [
-	{from = '-a + b', to = 'b - a'},
-]
-[add-with-lhs-negation.rewrite]
-base = "1 - 1"
-replace = [
-    [[0, 0], [1]],
-    [[1], [0]],
-]
-
-[elim-add-with-0-lhs]
-meta = {is_simplify = true}
+[elim-add-with-0]
+meta = {is_simplify = true, commutative = true}
 match.op = '+'
 match.lhs = {const = '0'}
 replace.from = [1]
 replace.to = []
 tests = [
 	{from = '0 + a', to = 'a'},
-]
-
-[elim-add-with-0-rhs]
-meta = {is_simplify = true}
-match.op = '+'
-match.rhs = {const = '0'}
-replace.from = [0]
-replace.to = []
-tests = [
 	{from = 'a + 0', to = 'a'},
+	{from = '0 + (x * y)', to = 'x * y'},
 ]
+no_match = ['1 + a', 'a + 1']
 
 [recip-of-div]
 meta = {is_simplify = true}
