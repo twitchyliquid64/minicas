@@ -46,25 +46,6 @@ tests = [
 ]
 no_match = ['1 * a', 'a * 2']
 
-[abs-of-negation]
-meta = {is_simplify = true}
-match.op = 'abs'
-match.lhs = {op = 'neg'}
-replace.from = [0, 0]
-replace.to = [0]
-tests = [
-	{from = '|-a|', to = '|a|'},
-]
-[elim-abs-of-abs]
-meta = {is_simplify = true}
-match.op = 'abs'
-match.lhs = {op = 'abs'}
-replace.from = [0]
-replace.to = []
-tests = [
-	{from = '||2x||', to = '|2x|'},
-]
-
 [elim-add-with-0]
 meta = {is_simplify = true, commutative = true}
 match.op = '+'

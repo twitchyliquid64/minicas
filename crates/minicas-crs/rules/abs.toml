@@ -1,0 +1,123 @@
+# Rules for absolute values.
+
+[abs-of-negation]
+meta = {is_simplify = true}
+match.op = 'abs'
+match.lhs = {op = 'neg'}
+replace.from = [0, 0]
+replace.to = [0]
+tests = [
+	{from = '|-a|', to = '|a|'},
+	{from = '|-(x - 1)|', to = '|x - 1|'},
+]
+no_match = ['|a|', '-|a|']
+
+[elim-abs-of-abs]
+meta = {is_simplify = true}
+match.op = 'abs'
+match.lhs = {op = 'abs'}
+replace.from = [0]
+replace.to = []
+tests = [
+	{from = '||2x||', to = '|2x|'},
+	{from = '||a - b||', to = '|a - b|'},
+]
+no_match = ['|a|', '|-|a||']
+
+# The absolute value of a product is the product of the absolute values.
+# Constant folding gives the absolute value of a constant coefficient.
+[abs-of-product]
+meta = {is_simplify = true}
+match.op = 'abs'
+match.operand = {op = '*'}
+tests = [
+	{from = '|x * y|', to = '|x| * |y|'},
+	{from = '|2x|', to = '2 * |x|'},
+	{from = '|(a + b) * c|', to = '|a + b| * |c|'},
+]
+no_match = ['|x + y|', '|x| * |y|']
+[abs-of-product.rewrite]
+base = "|1| * |1|"
+replace = [
+    [[0, 0], [0, 0]],
+    [[0, 1], [1, 0]],
+]
+fold = [[0], [1]]
+
+# The absolute value of a quotient is the quotient of the absolute values.
+[abs-of-quotient]
+meta = {is_simplify = true}
+match.op = 'abs'
+match.operand = {op = '/'}
+tests = [
+	{from = '|x / y|', to = '|x| / |y|'},
+	{from = '|x / 2|', to = '|x| / 2'},
+]
+no_match = ['|x - y|', '|x| / |y|']
+[abs-of-quotient.rewrite]
+base = "|1| / |1|"
+replace = [
+    [[0, 0], [0, 0]],
+    [[0, 1], [1, 0]],
+]
+fold = [[0], [1]]
+
+# The absolute value of a constant that is not negative is the constant.
+[abs-of-nonnegative-constant]
+meta = {is_simplify = true}
+match.op = 'abs'
+match.operand = {is = 'nonnegative'}
+tests = [
+	{from = '|2|', to = '2'},
+	{from = '|0|', to = '0'},
+	{from = '|1 + 1|', to = '1 + 1'},
+	{from = '|0.5|', to = '0.5'},
+]
+no_match = ['|x|', '|-2|', '|1 - 2|']
+replace.from = [0]
+replace.to = []
+
+# An even power is not negative, so its absolute value is the power.
+[abs-of-even-pow]
+meta = {is_simplify = true}
+match.op = 'abs'
+match.operand = {op = 'pow', rhs = {is = 'even'}}
+tests = [
+	{from = '|pow(x, 2)|', to = 'pow(x, 2)'},
+	{from = '|pow(x - y, 4)|', to = 'pow(x - y, 4)'},
+	{from = '|pow(x, -2)|', to = 'pow(x, -2)'},
+]
+no_match = ['|pow(x, 3)|', '|pow(x, n)|']
+replace.from = [0]
+replace.to = []
+
+# An even power of an absolute value is the even power of the operand.
+[pow-of-abs-even]
+meta = {is_simplify = true}
+match.op = 'pow'
+match.lhs = {op = 'abs'}
+match.rhs = {is = 'even'}
+tests = [
+	{from = 'pow(|x|, 2)', to = 'pow(x, 2)'},
+	{from = 'pow(|x + 1|, 4)', to = 'pow(x + 1, 4)'},
+]
+no_match = ['pow(|x|, 3)', 'pow(|x|, n)', 'pow(x, 2)']
+[pow-of-abs-even.rewrite]
+base = "pow(1, 1)"
+replace = [
+    [[0, 0], [0]],
+    [[1], [1]],
+]
+
+# An even root is not negative, so its absolute value is the root.
+[abs-of-even-root]
+meta = {is_simplify = true}
+match.op = 'abs'
+match.operand = {op = 'root', rhs = {is = 'even'}}
+tests = [
+	{from = '|sqrt(x)|', to = 'sqrt(x)'},
+	{from = '|root(x + 1, 4)|', to = 'root(x + 1, 4)'},
+]
+no_match = ['|root(x, 3)|', '|root(x, n)|']
+replace.from = [0]
+replace.to = []

@@ -360,3 +360,46 @@ mod fractions {
         simplifies("a / 1", "a");
     }
 }
+
+mod abs {
+    use super::*;
+
+    #[test]
+    fn absolute_value_of_product_and_quotient() {
+        simplifies("|x * y|", "|x| * |y|");
+        simplifies("|2x|", "2 * |x|");
+        simplifies("|-2x|", "2 * |x|");
+        simplifies("|x / y|", "|x| / |y|");
+    }
+
+    #[test]
+    fn absolute_value_of_value_that_is_not_negative() {
+        simplifies("|3|", "3");
+        simplifies("|-3|", "3");
+        simplifies("|pow(x, 2)|", "pow(x, 2)");
+        simplifies("|sqrt(x)|", "sqrt(x)");
+        simplifies("|x|", "|x|");
+        simplifies("|pow(x, 3)|", "|pow(x, 3)|");
+    }
+
+    #[test]
+    fn even_power_of_absolute_value() {
+        simplifies("pow(|x|, 2)", "pow(x, 2)");
+        simplifies("|x| * |x|", "pow(x, 2)");
+        simplifies("pow(|x|, 3)", "pow(|x|, 3)");
+    }
+
+    #[test]
+    fn nested_absolute_values_and_negations() {
+        simplifies("||x||", "|x|");
+        simplifies("|-x|", "|x|");
+        simplifies("|-|x||", "|x|");
+    }
+
+    #[test]
+    fn square_root_of_square() {
+        simplifies("sqrt(pow(x, 2))", "|x|");
+        simplifies("sqrt(x * x)", "|x|");
+        simplifies("root(pow(x, 3), 3)", "x");
+    }
+}
