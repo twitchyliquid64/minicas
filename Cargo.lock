@@ -53,7 +53,7 @@ checksum = "78ca9ab1a0babb1e7d5695e3530886289c18cf2f87ec19a575a0abdce112e3a3"
 
 [[package]]
 name = "minicas"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "minicas-core",
  "minicas-crs",
@@ -61,7 +61,7 @@ dependencies = [
 
 [[package]]
 name = "minicas-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "itertools",
  "nom",
@@ -75,7 +75,7 @@ dependencies = [
 
 [[package]]
 name = "minicas-crs"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "minicas-core",
  "num",
