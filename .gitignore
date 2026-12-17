@@ -1,1 +1,6 @@
 /target
+
+# Claude Code / git worktree scratch dirs
+.claude/
+.worktrees/
+.scratch/
