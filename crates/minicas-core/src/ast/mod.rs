@@ -326,7 +326,10 @@ impl<'a> TryFrom<&'a str> for Node {
 
     fn try_from(s: &'a str) -> Result<Self, Self::Error> {
         match parse::parse(s) {
-            Ok((_, pn)) => Node::try_from(pn),
+            Ok((rest, pn)) if rest.trim().is_empty() => Node::try_from(pn),
+            // The parser stops at the first input that it cannot read. Text
+            // after that point is an error, not an expression to ignore.
+            Ok((rest, _)) => Err(format!("unexpected input: `{}`", rest.trim())),
             Err(e) => Err(format!("parse err: {}", e)),
         }
     }
@@ -1114,6 +1117,23 @@ mod tests {
     /// Evaluates the expression with no variables.
     fn eval_const(s: &str) -> Result<TyValue, EvalError> {
         Node::try_from(s).unwrap().finite_eval(&())
+    }
+
+    #[test]
+    fn parse_rejects_trailing_input() {
+        assert_eq!(
+            Node::try_from("1.5x"),
+            Err("unexpected input: `x`".to_string())
+        );
+        assert_eq!(
+            Node::try_from("2 3"),
+            Err("unexpected input: `3`".to_string())
+        );
+        assert_eq!(
+            Node::try_from("x y"),
+            Err("unexpected input: `y`".to_string())
+        );
+        assert_eq!(Node::try_from(" x + 1 "), Node::try_from("x + 1"));
     }
 
     #[test]
