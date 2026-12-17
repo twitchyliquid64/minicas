@@ -186,12 +186,14 @@ tests = [
 meta = {is_simplify = true}
 match.op = '/'
 match.lhs = {const = '1'}
-match.rhs = {op = '/'}
-replace.from = [1]
+match.rhs = {op = '/', lhs = {const = '1'}}
+replace.from = [1, 1]
 replace.to = []
 tests = [
-	{from = '1 / (1/a)', to = '1/a'},
+	{from = '1 / (1/a)', to = 'a'},
+	{from = '1 / (1/(x + 1))', to = 'x + 1'},
 ]
+no_match = ['2 / (1/a)', '1 / (2/a)', '1 / a']
 
 [sub-with-lhs-neg]
 meta = {is_simplify = true}
