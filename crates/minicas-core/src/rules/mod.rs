@@ -6,7 +6,7 @@ use crate::pred::{Predicate, PredicateOp};
 use serde::{Deserialize, Deserializer};
 
 mod pred_spec;
-pub use pred_spec::PredSpec;
+pub use pred_spec::{PredSpec, ValueClassNames};
 
 /// Describes a rule test, which consists of the expected AST
 /// before and after applying a rule.

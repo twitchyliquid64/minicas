@@ -1,5 +1,5 @@
 use crate::ast::{Const, Node};
-use crate::pred::{Predicate, PredicateOp, ValueClass};
+use crate::pred::{Predicate, PredicateOp, UnknownValueClass, ValueClass};
 use serde::Deserialize;
 use std::convert::TryInto;
 
@@ -9,6 +9,42 @@ pub struct EqualPair {
     l: Vec<usize>,
     #[serde(alias = "and")]
     r: Vec<usize>,
+}
+
+/// One or more names of [ValueClass] values in a rule file, such as
+/// `is = 'even'` or `is = ['integer', 'positive']`.
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum ValueClassNames {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl ValueClassNames {
+    /// Returns the classes with the names.
+    ///
+    /// # Errors
+    ///
+    /// Returns [UnknownValueClass] for the first name that is not a class.
+    ///
+    /// ```
+    /// # use minicas_core::rules::ValueClassNames;
+    /// # use minicas_core::pred::ValueClass;
+    /// let names = ValueClassNames::Many(vec!["integer".into(), "positive".into()]);
+    /// assert_eq!(
+    ///     names.classes(),
+    ///     Ok(vec![ValueClass::Integer, ValueClass::Positive])
+    /// );
+    /// ```
+    pub fn classes(&self) -> Result<Vec<ValueClass>, UnknownValueClass> {
+        match self {
+            Self::One(name) => ValueClass::try_from(name.as_str()).map(|c| vec![c]),
+            Self::Many(names) => names
+                .iter()
+                .map(|name| ValueClass::try_from(name.as_str()))
+                .collect(),
+        }
+    }
 }
 
 /// Describes how a predicate is specified in a rule file.
@@ -21,9 +57,9 @@ pub struct PredSpec {
     #[serde(alias = "const")]
     pub const_val: Option<String>,
 
-    /// The name of a [ValueClass]. The node matches if it has no variables
-    /// and its value is in the class.
-    pub is: Option<String>,
+    /// The names of [ValueClass] values. The node matches if it has no
+    /// variables and its value is in each class.
+    pub is: Option<ValueClassNames>,
 
     #[serde(alias = "equivalent")]
     pub equal: Option<Vec<EqualPair>>,
@@ -106,11 +142,12 @@ impl TryInto<Predicate> for PredSpec {
                 },
                 None => None,
             },
-            value_class: self
+            value_classes: self
                 .is
-                .map(|class| ValueClass::try_from(class.as_str()))
+                .map(|names| names.classes())
                 .transpose()
-                .map_err(|e| e.to_string())?,
+                .map_err(|e| e.to_string())?
+                .unwrap_or_default(),
             arity: self.arity,
             equivalent,
             children,
@@ -176,7 +213,16 @@ mod tests {
                 .unwrap()
                 .try_into(),
             Ok(Predicate {
-                value_class: Some(ValueClass::Even),
+                value_classes: vec![ValueClass::Even],
+                ..Predicate::default()
+            })
+        );
+        assert_eq!(
+            de::from_str::<PredSpec>(r#"is = ['integer', 'positive']"#)
+                .unwrap()
+                .try_into(),
+            Ok(Predicate {
+                value_classes: vec![ValueClass::Integer, ValueClass::Positive],
                 ..Predicate::default()
             })
         );

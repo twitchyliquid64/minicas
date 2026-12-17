@@ -131,7 +131,8 @@ The rules are TOML files in `crates/minicas-crs/rules/`. The build script of
 - `match`: the predicate that selects the node. `match.op` is the operator.
   `match.lhs` and `match.rhs` are predicates on the operands. `is` matches
   an expression with no variables whose value is in a class: `integer`,
-  `even`, `odd`, `positive`, `negative`, `nonnegative` or `nonzero`.
+  `even`, `odd`, `positive`, `negative`, `nonnegative` or `nonzero`. A list
+  of classes, such as `is = ['integer', 'positive']`, needs each class.
 - An action: `replace` (copy one node over another), `swap` (exchange two
   nodes) or `rewrite` (build a new node from a template). Each node is given
   by its path from the matched node, as a list of operand indices.

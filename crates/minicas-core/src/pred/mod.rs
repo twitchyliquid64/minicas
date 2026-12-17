@@ -148,8 +148,8 @@ pub struct Predicate {
     /// Match if the node is a constant with some value.
     pub const_value: Option<TyValue>,
 
-    /// Match if the node has no variables and its value is in the class.
-    pub value_class: Option<ValueClass>,
+    /// Match if the node has no variables and its value is in each class.
+    pub value_classes: Vec<ValueClass>,
 
     /// Match if the descendant nodes specified by the two paths are equal.
     pub equivalent: Vec<(Path, Path)>,
@@ -205,10 +205,13 @@ impl Predicate {
                 return false;
             }
         }
-        if let Some(class) = self.value_class {
+        if !self.value_classes.is_empty() {
             // An expression with a variable fails to evaluate, so it does
             // not match.
-            if !n.finite_eval(&()).is_ok_and(|v| class.contains(&v)) {
+            let in_classes = n
+                .finite_eval(&())
+                .is_ok_and(|v| self.value_classes.iter().all(|c| c.contains(&v)));
+            if !in_classes {
                 return false;
             }
         }
@@ -462,7 +465,7 @@ mod tests {
     #[test]
     fn value_class_matches_constant_expression() {
         let even = Predicate {
-            value_class: Some(ValueClass::Even),
+            value_classes: vec![ValueClass::Even],
             ..Default::default()
         };
         assert!(even.matches(&Node::try_from("2").unwrap()));
@@ -477,7 +480,7 @@ mod tests {
     #[test]
     fn value_class_odd() {
         let odd = Predicate {
-            value_class: Some(ValueClass::Odd),
+            value_classes: vec![ValueClass::Odd],
             ..Default::default()
         };
         assert!(odd.matches(&Node::try_from("3").unwrap()));
@@ -491,7 +494,7 @@ mod tests {
     fn value_class_sign() {
         let matches = |class, s| {
             Predicate {
-                value_class: Some(class),
+                value_classes: vec![class],
                 ..Default::default()
             }
             .matches(&Node::try_from(s).unwrap())
@@ -507,6 +510,17 @@ mod tests {
         assert!(matches(ValueClass::Integer, "-7"));
         assert!(!matches(ValueClass::Integer, "1 / 2"));
         assert!(!matches(ValueClass::Integer, "true"));
+    }
+
+    #[test]
+    fn value_classes_must_all_match() {
+        let positive_integer = Predicate {
+            value_classes: vec![ValueClass::Positive, ValueClass::Integer],
+            ..Default::default()
+        };
+        assert!(positive_integer.matches(&Node::try_from("3").unwrap()));
+        assert!(!positive_integer.matches(&Node::try_from("0.5").unwrap()));
+        assert!(!positive_integer.matches(&Node::try_from("-3").unwrap()));
     }
 
     #[test]
