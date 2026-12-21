@@ -36,6 +36,8 @@ mod typecheck;
 pub use typecheck::{TypeError, typecheck};
 mod rearrange;
 pub use rearrange::{RaiseError, make_subject};
+mod trace;
+pub use trace::{NodeId, NodeIndex, Observation, Trace};
 
 /// Errors that can occur when evaluating an AST.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]

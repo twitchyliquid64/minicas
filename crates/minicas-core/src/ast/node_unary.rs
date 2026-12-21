@@ -81,25 +81,23 @@ impl Unary {
         &mut self.val
     }
 
+    /// Returns the result of the operation for the value of the operand.
+    pub(crate) fn eval_op(op: UnaryOp, v: TyValue) -> Result<TyValue, EvalError> {
+        use num::Signed;
+        match (op, v) {
+            (UnaryOp::Negate, TyValue::Rational(r)) => Ok(TyValue::Rational(-r)),
+            (UnaryOp::Negate, TyValue::Bool(b)) => Ok(TyValue::Bool(!b)),
+            (UnaryOp::Abs, TyValue::Rational(r)) => Ok(TyValue::Rational(r.abs())),
+            (UnaryOp::Abs, TyValue::Bool(_)) => Err(EvalError::UnexpectedType(vec![Ty::Bool])),
+        }
+    }
+
     /// Computes a single finite solution, if possible.
     pub(crate) fn finite_eval<C: EvalContext + ?Sized>(
         &self,
         ctx: &C,
     ) -> Result<TyValue, EvalError> {
-        use UnaryOp::*;
-        match self.op {
-            Negate => match self.val.finite_eval(ctx)? {
-                TyValue::Rational(r) => Ok(TyValue::Rational(-r)),
-                TyValue::Bool(b) => Ok(TyValue::Bool(!b)),
-            },
-            Abs => {
-                use num::Signed;
-                match self.val.finite_eval(ctx)? {
-                    TyValue::Rational(r) => Ok(TyValue::Rational(r.abs())),
-                    TyValue::Bool(_) => Err(EvalError::UnexpectedType(vec![Ty::Bool])),
-                }
-            }
-        }
+        Self::eval_op(self.op, self.val.finite_eval(ctx)?)
     }
 
     pub(crate) fn eval<C: EvalContext + ?Sized>(&self, ctx: &C) -> Result<EvalIter<'_>, EvalError> {

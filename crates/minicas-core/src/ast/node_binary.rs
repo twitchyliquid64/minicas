@@ -342,8 +342,9 @@ impl Binary {
         &mut self.rhs
     }
 
+    /// Returns the result of the operation for the values of the operands.
     #[inline]
-    fn eval_op(op: &BinaryOp, l: TyValue, r: TyValue) -> Result<TyValue, EvalError> {
+    pub(crate) fn eval_op(op: &BinaryOp, l: TyValue, r: TyValue) -> Result<TyValue, EvalError> {
         use BinaryOp::*;
         match (op, l, r) {
             (PlusOrMinus, _, _) => Err(EvalError::Multiple),
