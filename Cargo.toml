@@ -13,7 +13,6 @@ edition = "2024"
 version = "0.3.0"
 license = "MIT OR Apache-2.0"
 rust-version = "1.85" # MSRV: the first release with edition 2024.
-homepage = "https://github.com/twitchyliquid64/minicas"
 repository = "https://github.com/twitchyliquid64/minicas"
 keywords = ["algebra", "equations", "cas"]
 
