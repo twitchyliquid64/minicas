@@ -50,7 +50,7 @@
 
 pub mod ast;
 mod ty;
-pub use ty::{NonFiniteFloat, Ty, TyValue};
+pub use ty::{EnumTy, EnumTyError, NonFiniteFloat, Ty, TyValue, Variant};
 
 pub mod pred;
 

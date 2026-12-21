@@ -87,6 +87,9 @@ pub(crate) enum Op {
     Const(usize),
     /// A boolean constant.
     Bool(bool),
+    /// A constant that is a variant of an enumeration. The field is the
+    /// position of the variant in its type.
+    Variant(usize),
     /// A variable. The field is the position of the variable in
     /// [Program::variables].
     Var(usize),
@@ -202,6 +205,7 @@ impl Program {
                 Some(match n {
                     Node::Const(c) => match c.value() {
                         TyValue::Bool(b) => Op::Bool(*b),
+                        TyValue::Variant(v) => Op::Variant(v.index()),
                         TyValue::Rational(_) => {
                             let position = *next_constant;
                             *next_constant += 1;
@@ -378,6 +382,7 @@ impl Program {
             .iter()
             .map(|(id, observation)| match observation {
                 Observation::Value(TyValue::Bool(b)) => NodeValue::Bool(*b),
+                Observation::Value(TyValue::Variant(v)) => NodeValue::Variant(v.index()),
                 Observation::Value(v) => match v.to_f64().filter(|x| x.is_finite()) {
                     Some(x) => NodeValue::Real(x),
                     None => NodeValue::Error {
@@ -571,6 +576,8 @@ pub enum NodeValue<F> {
     Real(F),
     /// The node has this boolean value.
     Bool(bool),
+    /// The node has the variant at this position of its enumeration type.
+    Variant(usize),
     /// The node has no value.
     Error {
         /// The kind of the error.

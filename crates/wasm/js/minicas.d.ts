@@ -2,9 +2,12 @@
 
 /** A value: its exact text, and the nearest number for a rational value. */
 export interface Value {
-  /** The exact value: `3/2`, `-4` or `true`. */
+  /** The exact value: `3/2`, `-4`, `true` or the name of a variant. */
   text: string;
-  /** The nearest number to a rational value. Null for a boolean value. */
+  /**
+   * The nearest number to a rational value. Null for a boolean value and
+   * for a variant of an enumeration.
+   */
   approx: number | null;
 }
 

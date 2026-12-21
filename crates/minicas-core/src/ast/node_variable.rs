@@ -27,7 +27,7 @@ impl Var {
 
     /// Returns the type of the constant value.
     pub fn returns(&self) -> Option<Ty> {
-        self.ty
+        self.ty.clone()
     }
 
     /// Returns the identifier this variable is referenced by.

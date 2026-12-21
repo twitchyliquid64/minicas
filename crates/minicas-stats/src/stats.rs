@@ -275,6 +275,9 @@ impl NodeStats {
                 self.truths += u64::from(b);
                 None
             }
+            // A variant has no numeric statistics. The node counts as
+            // reached.
+            NodeValue::Variant(_) => None,
             NodeValue::Real(v) => {
                 self.values.push(v);
                 self.histogram.push(v);

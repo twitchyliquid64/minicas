@@ -37,11 +37,12 @@ impl Part {
 }
 
 /// Returns the value as `{text, approx}`. `approx` is the nearest `f64` to
-/// a rational value, and null for a boolean value.
+/// a rational value, and null for a boolean value and for a variant of an
+/// enumeration.
 pub(crate) fn value(v: &TyValue) -> Json {
     let approx = match v {
         TyValue::Rational(r) => r.to_f64().into(),
-        TyValue::Bool(_) => Json::Null,
+        TyValue::Bool(_) | TyValue::Variant(_) => Json::Null,
     };
     Json::object([("text", v.to_string().into()), ("approx", approx)])
 }

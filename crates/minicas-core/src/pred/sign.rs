@@ -195,12 +195,13 @@ fn constant_integer(n: &Node) -> Option<BigInt> {
 }
 
 /// Returns the signs that the values of the expression can have. A boolean
-/// expression has no sign, so the result is [Signs::ANY].
+/// expression and a variant of an enumeration have no sign, so the result is
+/// [Signs::ANY].
 pub(crate) fn signs(n: &Node) -> Signs {
     match n {
         Node::Const(c) => match c.value() {
             TyValue::Rational(r) => Signs::of_number(r),
-            TyValue::Bool(_) => Signs::ANY,
+            TyValue::Bool(_) | TyValue::Variant(_) => Signs::ANY,
         },
         Node::Var(_) => Signs::ANY,
         Node::Unary(u) => match u.op {

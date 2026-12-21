@@ -218,6 +218,7 @@ impl<F: Float> Sample<'_, F> {
         let value = match (self.program.op(id), self.program.index().children(id)) {
             (Op::Const(position), _) => finite(self.constants[position]),
             (Op::Bool(b), _) => NodeValue::Bool(b),
+            (Op::Variant(index), _) => NodeValue::Variant(index),
             (Op::Var(position), _) => match &self.columns[position] {
                 // A value of the batch can be too large for the float type.
                 Some(column) => finite(column[self.row]),
@@ -254,7 +255,7 @@ impl<F: Float> Sample<'_, F> {
                 NodeValue::Bool(true) => Some(passed(self.eval(branch[0], values))),
                 NodeValue::Bool(false) => None,
                 NodeValue::Error { kind, .. } => Some(propagated(kind)),
-                NodeValue::Real(_) | NodeValue::NotReached => {
+                NodeValue::Real(_) | NodeValue::Variant(_) | NodeValue::NotReached => {
                     Some(origin(ErrorKind::UnexpectedType))
                 }
             })
@@ -301,9 +302,9 @@ fn unary<F: Float>(op: UnaryOp, a: NodeValue<F>) -> NodeValue<F> {
         (UnaryOp::Negate, NodeValue::Real(x)) => NodeValue::Real(-x),
         (UnaryOp::Negate, NodeValue::Bool(b)) => NodeValue::Bool(!b),
         (UnaryOp::Abs, NodeValue::Real(x)) => NodeValue::Real(x.abs()),
-        (UnaryOp::Abs, NodeValue::Bool(_)) | (_, NodeValue::NotReached) => {
-            origin(ErrorKind::UnexpectedType)
-        }
+        (UnaryOp::Abs, NodeValue::Bool(_))
+        | (_, NodeValue::Variant(_))
+        | (_, NodeValue::NotReached) => origin(ErrorKind::UnexpectedType),
     }
 }
 

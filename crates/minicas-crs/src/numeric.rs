@@ -45,6 +45,8 @@ const TOLERANCE: f64 = 1e-9;
 enum Value {
     Number(f64),
     Bool(bool),
+    /// The position of a variant in its enumeration type.
+    Variant(usize),
 }
 
 impl Value {
@@ -55,6 +57,7 @@ impl Value {
                 (a - b).abs() <= TOLERANCE * a.abs().max(b.abs()).max(1.0)
             }
             (Self::Bool(a), Self::Bool(b)) => a == b,
+            (Self::Variant(a), Self::Variant(b)) => a == b,
             _ => false,
         }
     }
@@ -65,6 +68,7 @@ impl From<TyValue> for Value {
         match v {
             TyValue::Rational(r) => Self::Number(r.to_f64().unwrap_or(f64::NAN)),
             TyValue::Bool(b) => Self::Bool(b),
+            TyValue::Variant(v) => Self::Variant(v.index()),
         }
     }
 }

@@ -18,6 +18,8 @@ impl UnaryOp {
             (Negate, Some(Bool) | Some(Rational) | None) => true,
             (Abs, Some(Rational) | None) => true,
             (Abs, Some(Bool)) => false,
+            // No unary operator accepts a variant of an enumeration.
+            (Negate | Abs, Some(Enum(_))) => false,
         }
     }
 }
@@ -89,6 +91,7 @@ impl Unary {
             (UnaryOp::Negate, TyValue::Bool(b)) => Ok(TyValue::Bool(!b)),
             (UnaryOp::Abs, TyValue::Rational(r)) => Ok(TyValue::Rational(r.abs())),
             (UnaryOp::Abs, TyValue::Bool(_)) => Err(EvalError::UnexpectedType(vec![Ty::Bool])),
+            (_, v @ TyValue::Variant(_)) => Err(EvalError::UnexpectedType(vec![v.ty()])),
         }
     }
 
@@ -107,6 +110,7 @@ impl Unary {
             Negate => match v {
                 Ok(TyValue::Rational(r)) => Ok(TyValue::Rational(-r)),
                 Ok(TyValue::Bool(b)) => Ok(TyValue::Bool(!b)),
+                Ok(v @ TyValue::Variant(_)) => Err(EvalError::UnexpectedType(vec![v.ty()])),
                 Err(e) => Err(e),
             },
             Abs => {
@@ -114,6 +118,7 @@ impl Unary {
                 match v {
                     Ok(TyValue::Rational(r)) => Ok(TyValue::Rational(r.abs())),
                     Ok(TyValue::Bool(_)) => Err(EvalError::UnexpectedType(vec![Ty::Bool])),
+                    Ok(v @ TyValue::Variant(_)) => Err(EvalError::UnexpectedType(vec![v.ty()])),
                     Err(e) => Err(e),
                 }
             }

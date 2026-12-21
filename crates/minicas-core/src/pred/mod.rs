@@ -123,7 +123,7 @@ impl ValueClass {
         use num::{Integer, Signed, Zero};
         let r = match (self, v) {
             (Self::True, v) => return v == &TyValue::Bool(true),
-            (_, TyValue::Bool(_)) => return false,
+            (_, TyValue::Bool(_) | TyValue::Variant(_)) => return false,
             (_, TyValue::Rational(r)) => r,
         };
         match self {
