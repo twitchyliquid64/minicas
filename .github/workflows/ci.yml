@@ -58,6 +58,6 @@ jobs:
               with:
                   persist-credentials: false
             - name: Install the MSRV toolchain
-              run: rustup toolchain install 1.85 --profile minimal
+              run: rustup toolchain install 1.99 --profile minimal
             - name: Check with the MSRV
-              run: cargo +1.85 check --workspace --all-targets --all-features --locked
+              run: cargo +1.99 check --workspace --all-targets --all-features --locked

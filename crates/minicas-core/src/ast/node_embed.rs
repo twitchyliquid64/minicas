@@ -439,10 +439,9 @@ mod tests {
         type Algorithm = fn(&mut Node);
         let parts = expressions(0x3b3d, 900, 3, Operators::Polynomial);
         let mut changed = 0;
-        for part in parts.chunks_exact(3) {
+        for [a, b, c] in parts.as_chunks::<3>().0 {
             let original = parse(&format!(
-                "(s[Yes: {}, No: {}, Maybe: 2] + {}) * (s[Yes: 1, No: x, Maybe: 2] + x)",
-                part[0], part[1], part[2]
+                "(s[Yes: {a}, No: {b}, Maybe: 2] + {c}) * (s[Yes: 1, No: x, Maybe: 2] + x)"
             ));
             let algorithms: [(&str, Algorithm); 4] = [
                 ("fold", |n| {

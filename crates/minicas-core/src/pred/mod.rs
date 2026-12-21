@@ -164,6 +164,20 @@ impl TryFrom<&str> for ValueClass {
     }
 }
 
+/// Returns true if the expression has the given number of operands.
+///
+/// A constant and a variable have no operands. A piecewise function has two
+/// operands for each branch: the value and the condition.
+fn has_arity(n: &Node, arity: usize) -> bool {
+    match n {
+        Node::Const(_) | Node::Var(_) => arity == 0,
+        Node::Unary(_) => arity == 1,
+        Node::Binary(_) => arity == 2,
+        Node::Piecewise(p) => arity == 2 * p.iter_branches().count(),
+        Node::Embed(e) => arity == e.entries.len(),
+    }
+}
+
 /// Returns true if each value of the expression is in each class.
 ///
 /// An expression with no variables has one value, and the value decides the
@@ -309,19 +323,8 @@ impl Predicate {
         if !self.value_classes.is_empty() && !in_classes(n, &self.value_classes) {
             return false;
         }
-        if let Some(arity) = self.arity {
-            if !match (arity, n) {
-                (0, Node::Const(_) | Node::Var(_)) => true,
-                (_, Node::Const(_) | Node::Var(_)) => false,
-                (2, Node::Binary(_)) => true,
-                (_, Node::Binary(_)) => false,
-                (1, Node::Unary(_)) => true,
-                (_, Node::Unary(_)) => false,
-                (a, Node::Piecewise(p)) => a == 2 * p.iter_branches().count(),
-                (a, Node::Embed(e)) => a == e.entries.len(),
-            } {
-                return false;
-            }
+        if self.arity.is_some_and(|arity| !has_arity(n, arity)) {
+            return false;
         }
 
         let all_equivalent =

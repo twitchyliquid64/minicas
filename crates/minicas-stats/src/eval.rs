@@ -362,15 +362,19 @@ impl<F: Float> Sample<'_, F> {
             .split_last()
             .expect("a piecewise function has an otherwise value");
         branches
-            .chunks_exact(2)
-            .find_map(|branch| match self.eval(branch[1], values, reached) {
-                NodeValue::Bool(true) => Some(passed(self.eval(branch[0], values, reached))),
-                NodeValue::Bool(false) => None,
-                NodeValue::Error { kind, .. } => Some(propagated(kind)),
-                NodeValue::Real(_) | NodeValue::Variant(_) | NodeValue::NotReached => {
-                    Some(origin(ErrorKind::UnexpectedType))
-                }
-            })
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .find_map(
+                |&[value, condition]| match self.eval(condition, values, reached) {
+                    NodeValue::Bool(true) => Some(passed(self.eval(value, values, reached))),
+                    NodeValue::Bool(false) => None,
+                    NodeValue::Error { kind, .. } => Some(propagated(kind)),
+                    NodeValue::Real(_) | NodeValue::Variant(_) | NodeValue::NotReached => {
+                        Some(origin(ErrorKind::UnexpectedType))
+                    }
+                },
+            )
             .unwrap_or_else(|| passed(self.eval(*otherwise, values, reached)))
     }
 }

@@ -12,7 +12,7 @@ resolver = "3"
 edition = "2024"
 version = "0.4.0"
 license = "MIT OR Apache-2.0"
-rust-version = "1.85" # MSRV: the first release with edition 2024.
+rust-version = "1.99" # MSRV: the latest stable release at the time of the last dependency update.
 repository = "https://github.com/twitchyliquid64/minicas"
 keywords = ["algebra", "equations", "cas"]
 
