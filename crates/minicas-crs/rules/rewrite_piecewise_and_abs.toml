@@ -123,3 +123,77 @@ replace = [
     [[0], [1, 0]],
     [[0], [2]],
 ]
+
+# A piecewise function with the term where `0 < term`, and with the negation
+# of the term otherwise, is the absolute value of the term.
+[piecewise-abs-zero-lt-as-unary-abs]
+meta = {alt_form = true}
+match.op = 'piecewise'
+match.num_arms = 2
+match.children = [{}, {op = '<', lhs = {const = '0'}}, {op = 'neg'}]
+match.equal = [{l = [0], r = [1, 1]}, {l = [0], r = [2, 0]}]
+tests = [
+	{from = '{x if 0 < x; otherwise -x}', to = '|x|'},
+	{from = '{x + 1 if 0 < x + 1; otherwise -(x + 1)}', to = '|x + 1|'},
+]
+no_match = ['{x if 0 < y; otherwise -x}', '{x if x < 0; otherwise -x}', '{x if 0 < x; otherwise x}']
+[piecewise-abs-zero-lt-as-unary-abs.rewrite]
+base = "abs(1)"
+replace = [
+    [[0], [0]],
+]
+
+# A piecewise function with the term where `0 <= term`, and with the negation
+# of the term otherwise, is the absolute value of the term.
+[piecewise-abs-zero-lte-as-unary-abs]
+meta = {alt_form = true}
+match.op = 'piecewise'
+match.num_arms = 2
+match.children = [{}, {op = '<=', lhs = {const = '0'}}, {op = 'neg'}]
+match.equal = [{l = [0], r = [1, 1]}, {l = [0], r = [2, 0]}]
+tests = [
+	{from = '{x if 0 <= x; otherwise -x}', to = '|x|'},
+	{from = '{x + 1 if 0 <= x + 1; otherwise -(x + 1)}', to = '|x + 1|'},
+]
+no_match = ['{x if 0 <= y; otherwise -x}', '{x if x <= 0; otherwise -x}', '{x if 0 <= x; otherwise x}']
+[piecewise-abs-zero-lte-as-unary-abs.rewrite]
+base = "abs(1)"
+replace = [
+    [[0], [0]],
+]
+
+# A piecewise function with the negation of the term where `0 > term`, and
+# with the term otherwise, is the absolute value of the term.
+[piecewise-abs-zero-gt-as-unary-abs]
+meta = {alt_form = true}
+match.op = 'piecewise'
+match.num_arms = 2
+match.children = [{op = 'neg'}, {op = '>', lhs = {const = '0'}}, {}]
+match.equal = [{l = [0, 0], r = [1, 1]}, {l = [0, 0], r = [2]}]
+tests = [
+	{from = '{-x if 0 > x; otherwise x}', to = '|x|'},
+]
+no_match = ['{-x if 0 > y; otherwise x}', '{-x if x > 0; otherwise x}']
+[piecewise-abs-zero-gt-as-unary-abs.rewrite]
+base = "abs(1)"
+replace = [
+    [[0, 0], [0]],
+]
+
+# A piecewise function with the negation of the term where `0 >= term`, and
+# with the term otherwise, is the absolute value of the term.
+[piecewise-abs-zero-gte-as-unary-abs]
+meta = {alt_form = true}
+match.op = 'piecewise'
+match.num_arms = 2
+match.children = [{op = 'neg'}, {op = '>=', lhs = {const = '0'}}, {}]
+match.equal = [{l = [0, 0], r = [1, 1]}, {l = [0, 0], r = [2]}]
+tests = [
+	{from = '{-x if 0 >= x; otherwise x}', to = '|x|'},
+]
+no_match = ['{-x if 0 >= y; otherwise x}', '{-x if x >= 0; otherwise x}']
+[piecewise-abs-zero-gte-as-unary-abs.rewrite]
+base = "abs(1)"
+replace = [
+    [[0, 0], [0]],
+]

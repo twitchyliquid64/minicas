@@ -224,6 +224,44 @@ mod factoring {
     use super::*;
 
     #[test]
+    fn common_factor_in_any_position() {
+        simplifies_all("a * x * y + b * y * x", "(a + b) * x * y");
+        simplifies_all("a * x + x * b + c * x", "(a + b + c) * x");
+        simplifies_all("a * x + b * y + c * x", "(a + c) * x + b * y");
+    }
+
+    #[test]
+    fn powers_share_their_base() {
+        simplifies_all("pow(x, 2) + x", "(x + 1) * x");
+        simplifies_all("pow(x, 2) + x * y", "(x + y) * x");
+        simplifies_all("pow(x, 3) + pow(x, 2)", "(x + 1) * pow(x, 2)");
+    }
+
+    #[test]
+    fn common_divisor_of_coefficients() {
+        simplifies_all("2x + 4y", "2 * (x + 2y)");
+        simplifies_all("4x + 6y", "2 * (2x + 3y)");
+        simplifies_all("(2x + 4y) / 2", "x + 2y");
+        simplifies_all("2x + 3y", "2x + 3y");
+    }
+
+    #[test]
+    fn squares() {
+        simplifies_all("pow(a, 2) - pow(b, 2)", "(a - b) * (a + b)");
+        simplifies_all("pow(x, 2) - 4", "(x - 2) * (x + 2)");
+        simplifies_all("pow(x, 2) - 2", "pow(x, 2) - 2");
+        simplifies_all("pow(a, 2) + 2 * a * b + pow(b, 2)", "pow(a + b, 2)");
+        simplifies_all("pow(a, 2) - 2 * a * b + pow(b, 2)", "pow(a - b, 2)");
+    }
+
+    #[test]
+    fn new_factoring_is_not_in_the_default_set() {
+        simplifies("pow(x, 2) + x", "pow(x, 2) + x");
+        simplifies("2x + 4y", "2x + 4y");
+        simplifies("pow(a, 2) - pow(b, 2)", "pow(a, 2) - pow(b, 2)");
+    }
+
+    #[test]
     fn common_operand_in_the_same_position() {
         simplifies_all("a*x + b*x", "(a + b) * x");
         simplifies_all("x*a + x*b", "(a + b) * x");
@@ -256,6 +294,18 @@ mod factoring {
 
 mod powers {
     use super::*;
+
+    #[test]
+    fn power_of_power_with_variable_exponents() {
+        simplifies("pow(pow(x, m), n)", "pow(x, m * n)");
+    }
+
+    #[test]
+    fn powers_of_products_cancel_with_their_factors() {
+        simplifies("pow(x * y, 2) / x", "x * pow(y, 2)");
+        simplifies("pow(x / y, 2) * y", "pow(x, 2) / y");
+        simplifies("pow(x * y, 2) * z", "pow(x * y, 2) * z");
+    }
 
     #[test]
     fn products_of_a_term_become_powers() {
@@ -320,6 +370,25 @@ mod powers {
 
 mod fractions {
     use super::*;
+
+    #[test]
+    fn quotient_with_zero_numerator_or_equal_operands() {
+        simplifies("0 / x", "0");
+        simplifies("x / x", "1");
+    }
+
+    #[test]
+    fn reversed_differences_and_sums() {
+        simplifies("(a - b) / (b - a)", "-1");
+        simplifies("(a + b) / (b + a)", "1");
+    }
+
+    #[test]
+    fn constant_numerators_with_common_denominator_add() {
+        simplifies("1 / x + 1 / x", "2 / x");
+        simplifies("3 / x - 1 / x", "2 / x");
+        simplifies("1 / x - 3 / x", "-(2 / x)");
+    }
 
     #[test]
     fn reciprocal_of_reciprocal() {
@@ -392,6 +461,19 @@ mod abs {
     use super::*;
 
     #[test]
+    fn absolute_value_of_expression_with_proven_sign() {
+        simplifies("||x| + |y||", "|x| + |y|");
+        simplifies("|pow(x, 2) + 1|", "pow(x, 2) + 1");
+        simplifies("|min(|x|, |y|)|", "min(|x|, |y|)");
+        simplifies("||x| - |y||", "||x| - |y||");
+    }
+
+    #[test]
+    fn absolute_values_of_reversed_differences_are_equal() {
+        simplifies("|x - y| - |y - x|", "0");
+    }
+
+    #[test]
     fn absolute_value_of_product_and_quotient() {
         simplifies("|x * y|", "|x| * |y|");
         simplifies("|2x|", "2 * |x|");
@@ -435,6 +517,43 @@ mod roots {
     use super::*;
 
     #[test]
+    fn root_of_power_with_a_multiple_of_the_index() {
+        simplifies("sqrt(pow(x, 4))", "pow(x, 2)");
+        simplifies("sqrt(pow(x, 6))", "pow(|x|, 3)");
+        simplifies("root(pow(x, 6), 3)", "pow(x, 2)");
+        simplifies("root(pow(x, 4), 3)", "root(pow(x, 4), 3)");
+    }
+
+    #[test]
+    fn power_of_root_with_a_multiple_of_the_index() {
+        simplifies("pow(sqrt(x), 4)", "pow(x, 2)");
+        simplifies("pow(root(x, 3), 6)", "pow(x, 2)");
+        simplifies("pow(sqrt(x), 3)", "pow(sqrt(x), 3)");
+    }
+
+    #[test]
+    fn odd_root_of_negation() {
+        simplifies("root(-x, 3)", "-root(x, 3)");
+        simplifies("sqrt(-x)", "sqrt(-x)");
+    }
+
+    #[test]
+    fn term_and_its_square_root() {
+        simplifies("x / sqrt(x)", "sqrt(x)");
+        simplifies("sqrt(x) / x", "1 / sqrt(x)");
+    }
+
+    #[test]
+    fn roots_of_products() {
+        simplifies("sqrt(4 * pow(x, 2))", "2 * |x|");
+        simplifies("sqrt(pow(x, 2) * pow(y, 2))", "|x| * |y|");
+        simplifies("sqrt(pow(x, 2) / pow(y, 2))", "|x| / |y|");
+        simplifies("sqrt(pow(x, 2) * pow(y, 4))", "|x| * pow(y, 2)");
+        simplifies("sqrt(2x)", "sqrt(2x)");
+        simplifies("sqrt(x * y)", "sqrt(x * y)");
+    }
+
+    #[test]
     fn root_identities() {
         simplifies("root(x, 1)", "x");
         simplifies("sqrt(1)", "1");
@@ -465,6 +584,40 @@ mod roots {
 
 mod min_max {
     use super::*;
+
+    #[test]
+    fn negation_moves_out_of_minimum_and_maximum() {
+        simplifies("max(-a, -b)", "-min(a, b)");
+        simplifies("min(-a, -b)", "-max(a, b)");
+        simplifies("-max(-a, -b)", "min(a, b)");
+    }
+
+    #[test]
+    fn difference_and_product_of_minimum_and_maximum() {
+        simplifies("max(a, b) - min(a, b)", "|a - b|");
+        simplifies("max(a, b) - min(b, a)", "|a - b|");
+        simplifies("min(a, b) - max(a, b)", "-|a - b|");
+        simplifies("min(a, b) * max(a, b)", "a * b");
+        simplifies("max(b, a) * min(a, b)", "a * b");
+        simplifies("max(x, 0) - min(x, 0)", "|x|");
+    }
+
+    #[test]
+    fn common_operand_moves_out_of_minimum_and_maximum() {
+        simplifies("max(a + c, b + c)", "max(a, b) + c");
+        simplifies("min(c + a, b + c)", "min(b, a) + c");
+        simplifies("max(a - c, b - c)", "max(a, b) - c");
+        simplifies("max(x + 1, y + 1)", "max(x, y) + 1");
+        simplifies("max(2a, 2b)", "2 * max(a, b)");
+        simplifies("min(-2a, -2b)", "-(2 * max(a, b))");
+        simplifies("max(c * a, c * b)", "max(c * a, c * b)");
+    }
+
+    #[test]
+    fn operands_in_another_order_are_equal() {
+        simplifies("max(a, b) - max(b, a)", "0");
+        simplifies("max(max(a, b), max(b, a))", "max(a, b)");
+    }
 
     #[test]
     fn minimum_and_maximum_of_a_term_and_itself() {
@@ -504,6 +657,59 @@ mod min_max {
 
 mod comparisons {
     use super::*;
+
+    #[test]
+    fn negation_compared_with_zero() {
+        simplifies("-x < 0", "0 < x");
+        simplifies("0 < -x", "x < 0");
+        simplifies("-x <= 0", "0 <= x");
+    }
+
+    #[test]
+    fn sum_compared_with_its_operand() {
+        simplifies("x + c < c", "x < 0");
+        simplifies("c + x >= c", "x >= 0");
+        simplifies("c < x + c", "0 < x");
+        simplifies("c == c + x", "0 == x");
+        simplifies("x < x + 1", "true");
+    }
+
+    #[test]
+    fn positive_coefficient_or_denominator() {
+        simplifies("2x < 0", "x < 0");
+        simplifies("0 < 2x", "0 < x");
+        simplifies("-2x < 0", "0 < x");
+        simplifies("x / 2 < y / 2", "x < y");
+        simplifies("x / 2 < 0", "x < 0");
+        simplifies("x / c < y / c", "x / c < y / c");
+    }
+
+    #[test]
+    fn expression_with_proven_sign_compared_with_zero() {
+        simplifies("|x| >= 0", "true");
+        simplifies("|x| < 0", "false");
+        simplifies("0 <= pow(x, 2)", "true");
+        simplifies("0 > |x| + |y|", "false");
+        simplifies("|x| <= 0", "x == 0");
+        simplifies("0 >= |x|", "x == 0");
+        simplifies("|x| == 0", "x == 0");
+        simplifies("x >= 0", "x >= 0");
+        simplifies("|x| > 0", "|x| > 0");
+    }
+
+    #[test]
+    fn comparison_of_constants() {
+        simplifies("1 < 2", "true");
+        simplifies("2 <= 1", "false");
+        simplifies("1 + 1 == 2", "true");
+        simplifies("-1 > 0", "false");
+    }
+
+    #[test]
+    fn sides_in_another_order_are_equal() {
+        simplifies("a + b == b + a", "true");
+        simplifies("(a == b) == (b == a)", "true");
+    }
 
     #[test]
     fn comparison_of_a_term_with_itself() {
@@ -548,6 +754,39 @@ mod comparisons {
 
 mod piecewise {
     use super::*;
+
+    #[test]
+    fn arm_with_constant_condition_in_any_position() {
+        simplifies(
+            "{a if false; b if c > 0; d if e > 0; otherwise f}",
+            "{b if c > 0; d if e > 0; otherwise f}",
+        );
+        simplifies(
+            "{a if c > 0; b if d > 0; e if true; otherwise f}",
+            "{a if c > 0; b if d > 0; otherwise e}",
+        );
+        simplifies("{a if 1 < 2; otherwise b}", "a");
+    }
+
+    #[test]
+    fn nested_and_repeated_arms() {
+        simplifies(
+            "{a if c > 0; otherwise {b if d > 0; otherwise e}}",
+            "{a if c > 0; b if d > 0; otherwise e}",
+        );
+        simplifies(
+            "{a if c > 0; b if c > 0; otherwise d}",
+            "{a if c > 0; otherwise d}",
+        );
+        simplifies(
+            "{a if c > 0; b if 0 < c; otherwise d}",
+            "{a if c > 0; otherwise d}",
+        );
+        simplifies(
+            "{a if c > 0; b if d > 0; b if e > 0; otherwise b}",
+            "{a if c > 0; otherwise b}",
+        );
+    }
 
     #[test]
     fn arm_with_constant_condition() {
@@ -616,6 +855,34 @@ mod plus_or_minus {
 mod undefined {
     use super::*;
     use crate::simplify;
+
+    /// Checks that [simplify] does not change an expression that has no
+    /// value at each point. The check by evaluation cannot compare such an
+    /// expression.
+    #[track_caller]
+    fn unchanged(s: &str) {
+        let mut n = Node::try_from(s).unwrap();
+        assert_eq!(simplify(&mut n), Ok(()));
+        assert_eq!(n, Node::try_from(s).unwrap(), "`{s}` became `{n}`");
+    }
+
+    #[test]
+    fn zero_divided_by_zero_does_not_change() {
+        unchanged("0 / 0");
+    }
+
+    #[test]
+    fn power_of_power_with_exponent_that_is_not_an_integer_does_not_change() {
+        unchanged("pow(pow(x, 2), 0.5)");
+        unchanged("pow(pow(x, 2), 1 / 2)");
+    }
+
+    #[test]
+    fn comparison_with_operand_that_has_no_value_does_not_change() {
+        unchanged("1 / 0 < 2");
+        unchanged("1 / 0 >= 0");
+        unchanged("1 / 0 < 0");
+    }
 
     #[test]
     fn rule_keeps_constant_subexpression_with_no_value() {

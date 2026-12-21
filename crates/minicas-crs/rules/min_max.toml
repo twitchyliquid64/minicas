@@ -220,3 +220,363 @@ replace = [
     [[0, 0], [0]],
     [[0, 1], [1]],
 ]
+
+# The maximum of two negations is the negation of the minimum of the
+# operands.
+[max-of-negations]
+meta = {is_simplify = true}
+match.op = 'max'
+match.lhs = {op = 'neg'}
+match.rhs = {op = 'neg'}
+tests = [
+	{from = 'max(-a, -b)', to = '-min(a, b)'},
+	{from = 'max(-(a + 1), -b)', to = '-min(a + 1, b)'},
+]
+no_match = ['max(-a, b)', 'max(a, -b)', 'min(a, b)']
+[max-of-negations.rewrite]
+base = "-min(1, 1)"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1, 0], [0, 1]],
+]
+
+# The minimum of two negations is the negation of the maximum of the
+# operands.
+[min-of-negations]
+meta = {is_simplify = true}
+match.op = 'min'
+match.lhs = {op = 'neg'}
+match.rhs = {op = 'neg'}
+tests = [
+	{from = 'min(-a, -b)', to = '-max(a, b)'},
+	{from = 'min(-(a + 1), -b)', to = '-max(a + 1, b)'},
+]
+no_match = ['min(-a, b)', 'min(a, -b)', 'max(a, b)']
+[min-of-negations.rewrite]
+base = "-max(1, 1)"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1, 0], [0, 1]],
+]
+
+# The maximum of two terms minus their minimum is the absolute value of their
+# difference.
+[sub-max-min]
+meta = {is_simplify = true}
+match.op = '-'
+match.lhs = {op = 'max'}
+match.rhs = {op = 'min'}
+match.equal = [{l = [0, 0], r = [1, 0]}, {l = [0, 1], r = [1, 1]}]
+tests = [
+	{from = 'max(a, b) - min(a, b)', to = '|a - b|'},
+]
+no_match = ['max(a, b) - min(a, c)', 'max(a, b) - max(a, b)', 'min(a, b) - max(a, b)']
+[sub-max-min.rewrite]
+base = "|1 - 1|"
+replace = [
+    [[0, 0], [0, 0]],
+    [[0, 1], [0, 1]],
+]
+
+# The maximum of two terms minus their minimum is the absolute value of their
+# difference. This rule matches the operands of the minimum in the other order.
+[sub-max-min-swapped]
+meta = {is_simplify = true}
+match.op = '-'
+match.lhs = {op = 'max'}
+match.rhs = {op = 'min'}
+match.equal = [{l = [0, 0], r = [1, 1]}, {l = [0, 1], r = [1, 0]}]
+tests = [
+	{from = 'max(a, b) - min(b, a)', to = '|a - b|'},
+]
+no_match = ['max(a, b) - min(c, a)', 'max(a, b) - min(a, b)']
+[sub-max-min-swapped.rewrite]
+base = "|1 - 1|"
+replace = [
+    [[0, 0], [0, 0]],
+    [[0, 1], [0, 1]],
+]
+
+# The minimum of two terms minus their maximum is the negation of the absolute
+# value of their difference.
+[sub-min-max]
+meta = {is_simplify = true}
+match.op = '-'
+match.lhs = {op = 'min'}
+match.rhs = {op = 'max'}
+match.equal = [{l = [0, 0], r = [1, 0]}, {l = [0, 1], r = [1, 1]}]
+tests = [
+	{from = 'min(a, b) - max(a, b)', to = '-|a - b|'},
+]
+no_match = ['min(a, b) - max(a, c)', 'max(a, b) - min(a, b)']
+[sub-min-max.rewrite]
+base = "-|1 - 1|"
+replace = [
+    [[0, 0], [0, 0, 0]],
+    [[0, 1], [0, 0, 1]],
+]
+
+# The minimum of two terms minus their maximum is the negation of the absolute
+# value of their difference. This rule matches the operands of the maximum in
+# the other order.
+[sub-min-max-swapped]
+meta = {is_simplify = true}
+match.op = '-'
+match.lhs = {op = 'min'}
+match.rhs = {op = 'max'}
+match.equal = [{l = [0, 0], r = [1, 1]}, {l = [0, 1], r = [1, 0]}]
+tests = [
+	{from = 'min(a, b) - max(b, a)', to = '-|a - b|'},
+]
+no_match = ['min(a, b) - max(c, a)', 'min(a, b) - max(a, b)']
+[sub-min-max-swapped.rewrite]
+base = "-|1 - 1|"
+replace = [
+    [[0, 0], [0, 0, 0]],
+    [[0, 1], [0, 0, 1]],
+]
+
+# The product of the minimum and the maximum of two terms is the product of the
+# terms.
+[mul-min-max]
+meta = {is_simplify = true, commutative = true}
+match.op = '*'
+match.lhs = {op = 'min'}
+match.rhs = {op = 'max'}
+match.equal = [{l = [0, 0], r = [1, 0]}, {l = [0, 1], r = [1, 1]}]
+tests = [
+	{from = 'min(a, b) * max(a, b)', to = 'a * b'},
+	{from = 'max(a, b) * min(a, b)', to = 'a * b'},
+]
+no_match = ['min(a, b) * max(a, c)', 'min(a, b) * min(a, b)']
+[mul-min-max.rewrite]
+base = "1 * 1"
+replace = [
+    [[0, 0], [0]],
+    [[0, 1], [1]],
+]
+
+# The product of the minimum and the maximum of two terms is the product of the
+# terms. This rule matches the operands of the maximum in the other order.
+[mul-min-max-swapped]
+meta = {is_simplify = true, commutative = true}
+match.op = '*'
+match.lhs = {op = 'min'}
+match.rhs = {op = 'max'}
+match.equal = [{l = [0, 0], r = [1, 1]}, {l = [0, 1], r = [1, 0]}]
+tests = [
+	{from = 'min(a, b) * max(b, a)', to = 'a * b'},
+]
+no_match = ['min(a, b) * max(c, a)', 'min(a, b) * max(a, b)']
+[mul-min-max-swapped.rewrite]
+base = "1 * 1"
+replace = [
+    [[0, 0], [0]],
+    [[0, 1], [1]],
+]
+
+# The maximum of two sums with the same right operand is the maximum of the left
+# operands plus that operand.
+[max-common-addend-rhs]
+meta = {is_simplify = true}
+match.op = 'max'
+match.lhs = {op = '+'}
+match.rhs = {op = '+'}
+match.equal = [{l = [0, 1], r = [1, 1]}]
+tests = [
+	{from = 'max(a + c, b + c)', to = 'max(a, b) + c'},
+	{from = 'max(x + 1, y + 1)', to = 'max(x, y) + 1'},
+]
+no_match = ['max(a + c, b + d)', 'max(c + a, c + b)', 'max(a - c, b - c)']
+[max-common-addend-rhs.rewrite]
+base = "max(1, 1) + 1"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1, 0], [0, 1]],
+    [[0, 1], [1]],
+]
+
+# The maximum of two sums with the same left operand is the maximum of the right
+# operands plus that operand.
+[max-common-addend-lhs]
+meta = {is_simplify = true}
+match.op = 'max'
+match.lhs = {op = '+'}
+match.rhs = {op = '+'}
+match.equal = [{l = [0, 0], r = [1, 0]}]
+tests = [
+	{from = 'max(c + a, c + b)', to = 'max(a, b) + c'},
+]
+no_match = ['max(c + a, d + b)', 'max(a + c, b + c)']
+[max-common-addend-lhs.rewrite]
+base = "max(1, 1) + 1"
+replace = [
+    [[0, 1], [0, 0]],
+    [[1, 1], [0, 1]],
+    [[0, 0], [1]],
+]
+
+# The maximum of two sums that share the right operand of the first and the left
+# operand of the second is the maximum of the other operands plus that operand.
+[max-common-addend-cross]
+meta = {is_simplify = true, commutative = true}
+match.op = 'max'
+match.lhs = {op = '+'}
+match.rhs = {op = '+'}
+match.equal = [{l = [0, 1], r = [1, 0]}]
+tests = [
+	{from = 'max(a + c, c + b)', to = 'max(a, b) + c'},
+	{from = 'max(c + a, b + c)', to = 'max(b, a) + c'},
+]
+no_match = ['max(a + c, b + c)', 'max(c + a, c + b)']
+[max-common-addend-cross.rewrite]
+base = "max(1, 1) + 1"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1, 1], [0, 1]],
+    [[0, 1], [1]],
+]
+
+# The maximum of two differences with the same subtrahend is the maximum of the
+# minuends minus the subtrahend.
+[max-common-subtrahend]
+meta = {is_simplify = true}
+match.op = 'max'
+match.lhs = {op = '-'}
+match.rhs = {op = '-'}
+match.equal = [{l = [0, 1], r = [1, 1]}]
+tests = [
+	{from = 'max(a - c, b - c)', to = 'max(a, b) - c'},
+]
+no_match = ['max(a - c, b - d)', 'max(c - a, c - b)']
+[max-common-subtrahend.rewrite]
+base = "max(1, 1) - 1"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1, 0], [0, 1]],
+    [[0, 1], [1]],
+]
+
+# The maximum of two products with the same positive coefficient is the
+# coefficient times the maximum of the other operands.
+[max-common-positive-coefficient]
+meta = {is_simplify = true}
+match.op = 'max'
+match.lhs = {op = '*', lhs = {is = 'positive'}}
+match.rhs = {op = '*'}
+match.equal = [{l = [0, 0], r = [1, 0]}]
+tests = [
+	{from = 'max(2a, 2b)', to = '2 * max(a, b)'},
+	{from = 'max(0.5 * a, 0.5 * b)', to = '0.5 * max(a, b)'},
+]
+no_match = ['max(2a, 3b)', 'max(c * a, c * b)', 'max(0 * a, 0 * b)']
+[max-common-positive-coefficient.rewrite]
+base = "1 * max(1, 1)"
+replace = [
+    [[0, 0], [0]],
+    [[0, 1], [1, 0]],
+    [[1, 1], [1, 1]],
+]
+
+# The minimum of two sums with the same right operand is the minimum of the left
+# operands plus that operand.
+[min-common-addend-rhs]
+meta = {is_simplify = true}
+match.op = 'min'
+match.lhs = {op = '+'}
+match.rhs = {op = '+'}
+match.equal = [{l = [0, 1], r = [1, 1]}]
+tests = [
+	{from = 'min(a + c, b + c)', to = 'min(a, b) + c'},
+	{from = 'min(x + 1, y + 1)', to = 'min(x, y) + 1'},
+]
+no_match = ['min(a + c, b + d)', 'min(c + a, c + b)', 'min(a - c, b - c)']
+[min-common-addend-rhs.rewrite]
+base = "min(1, 1) + 1"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1, 0], [0, 1]],
+    [[0, 1], [1]],
+]
+
+# The minimum of two sums with the same left operand is the minimum of the right
+# operands plus that operand.
+[min-common-addend-lhs]
+meta = {is_simplify = true}
+match.op = 'min'
+match.lhs = {op = '+'}
+match.rhs = {op = '+'}
+match.equal = [{l = [0, 0], r = [1, 0]}]
+tests = [
+	{from = 'min(c + a, c + b)', to = 'min(a, b) + c'},
+]
+no_match = ['min(c + a, d + b)', 'min(a + c, b + c)']
+[min-common-addend-lhs.rewrite]
+base = "min(1, 1) + 1"
+replace = [
+    [[0, 1], [0, 0]],
+    [[1, 1], [0, 1]],
+    [[0, 0], [1]],
+]
+
+# The minimum of two sums that share the right operand of the first and the left
+# operand of the second is the minimum of the other operands plus that operand.
+[min-common-addend-cross]
+meta = {is_simplify = true, commutative = true}
+match.op = 'min'
+match.lhs = {op = '+'}
+match.rhs = {op = '+'}
+match.equal = [{l = [0, 1], r = [1, 0]}]
+tests = [
+	{from = 'min(a + c, c + b)', to = 'min(a, b) + c'},
+	{from = 'min(c + a, b + c)', to = 'min(b, a) + c'},
+]
+no_match = ['min(a + c, b + c)', 'min(c + a, c + b)']
+[min-common-addend-cross.rewrite]
+base = "min(1, 1) + 1"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1, 1], [0, 1]],
+    [[0, 1], [1]],
+]
+
+# The minimum of two differences with the same subtrahend is the minimum of the
+# minuends minus the subtrahend.
+[min-common-subtrahend]
+meta = {is_simplify = true}
+match.op = 'min'
+match.lhs = {op = '-'}
+match.rhs = {op = '-'}
+match.equal = [{l = [0, 1], r = [1, 1]}]
+tests = [
+	{from = 'min(a - c, b - c)', to = 'min(a, b) - c'},
+]
+no_match = ['min(a - c, b - d)', 'min(c - a, c - b)']
+[min-common-subtrahend.rewrite]
+base = "min(1, 1) - 1"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1, 0], [0, 1]],
+    [[0, 1], [1]],
+]
+
+# The minimum of two products with the same positive coefficient is the
+# coefficient times the minimum of the other operands.
+[min-common-positive-coefficient]
+meta = {is_simplify = true}
+match.op = 'min'
+match.lhs = {op = '*', lhs = {is = 'positive'}}
+match.rhs = {op = '*'}
+match.equal = [{l = [0, 0], r = [1, 0]}]
+tests = [
+	{from = 'min(2a, 2b)', to = '2 * min(a, b)'},
+	{from = 'min(0.5 * a, 0.5 * b)', to = '0.5 * min(a, b)'},
+]
+no_match = ['min(2a, 3b)', 'min(c * a, c * b)', 'min(0 * a, 0 * b)']
+[min-common-positive-coefficient.rewrite]
+base = "1 * min(1, 1)"
+replace = [
+    [[0, 0], [0]],
+    [[0, 1], [1, 0]],
+    [[1, 1], [1, 1]],
+]

@@ -75,7 +75,9 @@ pub enum RuleSet {
     /// The simplification rules. [simplify] applies this set.
     Default,
     /// The simplification rules and the factorisation rules: each rule that
-    /// is not an alternative form.
+    /// is not an alternative form. Each pass also factors the sums with
+    /// [factor_common_factors](minicas_core::ast::factor_common_factors),
+    /// which finds a common factor in any position of each term.
     ///
     /// No rule set contains an alternative form (`alt_form = true`), such as
     /// the rules that write a piecewise function as `min`, `max` or `abs`.
@@ -99,7 +101,9 @@ impl RuleSet {
 ///
 /// Each pass applies the rules, then combines the like terms of each sum and
 /// the like factors of each product with
-/// [collect_like_terms](minicas_core::ast::collect_like_terms).
+/// [collect_like_terms](minicas_core::ast::collect_like_terms). The pass then
+/// removes the arms of each piecewise function that do not change its value
+/// with [prune_piecewise](minicas_core::ast::prune_piecewise).
 ///
 /// # Errors
 ///
@@ -145,7 +149,9 @@ pub fn simplify_with(n: &mut Node, rules: RuleSet) -> Result<(), SimplifyError> 
 }
 
 /// Applies each enabled rule once to each node of `n`, then combines like
-/// terms. Returns true if the expression changed.
+/// terms and removes the arms of piecewise functions that do not change the
+/// value. [RuleSet::All] also factors the sums. Returns true if the
+/// expression changed.
 fn simplify_pass(n: &mut Node, rules: RuleSet) -> Result<bool, SimplifyError> {
     let mut rule_matched = false;
     let mut error = None;
@@ -172,7 +178,12 @@ fn simplify_pass(n: &mut Node, rules: RuleSet) -> Result<bool, SimplifyError> {
 
     error.map_or(Ok(()), Err)?;
     let collected = minicas_core::ast::collect_like_terms(n);
-    Ok(rule_matched || collected)
+    let pruned = minicas_core::ast::prune_piecewise(n);
+    let factored = match rules {
+        RuleSet::Default => false,
+        RuleSet::All => minicas_core::ast::factor_common_factors(n),
+    };
+    Ok(rule_matched || collected || pruned || factored)
 }
 
 #[cfg(test)]

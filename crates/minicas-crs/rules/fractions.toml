@@ -17,28 +17,34 @@ tests = [
 ]
 no_match = ['1 / x', 'x / 2']
 
+# Zero divided by a term is zero. The rule does not match the denominator
+# zero, because `0 / 0` has no value.
 [elim-div-num-0]
 meta = {is_simplify = true}
 match.op = '/'
 match.lhs = {const = '0'}
+match.rhs = {not = {const = '0'}}
 replace.from = [0]
 replace.to = []
 tests = [
 	{from = '0 / a', to = '0'},
 	{from = '0 / (x - 1)', to = '0'},
 ]
-no_match = ['a / 0', '1 / a']
+no_match = ['a / 0', '1 / a', '0 / 0']
 
+# A term divided by itself is one. The rule does not match the constant zero,
+# because `0 / 0` has no value.
 [div-with-identical-operands]
 meta = {is_simplify = true}
 match.op = '/'
+match.lhs = {not = {const = '0'}}
 match.equal = [{l = [0], r = [1]}]
 
 tests = [
     {from = 'a / a', to = '1'},
     {from = '(x + 1) / (x + 1)', to = '1'},
 ]
-no_match = ['a / b', 'a / 2a']
+no_match = ['a / b', 'a / 2a', '0 / 0']
 [div-with-identical-operands.rewrite]
 base = "1"
 replace = []
@@ -203,10 +209,12 @@ replace = [
     [[1], [1, 1]],
 ]
 
-# A sum of two quotients with the same denominator is one quotient.
+# A sum of two quotients with the same denominator is one quotient. The rule
+# `add-constant-fractions-common-denom` handles two constant numerators.
 [add-fractions-common-denom]
 meta = {is_simplify = true}
 match.op = '+'
+match.not = {lhs = {op = '/', lhs = {op = 'const'}}, rhs = {op = '/', lhs = {op = 'const'}}}
 match.lhs = {op = '/'}
 match.rhs = {op = '/'}
 match.equal = [{l = [0, 1], r = [1, 1]}]
@@ -214,7 +222,7 @@ tests = [
 	{from = 'a/c + b/c', to = '(a + b) / c'},
 	{from = 'x/(y + 1) + 2/(y + 1)', to = '(x + 2) / (y + 1)'},
 ]
-no_match = ['a/c + b/d', 'a/c + c/b']
+no_match = ['a/c + b/d', 'a/c + c/b', '1/c + 2/c']
 [add-fractions-common-denom.rewrite]
 base = "(1 + 1) / 1"
 replace = [
@@ -224,20 +232,84 @@ replace = [
 ]
 
 # A difference of two quotients with the same denominator is one quotient.
+# The rule `sub-constant-fractions-common-denom` handles two constant
+# numerators.
 [sub-fractions-common-denom]
 meta = {is_simplify = true}
 match.op = '-'
+match.not = {lhs = {op = '/', lhs = {op = 'const'}}, rhs = {op = '/', lhs = {op = 'const'}}}
 match.lhs = {op = '/'}
 match.rhs = {op = '/'}
 match.equal = [{l = [0, 1], r = [1, 1]}]
 tests = [
 	{from = 'a/c - b/c', to = '(a - b) / c'},
 ]
-no_match = ['a/c - b/d', 'a/c - c/b']
+no_match = ['a/c - b/d', 'a/c - c/b', '3/c - 1/c']
 [sub-fractions-common-denom.rewrite]
 base = "(1 - 1) / 1"
 replace = [
     [[0, 0], [0, 0]],
     [[1, 0], [0, 1]],
     [[0, 1], [1]],
+]
+
+# A sum of two quotients with constant numerators and the same denominator is
+# one quotient with the sum of the numerators.
+[add-constant-fractions-common-denom]
+meta = {is_simplify = true}
+match.op = '+'
+match.lhs = {op = '/', lhs = {op = 'const'}}
+match.rhs = {op = '/', lhs = {op = 'const'}}
+match.equal = [{l = [0, 1], r = [1, 1]}]
+tests = [
+	{from = '1 / x + 1 / x', to = '2 / x'},
+	{from = '1 / (x + 1) + 2 / (x + 1)', to = '3 / (x + 1)'},
+]
+no_match = ['1 / x + 1 / y', 'a / x + 1 / x', '1 / x + a / x']
+[add-constant-fractions-common-denom.rewrite]
+base = "(1 + 1) / 1"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1, 0], [0, 1]],
+    [[0, 1], [1]],
+]
+fold = [[0]]
+
+# A difference of two quotients with constant numerators and the same
+# denominator is one quotient with the difference of the numerators.
+[sub-constant-fractions-common-denom]
+meta = {is_simplify = true}
+match.op = '-'
+match.lhs = {op = '/', lhs = {op = 'const'}}
+match.rhs = {op = '/', lhs = {op = 'const'}}
+match.equal = [{l = [0, 1], r = [1, 1]}]
+tests = [
+	{from = '3 / x - 1 / x', to = '2 / x'},
+	{from = '1 / x - 3 / x', to = '-2 / x'},
+]
+no_match = ['3 / x - 1 / y', 'a / x - 1 / x']
+[sub-constant-fractions-common-denom.rewrite]
+base = "(1 - 1) / 1"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1, 0], [0, 1]],
+    [[0, 1], [1]],
+]
+fold = [[0]]
+
+# A difference divided by the difference in the other order is -1.
+[div-of-reversed-differences]
+meta = {is_simplify = true}
+match.op = '/'
+match.lhs = {op = '-'}
+match.rhs = {op = '-'}
+match.equal = [{l = [0, 0], r = [1, 1]}, {l = [0, 1], r = [1, 0]}]
+tests = [
+	{from = '(a - b) / (b - a)', to = '-1'},
+	{from = '(x + 1 - y) / (y - (x + 1))', to = '-1'},
+]
+no_match = ['(a - b) / (a - b)', '(a - b) / (b - c)', '(a + b) / (b + a)']
+[div-of-reversed-differences.rewrite]
+base = "-1"
+replace = [
 ]

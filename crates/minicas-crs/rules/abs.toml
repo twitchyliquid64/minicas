@@ -62,8 +62,11 @@ replace = [
 ]
 fold = [[0], [1]]
 
-# The absolute value of a constant that is not negative is the constant.
-[abs-of-nonnegative-constant]
+# The absolute value of an expression that is not negative is the expression.
+# The expression is a constant that is not negative, or the structure of the
+# expression shows that it has no negative value: an even power, an even root
+# or a sum of absolute values.
+[abs-of-nonnegative]
 meta = {is_simplify = true}
 match.op = 'abs'
 match.operand = {is = 'nonnegative'}
@@ -72,22 +75,16 @@ tests = [
 	{from = '|0|', to = '0'},
 	{from = '|1 + 1|', to = '1 + 1'},
 	{from = '|0.5|', to = '0.5'},
-]
-no_match = ['|x|', '|-2|', '|1 - 2|']
-replace.from = [0]
-replace.to = []
-
-# An even power is not negative, so its absolute value is the power.
-[abs-of-even-pow]
-meta = {is_simplify = true}
-match.op = 'abs'
-match.operand = {op = 'pow', rhs = {is = 'even'}}
-tests = [
 	{from = '|pow(x, 2)|', to = 'pow(x, 2)'},
 	{from = '|pow(x - y, 4)|', to = 'pow(x - y, 4)'},
 	{from = '|pow(x, -2)|', to = 'pow(x, -2)'},
+	{from = '|sqrt(x)|', to = 'sqrt(x)'},
+	{from = '|root(x + 1, 4)|', to = 'root(x + 1, 4)'},
+	{from = '||x| + |y||', to = '|x| + |y|'},
+	{from = '|pow(x, 2) + 1|', to = 'pow(x, 2) + 1'},
+	{from = '|max(|x|, y)|', to = 'max(|x|, y)'},
 ]
-no_match = ['|pow(x, 3)|', '|pow(x, n)|']
+no_match = ['|x|', '|-2|', '|1 - 2|', '|pow(x, 3)|', '|pow(x, n)|', '|root(x, 3)|', '|root(x, n)|', '||x| - |y||']
 replace.from = [0]
 replace.to = []
 
@@ -108,16 +105,3 @@ replace = [
     [[0, 0], [0]],
     [[1], [1]],
 ]
-
-# An even root is not negative, so its absolute value is the root.
-[abs-of-even-root]
-meta = {is_simplify = true}
-match.op = 'abs'
-match.operand = {op = 'root', rhs = {is = 'even'}}
-tests = [
-	{from = '|sqrt(x)|', to = 'sqrt(x)'},
-	{from = '|root(x + 1, 4)|', to = 'root(x + 1, 4)'},
-]
-no_match = ['|root(x, 3)|', '|root(x, n)|']
-replace.from = [0]
-replace.to = []

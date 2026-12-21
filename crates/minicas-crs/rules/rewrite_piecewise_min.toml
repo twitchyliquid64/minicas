@@ -4,9 +4,9 @@ match.op = 'piecewise'
 match.num_arms = 2
 match.children = [
 	# arm 1
-	{not_op = 'const'},
+	{},
 	# arm 1, conditional
-	{op = '<', rhs = {not_op = 'const'}},
+	{op = '<'},
 	# arm 2, else case
 	{},
 ]
@@ -33,9 +33,9 @@ match.op = 'piecewise'
 match.num_arms = 2
 match.children = [
 	# arm 1
-	{not_op = 'const'},
+	{},
 	# arm 1, conditional
-	{op = '<=', rhs = {not_op = 'const'}},
+	{op = '<='},
 	# arm 2, else case
 	{},
 ]
@@ -62,9 +62,9 @@ match.op = 'piecewise'
 match.num_arms = 2
 match.children = [
 	# arm 1
-	{not_op = 'const'},
+	{},
 	# arm 1, conditional
-	{op = '>', rhs = {not_op = 'const'}},
+	{op = '>'},
 	# arm 2, else case
 	{},
 ]
@@ -91,9 +91,9 @@ match.op = 'piecewise'
 match.num_arms = 2
 match.children = [
 	# arm 1
-	{not_op = 'const'},
+	{},
 	# arm 1, conditional
-	{op = '>=', rhs = {not_op = 'const'}},
+	{op = '>='},
 	# arm 2, else case
 	{},
 ]
@@ -112,4 +112,22 @@ base = "min(1, 2)"
 replace = [
     [[2], [0]],
     [[0], [1]],
+]
+
+# The minimum of two terms as a piecewise function.
+[min-to-piecewise]
+meta = {alt_form = true}
+match.op = 'min'
+tests = [
+	{from = 'min(a, b)', to = '{a if a < b; otherwise b}'},
+	{from = 'min(x, 0)', to = '{x if x < 0; otherwise 0}'},
+]
+no_match = ['max(a, b)', 'a + b']
+[min-to-piecewise.rewrite]
+base = "{0 if 0 < 0; otherwise 0}"
+replace = [
+    [[0], [0]],
+    [[0], [1, 0]],
+    [[1], [1, 1]],
+    [[1], [2]],
 ]

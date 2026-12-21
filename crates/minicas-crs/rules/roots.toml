@@ -123,3 +123,195 @@ replace = [
     [[1], [1, 1]],
 ]
 fold = [[1]]
+
+# An even root of a power is a power of the absolute value of the operand, if
+# the exponent is a multiple of the index: sqrt(pow(x, 6)) is pow(|x|, 3).
+[root-of-pow-multiple-even]
+meta = {is_simplify = true}
+match.op = 'root'
+match.lhs = {op = 'pow'}
+match.rhs = {is = 'even'}
+match.where = [{expr = '1 / 1', replace = [[[0, 1], [0]], [[1], [1]]], is = 'integer'}]
+tests = [
+	{from = 'sqrt(pow(x, 4))', to = 'pow(|x|, 2)'},
+	{from = 'sqrt(pow(x, 6))', to = 'pow(|x|, 3)'},
+	{from = 'root(pow(x + 1, 8), 4)', to = 'pow(|x + 1|, 2)'},
+]
+no_match = ['sqrt(pow(x, 3))', 'root(pow(x, 6), 3)', 'root(pow(x, 6), 4)', 'sqrt(pow(x, n))']
+[root-of-pow-multiple-even.rewrite]
+base = "pow(|1|, 1 / 1)"
+replace = [
+    [[0, 0], [0, 0]],
+    [[0, 1], [1, 0]],
+    [[1], [1, 1]],
+]
+fold = [[1]]
+
+# An odd root of a power is a power of the operand, if the exponent is a
+# multiple of the index: root(pow(x, 6), 3) is pow(x, 2).
+[root-of-pow-multiple-odd]
+meta = {is_simplify = true}
+match.op = 'root'
+match.lhs = {op = 'pow'}
+match.rhs = {is = 'odd'}
+match.where = [{expr = '1 / 1', replace = [[[0, 1], [0]], [[1], [1]]], is = 'integer'}]
+tests = [
+	{from = 'root(pow(x, 6), 3)', to = 'pow(x, 2)'},
+	{from = 'root(pow(x, 9), 3)', to = 'pow(x, 3)'},
+	{from = 'root(pow(x + 1, 10), 5)', to = 'pow(x + 1, 2)'},
+]
+no_match = ['root(pow(x, 4), 3)', 'sqrt(pow(x, 4))', 'root(pow(x, n), 3)']
+[root-of-pow-multiple-odd.rewrite]
+base = "pow(1, 1 / 1)"
+replace = [
+    [[0, 0], [0]],
+    [[0, 1], [1, 0]],
+    [[1], [1, 1]],
+]
+fold = [[1]]
+
+# A power of a root is a power of the operand of the root, if the exponent is
+# a multiple of the index: pow(sqrt(x), 4) is pow(x, 2).
+[pow-of-root-multiple]
+meta = {is_simplify = true}
+match.op = 'pow'
+match.lhs = {op = 'root'}
+match.where = [{expr = '1 / 1', replace = [[[1], [0]], [[0, 1], [1]]], is = 'integer'}]
+tests = [
+	{from = 'pow(sqrt(x), 4)', to = 'pow(x, 2)'},
+	{from = 'pow(root(x, 3), 6)', to = 'pow(x, 2)'},
+	{from = 'pow(sqrt(x + 1), 6)', to = 'pow(x + 1, 3)'},
+]
+no_match = ['pow(sqrt(x), 3)', 'pow(root(x, 3), 2)', 'pow(root(x, n), n)']
+[pow-of-root-multiple.rewrite]
+base = "pow(1, 1 / 1)"
+replace = [
+    [[0, 0], [0]],
+    [[1], [1, 0]],
+    [[0, 1], [1, 1]],
+]
+fold = [[1]]
+
+# An odd root of a negation is the negation of the odd root of the operand.
+[root-of-neg-odd]
+meta = {is_simplify = true}
+match.op = 'root'
+match.lhs = {op = 'neg'}
+match.rhs = {is = 'odd'}
+tests = [
+	{from = 'root(-x, 3)', to = '-root(x, 3)'},
+	{from = 'root(-(x + 1), 5)', to = '-root(x + 1, 5)'},
+]
+no_match = ['sqrt(-x)', 'root(-x, n)', 'root(x, 3)']
+[root-of-neg-odd.rewrite]
+base = "-root(1, 1)"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1], [0, 1]],
+]
+
+# A term divided by its square root is the square root.
+[div-by-own-square-root]
+meta = {is_simplify = true}
+match.op = '/'
+match.rhs = {op = 'root', rhs = {const = '2'}}
+match.equal = [{l = [0], r = [1, 0]}]
+tests = [
+	{from = 'x / sqrt(x)', to = 'sqrt(x)'},
+	{from = '(x + 1) / sqrt(x + 1)', to = 'sqrt(x + 1)'},
+]
+no_match = ['x / sqrt(y)', 'x / root(x, 3)', 'sqrt(x) / x']
+replace.from = [1]
+replace.to = []
+
+# A square root divided by its operand is the reciprocal of the square root.
+[div-square-root-by-operand]
+meta = {is_simplify = true}
+match.op = '/'
+match.lhs = {op = 'root', rhs = {const = '2'}}
+match.equal = [{l = [0, 0], r = [1]}]
+tests = [
+	{from = 'sqrt(x) / x', to = '1 / sqrt(x)'},
+	{from = 'sqrt(x + 1) / (x + 1)', to = '1 / sqrt(x + 1)'},
+]
+no_match = ['sqrt(x) / y', 'root(x, 3) / x', 'x / sqrt(x)']
+[div-square-root-by-operand.rewrite]
+base = "1 / 1"
+replace = [
+    [[0], [1]],
+]
+
+# A root of a product with a positive constant coefficient has the root of the
+# coefficient as its coefficient, if that root is exact: sqrt(4x) is
+# 2 * sqrt(x). The condition raises the root of the coefficient to the power
+# of the index and compares the result with the coefficient.
+[root-of-coefficient-product]
+meta = {is_simplify = true}
+match.op = 'root'
+match.lhs = {op = '*', lhs = {op = 'const', is = 'positive'}}
+match.rhs = {is = ['integer', 'positive']}
+match.where = [{expr = 'pow(root(1, 1), 1) == 1', replace = [[[0, 0], [0, 0, 0]], [[1], [0, 0, 1]], [[1], [0, 1]], [[0, 0], [1]]], is = 'true'}]
+tests = [
+	{from = 'sqrt(4x)', to = '2 * sqrt(x)'},
+	{from = 'root(8x, 3)', to = '2 * root(x, 3)'},
+	{from = 'sqrt(0.25 * x)', to = '0.5 * sqrt(x)'},
+]
+no_match = ['sqrt(2x)', 'sqrt(x * y)', 'root(4x, n)', 'root(4x, 3)']
+[root-of-coefficient-product.rewrite]
+base = "root(1, 1) * root(1, 1)"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1], [0, 1]],
+    [[0, 1], [1, 0]],
+    [[1], [1, 1]],
+]
+fold = [[0]]
+
+# A root of a product of two powers is the product of the roots, if each
+# exponent is a multiple of the index. The other root rules then remove each
+# root.
+[root-of-product-of-pows]
+meta = {is_simplify = true}
+match.op = 'root'
+match.lhs = {op = '*', lhs = {op = 'pow'}, rhs = {op = 'pow'}}
+match.where = [
+    {expr = '1 / 1', replace = [[[0, 0, 1], [0]], [[1], [1]]], is = 'integer'},
+    {expr = '1 / 1', replace = [[[0, 1, 1], [0]], [[1], [1]]], is = 'integer'},
+]
+tests = [
+	{from = 'sqrt(pow(x, 2) * pow(y, 2))', to = 'sqrt(pow(x, 2)) * sqrt(pow(y, 2))'},
+	{from = 'root(pow(x, 3) * pow(y, 6), 3)', to = 'root(pow(x, 3), 3) * root(pow(y, 6), 3)'},
+]
+no_match = ['sqrt(pow(x, 2) * y)', 'sqrt(pow(x, 2) * pow(y, 3))', 'sqrt(x * y)']
+[root-of-product-of-pows.rewrite]
+base = "root(1, 1) * root(1, 1)"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1], [0, 1]],
+    [[0, 1], [1, 0]],
+    [[1], [1, 1]],
+]
+
+# A root of a quotient of two powers is the quotient of the roots, if each
+# exponent is a multiple of the index.
+[root-of-quotient-of-pows]
+meta = {is_simplify = true}
+match.op = 'root'
+match.lhs = {op = '/', lhs = {op = 'pow'}, rhs = {op = 'pow'}}
+match.where = [
+    {expr = '1 / 1', replace = [[[0, 0, 1], [0]], [[1], [1]]], is = 'integer'},
+    {expr = '1 / 1', replace = [[[0, 1, 1], [0]], [[1], [1]]], is = 'integer'},
+]
+tests = [
+	{from = 'sqrt(pow(x, 2) / pow(y, 2))', to = 'sqrt(pow(x, 2)) / sqrt(pow(y, 2))'},
+	{from = 'root(pow(x, 6) / pow(y, 3), 3)', to = 'root(pow(x, 6), 3) / root(pow(y, 3), 3)'},
+]
+no_match = ['sqrt(pow(x, 2) / y)', 'sqrt(pow(x, 2) / pow(y, 3))', 'sqrt(x / y)']
+[root-of-quotient-of-pows.rewrite]
+base = "root(1, 1) / root(1, 1)"
+replace = [
+    [[0, 0], [0, 0]],
+    [[1], [0, 1]],
+    [[0, 1], [1, 0]],
+    [[1], [1, 1]],
+]

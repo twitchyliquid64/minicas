@@ -218,11 +218,24 @@ it in the crate. Each rule has:
   `op = 'cmp'` matches each comparison operator.
   `match.lhs` and `match.rhs` are predicates on the operands. `is` matches
   an expression with no variables whose value is in a class: `integer`,
-  `even`, `odd`, `positive`, `negative`, `nonnegative` or `nonzero`. A list
-  of classes, such as `is = ['integer', 'positive']`, needs each class.
+  `even`, `odd`, `positive`, `negative`, `nonnegative`, `nonzero`, `number`
+  or `true`. The classes `positive`, `negative`, `nonnegative` and `nonzero`
+  also match an expression with variables, if its structure shows that each
+  of its values is in the class: `|x| + 1` is positive. A list of classes,
+  such as `is = ['integer', 'positive']`, needs each class.
+  `match.equal` lists pairs of paths to subexpressions that must be equal.
+  The order of the operands of a commutative operator is not important, so
+  `a + b` is equal to `b + a`.
+  `not` holds a predicate that the node must not match.
+  `match.where` lists conditions on constant expressions. A condition copies
+  subexpressions of the node into the template `expr` and needs the value of
+  the result to be in the classes `is`. For example, `{expr = '1 / 1',
+  replace = [[[0, 1], [0]], [[1], [1]]], is = 'integer'}` needs the
+  subexpression at `[0, 1]` to be a multiple of the subexpression at `[1]`.
 - An action: `replace` (copy one node over another), `swap` (exchange two
-  nodes) or `rewrite` (build a new node from a template). Each node is given
-  by its path from the matched node, as a list of operand indices.
+  nodes), `set` (write a fixed expression over a node) or `rewrite` (build a
+  new node from a template). Each node is given by its path from the matched
+  node, as a list of operand indices.
 - `meta`: `is_simplify = true` puts the rule in `RuleSet::Default`.
   `alt_form = true` marks an equivalent form that is not simpler. No
   rule set applies an alternative form.
@@ -232,6 +245,13 @@ it in the crate. Each rule has:
   test for each rule, and the test checks each pair.
 - `no_match`: expressions that the predicate must not match. The test of the
   rule checks each expression.
+
+A rule matches a fixed shape of two operands. `simplify` also runs
+algorithms that work on a sum, a product or a piecewise function of any
+shape: `collect_like_terms` combines like terms and like factors,
+`prune_piecewise` removes the arms of a piecewise function that do not
+change its value, and, for `RuleSet::All`, `factor_common_factors` writes
+the common factors of the terms of a sum as factors of a product.
 
 A further test evaluates both expressions of each `{from, to}` pair at many
 values of the variables, and requires the same values wherever `from` has a

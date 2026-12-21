@@ -313,3 +313,410 @@ replace = [
     [[0, 0], [0]],
     [[0, 1], [1]],
 ]
+
+# A negation compares with zero as zero compares with the operand: -x < 0 is
+# 0 < x.
+[cmp-negation-with-zero]
+meta = {is_simplify = true}
+match.op = 'cmp'
+match.lhs = {op = 'neg'}
+match.rhs = {const = '0'}
+tests = [
+	{from = '-x < 0', to = '0 < x'},
+	{from = '-x >= 0', to = '0 >= x'},
+	{from = '-(x + 1) == 0', to = '0 == x + 1'},
+]
+no_match = ['x < 0', '-x < 1', '0 < -x']
+actions = [
+    {from = [0, 0], to = [0]},
+    {swap = [[0], [1]]},
+]
+
+# Zero compares with a negation as the operand compares with zero: 0 < -x is
+# x < 0.
+[cmp-zero-with-negation]
+meta = {is_simplify = true}
+match.op = 'cmp'
+match.lhs = {const = '0'}
+match.rhs = {op = 'neg'}
+tests = [
+	{from = '0 < -x', to = 'x < 0'},
+	{from = '0 >= -x', to = 'x >= 0'},
+]
+no_match = ['0 < x', '1 < -x', '-x < 0']
+actions = [
+    {from = [1, 0], to = [1]},
+    {swap = [[0], [1]]},
+]
+
+# A sum compares with one of its operands as the other operand compares with
+# zero: x + c < c is x < 0.
+[cmp-sum-with-right-addend]
+meta = {is_simplify = true}
+match.op = 'cmp'
+match.lhs = {op = '+'}
+match.equal = [{l = [0, 1], r = [1]}]
+tests = [
+	{from = 'x + c < c', to = 'x < 0'},
+	{from = 'x + 1 >= 1', to = 'x >= 0'},
+]
+no_match = ['x + c < d', 'c + x < c', 'c < x + c']
+actions = [
+    {from = [0, 0], to = [0]},
+    {set = [1], value = '0'},
+]
+
+# A sum compares with one of its operands as the other operand compares with
+# zero: x + c < c is x < 0.
+[cmp-sum-with-left-addend]
+meta = {is_simplify = true}
+match.op = 'cmp'
+match.lhs = {op = '+'}
+match.equal = [{l = [0, 0], r = [1]}]
+tests = [
+	{from = 'c + x < c', to = 'x < 0'},
+	{from = 'c + x == c', to = 'x == 0'},
+]
+no_match = ['c + x < d', 'x + c < c']
+actions = [
+    {from = [0, 1], to = [0]},
+    {set = [1], value = '0'},
+]
+
+# A sum compares with one of its operands as the other operand compares with
+# zero: x + c < c is x < 0.
+[cmp-right-addend-with-sum]
+meta = {is_simplify = true}
+match.op = 'cmp'
+match.rhs = {op = '+'}
+match.equal = [{l = [0], r = [1, 1]}]
+tests = [
+	{from = 'c < x + c', to = '0 < x'},
+	{from = '1 <= x + 1', to = '0 <= x'},
+]
+no_match = ['d < x + c', 'c < c + x', 'x + c < c']
+actions = [
+    {from = [1, 0], to = [1]},
+    {set = [0], value = '0'},
+]
+
+# A sum compares with one of its operands as the other operand compares with
+# zero: x + c < c is x < 0.
+[cmp-left-addend-with-sum]
+meta = {is_simplify = true}
+match.op = 'cmp'
+match.rhs = {op = '+'}
+match.equal = [{l = [0], r = [1, 0]}]
+tests = [
+	{from = 'c < c + x', to = '0 < x'},
+]
+no_match = ['d < c + x', 'c < x + c']
+actions = [
+    {from = [1, 1], to = [1]},
+    {set = [0], value = '0'},
+]
+
+# A product with a positive coefficient compares with zero as the other
+# operand compares with zero.
+[cmp-positive-coefficient-with-zero]
+meta = {is_simplify = true}
+match.op = 'cmp'
+match.lhs = {op = '*', lhs = {is = 'positive'}}
+match.rhs = {const = '0'}
+tests = [
+	{from = '2x < 0', to = 'x < 0'},
+	{from = '0.5 * x >= 0', to = 'x >= 0'},
+]
+no_match = ['2x < 1', '0 * x < 0', 'c * x < 0', '0 < 2x']
+replace.from = [0, 1]
+replace.to = [0]
+
+# Zero compares with a product with a positive coefficient as zero compares
+# with the other operand.
+[cmp-zero-with-positive-coefficient]
+meta = {is_simplify = true}
+match.op = 'cmp'
+match.lhs = {const = '0'}
+match.rhs = {op = '*', lhs = {is = 'positive'}}
+tests = [
+	{from = '0 < 2x', to = '0 < x'},
+	{from = '0 == 3 * (x + 1)', to = '0 == x + 1'},
+]
+no_match = ['1 < 2x', '0 < c * x', '2x < 0']
+replace.from = [1, 1]
+replace.to = [1]
+
+# A comparison does not change if both sides have the same positive
+# denominator.
+[cmp-cancel-positive-denominator]
+meta = {is_simplify = true}
+match.op = 'cmp'
+match.lhs = {op = '/', rhs = {is = 'positive'}}
+match.rhs = {op = '/'}
+match.equal = [{l = [0, 1], r = [1, 1]}]
+tests = [
+	{from = 'x / 2 < y / 2', to = 'x < y'},
+	{from = 'x / (|c| + 1) >= y / (|c| + 1)', to = 'x >= y'},
+]
+no_match = ['x / 2 < y / 3', 'x / c < y / c', 'x / 0 < y / 0']
+actions = [
+    {from = [0, 0], to = [0]},
+    {from = [1, 0], to = [1]},
+]
+
+# A quotient with a positive denominator compares with zero as the numerator
+# compares with zero.
+[cmp-positive-denominator-with-zero]
+meta = {is_simplify = true}
+match.op = 'cmp'
+match.lhs = {op = '/', rhs = {is = 'positive'}}
+match.rhs = {const = '0'}
+tests = [
+	{from = 'x / 2 < 0', to = 'x < 0'},
+]
+no_match = ['x / 2 < 1', 'x / c < 0', '0 < x / 2']
+replace.from = [0, 0]
+replace.to = [0]
+
+# Zero compares with a quotient with a positive denominator as zero compares
+# with the numerator.
+[cmp-zero-with-positive-denominator]
+meta = {is_simplify = true}
+match.op = 'cmp'
+match.lhs = {const = '0'}
+match.rhs = {op = '/', rhs = {is = 'positive'}}
+tests = [
+	{from = '0 < x / 2', to = '0 < x'},
+]
+no_match = ['1 < x / 2', '0 < x / c', 'x / 2 < 0']
+replace.from = [1, 0]
+replace.to = [1]
+
+# An expression that is not negative is greater than or equal to zero.
+[ge-nonnegative-with-zero]
+meta = {is_simplify = true}
+match.op = '>='
+match.lhs = {is = 'nonnegative'}
+match.rhs = {const = '0'}
+tests = [
+	{from = '|x| >= 0', to = 'true'},
+	{from = 'pow(x, 2) >= 0', to = 'true'},
+	{from = '|x| + |y| >= 0', to = 'true'},
+]
+no_match = ['x >= 0', '|x| >= 1', '|x| > 0', '0 >= |x|']
+[ge-nonnegative-with-zero.rewrite]
+base = "true"
+replace = [
+]
+
+# An expression that is not negative is not less than zero.
+[lt-nonnegative-with-zero]
+meta = {is_simplify = true}
+match.op = '<'
+match.lhs = {is = 'nonnegative'}
+match.rhs = {const = '0'}
+tests = [
+	{from = '|x| < 0', to = 'false'},
+	{from = 'pow(x, 2) < 0', to = 'false'},
+]
+no_match = ['x < 0', '|x| < 1', '|x| <= 0', '0 < |x|']
+[lt-nonnegative-with-zero.rewrite]
+base = "false"
+replace = [
+]
+
+# Zero is less than or equal to an expression that is not negative.
+[le-zero-with-nonnegative]
+meta = {is_simplify = true}
+match.op = '<='
+match.lhs = {const = '0'}
+match.rhs = {is = 'nonnegative'}
+tests = [
+	{from = '0 <= |x|', to = 'true'},
+	{from = '0 <= pow(x, 2)', to = 'true'},
+]
+no_match = ['0 <= x', '1 <= |x|', '0 < |x|', '|x| <= 0']
+[le-zero-with-nonnegative.rewrite]
+base = "true"
+replace = [
+]
+
+# Zero is not greater than an expression that is not negative.
+[gt-zero-with-nonnegative]
+meta = {is_simplify = true}
+match.op = '>'
+match.lhs = {const = '0'}
+match.rhs = {is = 'nonnegative'}
+tests = [
+	{from = '0 > |x|', to = 'false'},
+	{from = '0 > pow(x, 2)', to = 'false'},
+]
+no_match = ['0 > x', '1 > |x|', '0 >= |x|', '|x| > 0']
+[gt-zero-with-nonnegative.rewrite]
+base = "false"
+replace = [
+]
+
+# An expression that is not negative is less than or equal to zero only if it
+# is zero.
+[le-nonnegative-with-zero]
+meta = {is_simplify = true}
+match.op = '<='
+match.lhs = {is = 'nonnegative'}
+match.rhs = {const = '0'}
+tests = [
+	{from = '|x| <= 0', to = '|x| == 0'},
+	{from = 'pow(x, 2) + |y| <= 0', to = 'pow(x, 2) + |y| == 0'},
+]
+no_match = ['x <= 0', '|x| <= 1', '|x| < 0']
+[le-nonnegative-with-zero.rewrite]
+base = "1 == 0"
+replace = [
+    [[0], [0]],
+]
+
+# Zero is greater than or equal to an expression that is not negative only if
+# the expression is zero.
+[ge-zero-with-nonnegative]
+meta = {is_simplify = true}
+match.op = '>='
+match.lhs = {const = '0'}
+match.rhs = {is = 'nonnegative'}
+tests = [
+	{from = '0 >= |x|', to = '|x| == 0'},
+]
+no_match = ['0 >= x', '1 >= |x|', '0 > |x|']
+[ge-zero-with-nonnegative.rewrite]
+base = "1 == 0"
+replace = [
+    [[1], [0]],
+]
+
+# An absolute value is zero only if its operand is zero.
+[eq-abs-with-zero]
+meta = {is_simplify = true}
+match.op = '=='
+match.lhs = {op = 'abs'}
+match.rhs = {const = '0'}
+tests = [
+	{from = '|x| == 0', to = 'x == 0'},
+	{from = '|x - y| == 0', to = 'x - y == 0'},
+]
+no_match = ['|x| == 1', 'x == 0', '0 == |x|']
+replace.from = [0, 0]
+replace.to = [0]
+
+# An absolute value is zero only if its operand is zero.
+[eq-zero-with-abs]
+meta = {is_simplify = true}
+match.op = '=='
+match.lhs = {const = '0'}
+match.rhs = {op = 'abs'}
+tests = [
+	{from = '0 == |x|', to = '0 == x'},
+]
+no_match = ['1 == |x|', '0 == x', '|x| == 0']
+replace.from = [1, 0]
+replace.to = [1]
+
+# A comparison of two numbers with `==` is a boolean constant. The rule
+# matches operands with no variables that have a value.
+[eq-of-constants]
+meta = {is_simplify = true}
+match.op = '=='
+match.lhs = {is = 'number'}
+match.rhs = {is = 'number'}
+tests = [
+	{from = '2 == 2', to = 'true'},
+	{from = '1 + 1 == 3', to = 'false'},
+]
+no_match = ['x == 2', '1 == x', '1 <= 2', '1 / 0 == 2']
+[eq-of-constants.rewrite]
+base = "1 == 1"
+replace = [
+    [[0], [0]],
+    [[1], [1]],
+]
+fold = [[]]
+
+# A comparison of two numbers with `<` is a boolean constant. The rule
+# matches operands with no variables that have a value.
+[lt-of-constants]
+meta = {is_simplify = true}
+match.op = '<'
+match.lhs = {is = 'number'}
+match.rhs = {is = 'number'}
+tests = [
+	{from = '1 < 2', to = 'true'},
+	{from = '2 < 1', to = 'false'},
+	{from = '1 + 1 < 3', to = 'true'},
+	{from = '-1 < 0', to = 'true'},
+]
+no_match = ['x < 2', '1 < x', '1 <= 2', '1 / 0 < 2']
+[lt-of-constants.rewrite]
+base = "1 < 1"
+replace = [
+    [[0], [0]],
+    [[1], [1]],
+]
+fold = [[]]
+
+# A comparison of two numbers with `<=` is a boolean constant. The rule
+# matches operands with no variables that have a value.
+[le-of-constants]
+meta = {is_simplify = true}
+match.op = '<='
+match.lhs = {is = 'number'}
+match.rhs = {is = 'number'}
+tests = [
+	{from = '1 <= 2', to = 'true'},
+	{from = '3 <= 2', to = 'false'},
+]
+no_match = ['x <= 2', '1 <= x', '1 < 2', '1 / 0 <= 2']
+[le-of-constants.rewrite]
+base = "1 <= 1"
+replace = [
+    [[0], [0]],
+    [[1], [1]],
+]
+fold = [[]]
+
+# A comparison of two numbers with `>` is a boolean constant. The rule
+# matches operands with no variables that have a value.
+[gt-of-constants]
+meta = {is_simplify = true}
+match.op = '>'
+match.lhs = {is = 'number'}
+match.rhs = {is = 'number'}
+tests = [
+	{from = '2 > 1', to = 'true'},
+	{from = '1 > 2', to = 'false'},
+]
+no_match = ['x > 2', '1 > x', '1 <= 2', '1 / 0 > 2']
+[gt-of-constants.rewrite]
+base = "1 > 1"
+replace = [
+    [[0], [0]],
+    [[1], [1]],
+]
+fold = [[]]
+
+# A comparison of two numbers with `>=` is a boolean constant. The rule
+# matches operands with no variables that have a value.
+[ge-of-constants]
+meta = {is_simplify = true}
+match.op = '>='
+match.lhs = {is = 'number'}
+match.rhs = {is = 'number'}
+tests = [
+	{from = '2 >= 1', to = 'true'},
+	{from = '1 >= 2 * 3', to = 'false'},
+]
+no_match = ['x >= 2', '1 >= x', '1 <= 2', '1 / 0 >= 2']
+[ge-of-constants.rewrite]
+base = "1 >= 1"
+replace = [
+    [[0], [0]],
+    [[1], [1]],
+]
+fold = [[]]
