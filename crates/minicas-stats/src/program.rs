@@ -96,6 +96,8 @@ pub(crate) enum Op {
     Unary(UnaryOp),
     Binary(BinaryOp),
     Piecewise,
+    /// An embedding. Its operands are its entries.
+    Embed,
 }
 
 /// An error from [Program::constants] or [Program::with_constants].
@@ -221,6 +223,7 @@ impl Program {
                     Node::Unary(u) => Op::Unary(u.op()),
                     Node::Binary(b) => Op::Binary(b.op()),
                     Node::Piecewise(_) => Op::Piecewise,
+                    Node::Embed(_) => Op::Embed,
                 })
             })
             .collect();

@@ -13,13 +13,26 @@ export interface Value {
 
 /** A node of the tree of an expression. */
 export interface TreeNode {
-  kind: "constant" | "variable" | "unary" | "binary" | "piecewise" | "branch";
+  kind:
+    | "constant"
+    | "variable"
+    | "unary"
+    | "binary"
+    | "piecewise"
+    | "branch"
+    | "embedding"
+    | "entry";
   /**
    * The value of a constant, the name of a variable, the operator of an
-   * operation, `piecewise`, or `if` or `otherwise` for a branch.
+   * operation, `piecewise`, `if` or `otherwise` for a branch, the name of
+   * the selector of an embedding, or the name of the variant of an entry.
    */
   label: string;
-  /** The operands. The children of an `if` branch are its value, then its condition. */
+  /**
+   * The operands. The children of an `if` branch are its value, then its
+   * condition. The children of an embedding are its entries. The child of
+   * an entry is its expression.
+   */
   children: TreeNode[];
 }
 
@@ -31,11 +44,17 @@ export interface Description {
   ok: true;
   /** The expression, as minicas prints it. */
   input: string;
-  /** The type of the expression, or null if it is not known. */
-  type: "rational" | "bool" | null;
+  /**
+   * The type of the expression: `rational`, `bool` or the text of an
+   * enumeration type such as `enum {Yes, No}`. Null if it is not known.
+   */
+  type: string | null;
   /** The message of the type error, or null. */
   typeError: string | null;
-  /** The names of the variables, in alphabetical order. */
+  /**
+   * The names of the variables, in alphabetical order. The selector of an
+   * embedding is a variable.
+   */
   variables: string[];
   tree: TreeNode;
   /** The result of the default simplification rules. */

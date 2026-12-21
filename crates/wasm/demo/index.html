@@ -136,7 +136,7 @@
   .tree .kind { color: var(--muted); font-size: 12px; margin-left: 6px; }
   .tree .binary, .tree .unary { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
   .tree .variable { font-style: italic; }
-  .tree .branch, .tree .piecewise { color: var(--muted); }
+  .tree .branch, .tree .piecewise, .tree .entry { color: var(--muted); }
 
   footer { margin-top: 28px; color: var(--muted); font-size: 13px; }
   [hidden] { display: none !important; }
@@ -229,7 +229,7 @@
     </div>
   </div>
 
-  <footer>Operators: <code>+ - * / ±</code>, <code>pow(a, b)</code>, <code>root(a, n)</code>, <code>sqrt(a)</code>, <code>abs(a)</code> or <code>|a|</code>, <code>min(a, b)</code>, <code>max(a, b)</code>, the comparisons <code>&lt; &lt;= &gt; &gt;= ==</code>, and piecewise functions such as <code>{x if x &gt; 0; otherwise -x}</code>.</footer>
+  <footer>Operators: <code>+ - * / ±</code>, <code>pow(a, b)</code>, <code>root(a, n)</code>, <code>sqrt(a)</code>, <code>abs(a)</code> or <code>|a|</code>, <code>min(a, b)</code>, <code>max(a, b)</code>, the comparisons <code>&lt; &lt;= &gt; &gt;= ==</code>, piecewise functions such as <code>{x if x &gt; 0; otherwise -x}</code>, and embeddings such as <code>a[Yes: 2x, No: 1]</code>, where the variable <code>a</code> selects the entry.</footer>
 </main>
 
 <script type="module">
@@ -276,7 +276,7 @@ function showSimplified(id, simplified) {
 function treeItem(node) {
   const li = element("li");
   li.append(element("span", `node ${node.kind}`, node.label));
-  if (node.kind !== "branch" && node.kind !== node.label) li.append(element("span", "kind", node.kind));
+  if (node.kind !== "branch" && node.kind !== "entry" && node.kind !== node.label) li.append(element("span", "kind", node.kind));
   if (node.children.length > 0) {
     const ul = element("ul");
     ul.append(...node.children.map(treeItem));
@@ -394,6 +394,7 @@ examples("s-examples", ["s-input"], [
   ["fractions", "1/3 + 1/6 + 0.25"],
   ["cancel", "(a - a) / b"],
   ["piecewise", "{2x if x > 0; otherwise x + x}"],
+  ["embedding", "a[Yes: x + x, No: 1 + 2, Maybe: 0] * 2"],
   ["plus or minus", "sqrt(16) ± 1"],
   ["no value", "x + 1/0"],
 ], runSimplify);
@@ -401,6 +402,7 @@ examples("s-examples", ["s-input"], [
 examples("e-examples", ["e-input", "e-values"], [
   ["exact", "x * y + 1/3", "x = 3, y = 1/2"],
   ["piecewise", "{x if x > y; otherwise y}", "x = 42, y = 4"],
+  ["embedding", "a[Yes: 2x, No: 1, Maybe: 0]", "a = Yes, x = 4"],
   ["interval", "x - 2y", "x = 1..2, y = 5..6"],
   ["square", "pow(x, 2)", "x = -1..2"],
   ["quadratic", "(-b ± sqrt(b*b - 4*a*c)) / (2a)", "a = 1, b = -3, c = 2"],

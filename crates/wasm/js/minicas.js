@@ -42,7 +42,7 @@ export class MinicasError extends Error {
     this.part = error.part;
     /**
      * For a parse error, the kind of error: `"syntax"`, `"trailing"`,
-     * `"operator"` or `"number"`. Otherwise undefined.
+     * `"operator"`, `"number"` or `"embedding"`. Otherwise undefined.
      */
     this.kind = error.kind;
   }

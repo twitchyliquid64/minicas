@@ -167,6 +167,22 @@ fn trace_into<C: EvalContext + ?Sized>(
                 None => trace_into(p.else_branch(), ctx, out),
             }
         }
+        Node::Embed(e) => match e.selected_position(ctx) {
+            Ok(position) => {
+                let (before, rest) = e.entries.split_at(position);
+                let (selected, after) = rest
+                    .split_first()
+                    .expect("the position is the index of an entry");
+                before.iter().for_each(|entry| skip(entry, out));
+                let result = trace_into(selected, ctx, out);
+                after.iter().for_each(|entry| skip(entry, out));
+                result
+            }
+            Err(e_selector) => {
+                e.entries.iter().for_each(|entry| skip(entry, out));
+                Err(e_selector)
+            }
+        },
     };
     out[slot] = result.clone().into();
     result
@@ -181,7 +197,8 @@ impl Node {
     /// error. A piecewise function evaluates its conditions in order up to
     /// the first condition that is true or has an error, and then only the
     /// selected branch. Its other subexpressions are
-    /// [Observation::NotReached].
+    /// [Observation::NotReached]. An embedding evaluates only the entry
+    /// that its selector selects.
     ///
     /// ```
     /// # use minicas_core::ast::{Node, NodeIndex, Observation};

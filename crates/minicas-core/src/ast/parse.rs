@@ -1,10 +1,10 @@
 use nom::{
-    IResult,
+    IResult, Parser,
     branch::alt,
-    bytes::complete::tag,
+    bytes::complete::{tag, take_while1},
     character::complete::{alpha1, digit0, digit1, multispace0, multispace1},
-    combinator::{fail, map, map_res},
-    multi::many0,
+    combinator::{fail, map, map_res, verify},
+    multi::{many0, separated_list1},
     sequence::{delimited, preceded, separated_pair},
 };
 use nom_language::precedence::precedence;
@@ -37,6 +37,39 @@ pub enum ParseNode<'a> {
         arms: Vec<(Box<ParseNode<'a>>, Box<ParseNode<'a>>)>,
         otherwise: Box<ParseNode<'a>>,
     },
+    /// An embedding: the identifier of the selector, then the variant name
+    /// and the expression of each entry.
+    Embed {
+        selector: String,
+        entries: Vec<(&'a str, ParseNode<'a>)>,
+    },
+}
+
+/// Parses the name of a variant: a letter or `_`, then letters, digits and
+/// `_`.
+fn variant_name(i: &str) -> IResult<&str, &str> {
+    verify(
+        take_while1(|c: char| c.is_ascii_alphanumeric() || c == '_'),
+        |name: &str| !name.starts_with(|c: char| c.is_ascii_digit()),
+    )
+    .parse(i)
+}
+
+/// Parses the table of an embedding: `[Name: expression, ...]`.
+fn embed_table(i: &str) -> IResult<&str, Vec<(&str, ParseNode<'_>)>> {
+    delimited(
+        tag("["),
+        separated_list1(
+            (multispace0, tag(",")),
+            separated_pair(
+                preceded(multispace0, variant_name),
+                (multispace0, tag(":")),
+                parser,
+            ),
+        ),
+        (multispace0, tag("]")),
+    )
+    .parse(i)
 }
 
 pub fn parse(i: &str) -> IResult<&str, ParseNode<'_>> {
@@ -158,6 +191,13 @@ fn parser(i: &str) -> IResult<&str, ParseNode<'_>> {
             map_res(preceded(multispace0, tag("false")), |_| {
                 Ok::<ParseNode<'_>, ()>(ParseNode::Bool(false))
             }),
+            map(
+                preceded(multispace0, (alpha1, digit0, embed_table)),
+                |(s, t, entries): (&str, &str, _)| ParseNode::Embed {
+                    selector: String::from(s) + t,
+                    entries,
+                },
+            ),
             map_res(
                 preceded(multispace0, (alpha1, digit0)),
                 |(s, t): (&str, &str)| {

@@ -83,6 +83,16 @@ mod expansion {
     }
 
     #[test]
+    fn rules_change_the_entries_of_an_embedding() {
+        simplifies("s[Yes: x + x, No: 3] * 1", "s[Yes: 2x, No: 3]");
+        simplifies(
+            "s[Yes: (a + b) * c - a * c, No: y / y]",
+            "s[Yes: b * c, No: 1]",
+        );
+        simplifies("s[Yes: x, No: y] - s[Yes: x, No: y]", "0");
+    }
+
+    #[test]
     fn operand_with_plus_or_minus_is_not_copied() {
         // Each copy of `a ± b` chooses its sign independently, so a result
         // with two copies has more values.

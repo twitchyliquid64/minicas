@@ -44,10 +44,28 @@ impl FoldError {
 /// assert_eq!(error.errors().count(), 2);
 /// assert_eq!(error.first(), &EvalError::DivByZero);
 /// assert_eq!(n, "1 / 0 + 6 + 2 / 0".parse().unwrap());
+///
+/// // An embedding with equal entries does not depend on its selector.
+/// let mut n: Node = "a[Yes: 1 + 1, No: 2] * x".parse().unwrap();
+/// assert_eq!(fold(&mut n), Ok(()));
+/// assert_eq!(n, "2 * x".parse().unwrap());
 /// ```
 pub fn fold(n: &mut Node) -> Result<(), FoldError> {
     let mut errors = Vec::new();
     n.walk_mut(Order::Post, &mut |n| {
+        // An embedding whose entries are all the same expression has the
+        // value of that expression for each variant. An expression with
+        // `±` chooses its sign independently, so it is not folded.
+        if let Node::Embed(e) = n {
+            let (first, rest) = e
+                .entries
+                .split_first()
+                .expect("an embedding has at least one entry");
+            if rest.iter().all(|entry| entry == first) && !first.has_plus_or_minus() {
+                *n = first.clone();
+            }
+            return;
+        }
         let is_const_expr = match n {
             Node::Unary(Unary { val, .. }) => val.as_const().is_some(),
             Node::Binary(Binary { lhs, rhs, .. }) => {
@@ -58,7 +76,7 @@ pub fn fold(n: &mut Node) -> Result<(), FoldError> {
                     .all(|e| e.0.as_const().is_some() && e.1.as_const().is_some())
                     && p.else_branch().as_const().is_some()
             }
-            Node::Const(_) | Node::Var(_) => false,
+            Node::Const(_) | Node::Var(_) | Node::Embed(_) => false,
         };
         if !is_const_expr {
             return;

@@ -16,6 +16,8 @@ mod node_variable;
 pub use node_variable::Var;
 mod node_piecewise;
 pub use node_piecewise::Piecewise;
+mod node_embed;
+pub use node_embed::{Embed, EmbedError};
 
 /// An iterator over the values of an expression, as [Node::eval] returns it.
 pub type EvalIter<'a> = Box<dyn Iterator<Item = Result<TyValue, EvalError>> + 'a>;
@@ -103,6 +105,12 @@ pub enum ParseError {
     /// A number in the text has no value.
     #[error("invalid number `{0}`")]
     InvalidNumber(String),
+    /// The variant names of an embedding are not an enumeration type.
+    #[error("invalid embedding: {0}")]
+    Enum(#[from] crate::EnumTyError),
+    /// The entries of an embedding have different types.
+    #[error("invalid embedding: {0}")]
+    Embed(#[from] EmbedError),
 }
 
 /// The values of the variables for an evaluation.
@@ -264,6 +272,14 @@ impl<'a> TryFrom<parse::ParseNode<'a>> for Node {
                 convert(otherwise)?,
             )
             .into()),
+            ParseNode::Embed { selector, entries } => {
+                let (names, entries): (Vec<&str>, Vec<ParseNode<'a>>) = entries.into_iter().unzip();
+                let entries = entries
+                    .into_iter()
+                    .map(Node::try_from)
+                    .collect::<Result<Vec<_>, ParseError>>()?;
+                Ok(Embed::new(selector, crate::EnumTy::new(names)?, entries)?.into())
+            }
         }
     }
 }
@@ -310,8 +326,9 @@ fn decimal(major: &str, minor: &str) -> Result<TyValue, ParseError> {
     Ok(TyValue::Rational(num::BigRational::new(digits, scale)))
 }
 
-/// An expression. Each node is a constant, a variable, an operation or a
-/// piecewise function. The subexpressions of an operation are nodes.
+/// An expression. Each node is a constant, a variable, an operation, a
+/// piecewise function or an embedding. The subexpressions of an operation
+/// are nodes.
 ///
 /// Parse a node from text with [str::parse] or [Node::try_from], or build it
 /// with [Node::var], [Node::constant] and the arithmetic operators.
@@ -327,6 +344,9 @@ pub enum Node {
     Var(Var),
     /// A piecewise function.
     Piecewise(Piecewise),
+    /// A table with one entry for each variant of an enumeration. A
+    /// variable selects the entry.
+    Embed(Embed),
 }
 
 impl Node {
@@ -388,6 +408,33 @@ impl Node {
         }
     }
 
+    /// Returns a ref to the inner [Embed] if this node is that variant.
+    pub fn as_embed(&self) -> Option<&Embed> {
+        match self {
+            Self::Embed(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    /// Returns an iterator over each use of a variable in the expression,
+    /// in pre-order. The selector of an embedding is a use of a variable.
+    /// It comes before the variables of the entries. A variable that the
+    /// expression uses two times occurs two times.
+    ///
+    /// ```
+    /// # use minicas_core::ast::Node;
+    /// let n: Node = "x + a[Yes: y, No: 2] * x".parse().unwrap();
+    /// let names: Vec<&str> = n.variables().map(|v| v.ident()).collect();
+    /// assert_eq!(names, vec!["x", "a", "y", "x"]);
+    /// ```
+    pub fn variables(&self) -> impl Iterator<Item = &Var> {
+        self.iter().filter_map(|n| match n {
+            Self::Var(v) => Some(v),
+            Self::Embed(e) => Some(e.selector()),
+            _ => None,
+        })
+    }
+
     /// Returns the text of the expression. The text has parentheses if the
     /// binding power of the node is less than `min_power`. See
     /// [Node::binding_power]. Give `None` for text with no outer
@@ -399,6 +446,7 @@ impl Node {
             Self::Binary(b) => b.pretty_str(min_power),
             Self::Var(v) => format!("{}", v),
             Self::Piecewise(p) => format!("{}", p),
+            Self::Embed(e) => format!("{}", e),
         }
     }
 
@@ -418,7 +466,7 @@ impl Node {
             },
             Self::Unary(u) => u.binding_power(),
             Self::Binary(b) => b.binding_power(),
-            Self::Var(_) | Self::Piecewise(_) => print::ATOM,
+            Self::Var(_) | Self::Piecewise(_) | Self::Embed(_) => print::ATOM,
         }
     }
 }
@@ -449,6 +497,7 @@ impl Node {
             Self::Binary(b) => b.returns(),
             Self::Var(v) => v.returns(),
             Self::Piecewise(p) => p.returns(),
+            Self::Embed(e) => e.returns(),
         }
     }
 
@@ -471,6 +520,7 @@ impl Node {
             Self::Unary(u) => u.finite_eval(ctx),
             Self::Binary(b) => b.finite_eval(ctx),
             Self::Piecewise(p) => p.finite_eval(ctx),
+            Self::Embed(e) => e.finite_eval(ctx),
             Self::Var(v) => match ctx.resolve_var(v.ident()) {
                 Some(v) => Ok(v.clone()),
                 None => Err(EvalError::UnknownIdent(v.ident().to_string())),
@@ -499,6 +549,7 @@ impl Node {
             Self::Unary(u) => u.eval(ctx),
             Self::Binary(b) => b.eval(ctx),
             Self::Piecewise(p) => p.eval(ctx),
+            Self::Embed(e) => e.eval(ctx),
             Self::Var(v) => match ctx.resolve_var(v.ident()) {
                 Some(v) => Ok(Box::new(once(Ok(v.clone())))),
                 None => Err(EvalError::UnknownIdent(v.ident().to_string())),
@@ -532,6 +583,7 @@ impl Node {
             Self::Unary(u) => u.eval_interval(ctx),
             Self::Binary(b) => b.eval_interval(ctx),
             Self::Piecewise(p) => p.eval_interval(ctx),
+            Self::Embed(e) => e.eval_interval(ctx),
             Self::Var(v) => match ctx.resolve_var(v.ident()) {
                 Some((v_min, v_max)) => Ok(Box::new(once(Ok((v_min.clone(), v_max.clone()))))),
                 None => Err(EvalError::UnknownIdent(v.ident().to_string())),
@@ -585,7 +637,9 @@ impl Node {
     /// Returns an iterator over the direct subexpressions of the node, in
     /// the order of their path indices. The subexpressions of a piecewise
     /// function are the body and the condition of each branch, then the
-    /// otherwise value.
+    /// otherwise value. The subexpressions of an embedding are its
+    /// entries, in the order of the enumeration type. The selector of an
+    /// embedding is not a subexpression.
     ///
     /// ```
     /// # use minicas_core::ast::Node;
@@ -603,6 +657,7 @@ impl Node {
                     .flat_map(|(body, condition)| [body, condition])
                     .chain(once(p.else_branch())),
             ),
+            Self::Embed(e) => Box::new(e.entries.iter()),
         }
     }
 
@@ -620,6 +675,7 @@ impl Node {
                     .flat_map(|(body, condition)| [body, condition])
                     .chain(once(&mut *p.r#else)),
             ),
+            Self::Embed(e) => Box::new(e.entries.iter_mut()),
         }
     }
 
@@ -740,6 +796,11 @@ impl From<Var> for Node {
 impl From<Piecewise> for Node {
     fn from(p: Piecewise) -> Self {
         Self::Piecewise(p)
+    }
+}
+impl From<Embed> for Node {
+    fn from(e: Embed) -> Self {
+        Self::Embed(e)
     }
 }
 

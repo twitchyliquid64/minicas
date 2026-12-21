@@ -14,9 +14,11 @@ use std::collections::BTreeSet;
 /// - `ok`: true. If the text is not an expression, `ok` is false and `error`
 ///   is `{part, kind, message}`.
 /// - `input`: the expression, as minicas prints it.
-/// - `type`: `"rational"`, `"bool"` or null if the type is not known.
+/// - `type`: `"rational"`, `"bool"`, the text of an enumeration type such
+///   as `"enum {Yes, No}"`, or null if the type is not known.
 /// - `typeError`: the message of the type error, or null.
-/// - `variables`: the names of the variables, in alphabetical order.
+/// - `variables`: the names of the variables, in alphabetical order. The
+///   selector of an embedding is a variable.
 /// - `tree`: the tree of the expression. Each node is
 ///   `{kind, label, children}`.
 /// - `simplified` and `factored`: the result of `simplify_with` with
@@ -39,11 +41,7 @@ pub fn describe(input: &str) -> Json {
         Err(report) => return report,
     };
 
-    let variables: BTreeSet<&str> = n
-        .iter()
-        .filter_map(Node::as_var)
-        .map(|v| v.ident())
-        .collect();
+    let variables: BTreeSet<&str> = n.variables().map(|v| v.ident()).collect();
     let (values, value_error) = if variables.is_empty() {
         match n
             .eval(&())
@@ -105,7 +103,10 @@ fn folded(n: &Node) -> Json {
 
 /// Returns the tree of the expression. Each node is `{kind, label,
 /// children}`. A branch of a piecewise function is a node of kind
-/// `"branch"`, with the value and then the condition as its children.
+/// `"branch"`, with the value and then the condition as its children. An
+/// embedding has the name of its selector as its label. Each of its
+/// children is a node of kind `"entry"`, with the name of the variant as
+/// its label and the expression of the entry as its child.
 pub(crate) fn tree(n: &Node) -> Json {
     let (kind, label, children) = match n {
         Node::Const(c) => ("constant", c.value().to_string(), Vec::new()),
@@ -115,6 +116,19 @@ pub(crate) fn tree(n: &Node) -> Json {
             "binary",
             b.op().to_string(),
             vec![tree(b.lhs()), tree(b.rhs())],
+        ),
+        Node::Embed(e) => (
+            "embedding",
+            e.selector().ident().to_owned(),
+            e.entries()
+                .map(|(variant, entry)| {
+                    Json::object([
+                        ("kind", "entry".into()),
+                        ("label", variant.name().into()),
+                        ("children", Json::Array(vec![tree(entry)])),
+                    ])
+                })
+                .collect(),
         ),
         Node::Piecewise(p) => {
             let branches = p.iter_branches().map(|(value, condition)| {
@@ -218,6 +232,30 @@ mod tests {
         let report = describe("{x if x > 0; otherwise 0}").to_string();
         assert!(report.contains(r#""kind":"piecewise""#), "{report}");
         assert!(report.contains(r#""label":"otherwise""#), "{report}");
+    }
+
+    #[test]
+    fn an_embedding_tree_has_entries() {
+        let report = describe("a[Yes: 2x, No: 1] + 1").to_string();
+        assert!(
+            report.contains(
+                r#"{"kind":"embedding","label":"a","children":[{"kind":"entry","label":"Yes""#
+            ),
+            "{report}"
+        );
+        assert!(report.contains(r#""variables":["a","x"]"#), "{report}");
+        assert!(report.contains(r#""type":"rational""#), "{report}");
+        assert!(report.contains(r#""values":null"#), "{report}");
+    }
+
+    #[test]
+    fn an_invalid_embedding_is_a_parse_error() {
+        let report = describe("a[Yes: 1, Yes: 2]").to_string();
+        assert!(report.contains(r#""kind":"embedding""#), "{report}");
+        assert!(
+            report.contains("two variants with the name Yes"),
+            "{report}"
+        );
     }
 
     #[test]

@@ -318,6 +318,7 @@ impl Predicate {
                 (1, Node::Unary(_)) => true,
                 (_, Node::Unary(_)) => false,
                 (a, Node::Piecewise(p)) => a == 2 * p.iter_branches().count(),
+                (a, Node::Embed(e)) => a == e.entries.len(),
             } {
                 return false;
             }

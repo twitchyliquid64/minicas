@@ -2,12 +2,13 @@
 //!
 //! A test makes expressions from a fixed seed, so each run checks the same
 //! expressions. It evaluates an expression at sample points. A sample point
-//! gives a value to each variable.
+//! gives a value to each variable. A variable that selects the entry of an
+//! embedding gets a variant of the enumeration type of the embedding.
 
-use crate::TyValue;
 use crate::ast::Node;
+use crate::{EnumTy, Ty, TyValue};
 use num::{BigInt, BigRational};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 /// A pseudo-random number generator with a fixed seed. It is a linear
 /// congruential generator.
@@ -47,14 +48,24 @@ const SAMPLES: &[(i64, i64)] = &[
 /// The maximum number of sample points for one set of variables.
 const MAX_POINTS: usize = 300;
 
-/// Returns the names of the variables in the expressions, in order.
-pub(crate) fn variables<'a>(nodes: impl IntoIterator<Item = &'a Node>) -> Vec<String> {
+/// Returns the names of the variables in the expressions, in order. A
+/// variable that selects the entry of an embedding has the enumeration type
+/// of the embedding.
+pub(crate) fn variables<'a>(
+    nodes: impl IntoIterator<Item = &'a Node>,
+) -> Vec<(String, Option<EnumTy>)> {
     nodes
         .into_iter()
-        .flat_map(Node::iter)
-        .filter_map(Node::as_var)
-        .map(|v| v.ident().to_string())
-        .collect::<BTreeSet<_>>()
+        .flat_map(Node::variables)
+        .fold(BTreeMap::new(), |mut types, v| {
+            let ty = match v.returns() {
+                Some(Ty::Enum(ty)) => Some(ty),
+                _ => None,
+            };
+            let known: &mut Option<EnumTy> = types.entry(v.ident().to_string()).or_default();
+            *known = known.take().or(ty);
+            types
+        })
         .into_iter()
         .collect()
 }
@@ -62,7 +73,7 @@ pub(crate) fn variables<'a>(nodes: impl IntoIterator<Item = &'a Node>) -> Vec<St
 /// Returns the sample points for the variables. With few variables, the
 /// result has each combination of the sample values. Otherwise it has a
 /// spread of the combinations.
-pub(crate) fn points(names: &[String]) -> Vec<Vec<(String, TyValue)>> {
+pub(crate) fn points(names: &[(String, Option<EnumTy>)]) -> Vec<Vec<(String, TyValue)>> {
     let base = SAMPLES.len();
     let total = u32::try_from(names.len())
         .ok()
@@ -81,11 +92,20 @@ pub(crate) fn points(names: &[String]) -> Vec<Vec<(String, TyValue)>> {
         .map(|index| {
             names
                 .iter()
-                .scan(index, |rest, name| {
-                    let (numer, denom) = SAMPLES[*rest % base];
+                .scan(index, |rest, (name, ty)| {
+                    let choice = *rest % base;
                     *rest /= base;
-                    let value = BigRational::new(BigInt::from(numer), BigInt::from(denom));
-                    Some((name.clone(), TyValue::Rational(value)))
+                    let value = match ty {
+                        Some(ty) => ty
+                            .variant_at(choice % ty.len())
+                            .expect("the position is less than the number of variants")
+                            .into(),
+                        None => {
+                            let (numer, denom) = SAMPLES[choice];
+                            BigRational::new(BigInt::from(numer), BigInt::from(denom)).into()
+                        }
+                    };
+                    Some((name.clone(), value))
                 })
                 .collect()
         })

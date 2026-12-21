@@ -3,8 +3,8 @@
 
 use crate::Json;
 use crate::value::{Part, failure, parse, value};
-use minicas_core::TyValue;
 use minicas_core::ast::Node;
+use minicas_core::{EnumTy, Ty, TyValue};
 
 /// The value that an assignment gives to a variable.
 #[derive(Debug, Clone, PartialEq)]
@@ -34,6 +34,10 @@ impl Assigned {
 /// constant expression, such as `3`, `-1/2`, `0.25` or `true`. A value
 /// `low..high` is an interval.
 ///
+/// The value of a variable that selects the entry of an embedding is the
+/// name of a variant, such as `a = Yes`. An interval `a = Yes..Maybe`
+/// selects the two variants and each variant between them.
+///
 /// If no variable has an interval, the report is `{ok, mode: "values",
 /// values}`, and each value is `{text, approx}`. An expression with `±`
 /// can have two values. If a variable has an interval, the evaluation uses
@@ -56,7 +60,7 @@ pub fn evaluate(input: &str, assignments: &str) -> Json {
         .split([',', ';', '\n'])
         .map(str::trim)
         .filter(|item| !item.is_empty())
-        .map(assignment)
+        .map(|item| assignment(&n, item))
         .collect::<Result<Vec<_>, _>>()
     {
         Ok(assignments) => assignments,
@@ -111,8 +115,20 @@ pub fn evaluate(input: &str, assignments: &str) -> Json {
     }
 }
 
-/// Parses one assignment, `name = value` or `name = low..high`.
-fn assignment(item: &str) -> Result<(String, Assigned), Json> {
+/// Returns the enumeration type of the variable, if the variable selects
+/// the entry of an embedding in the expression.
+fn selector_ty(n: &Node, name: &str) -> Option<EnumTy> {
+    n.variables()
+        .filter(|v| v.ident() == name)
+        .find_map(|v| match v.returns() {
+            Some(Ty::Enum(ty)) => Some(ty),
+            _ => None,
+        })
+}
+
+/// Parses one assignment for a variable of the expression, `name = value`
+/// or `name = low..high`.
+fn assignment(n: &Node, item: &str) -> Result<(String, Assigned), Json> {
     let (name, assigned) = item
         .split_once('=')
         .ok_or_else(|| failure(Part::Variables, format!("`{item}` is not `name = value`")))?;
@@ -125,11 +141,29 @@ fn assignment(item: &str) -> Result<(String, Assigned), Json> {
             ));
         }
     };
+    let ty = selector_ty(n, &name);
+    let bound = |text: &str| match &ty {
+        Some(ty) => variant(&name, ty, text),
+        None => constant(&name, text),
+    };
     let assigned = match assigned.split_once("..") {
-        Some((low, high)) => Assigned::Interval(constant(&name, low)?, constant(&name, high)?),
-        None => Assigned::Point(constant(&name, assigned)?),
+        Some((low, high)) => Assigned::Interval(bound(low)?, bound(high)?),
+        None => Assigned::Point(bound(assigned)?),
     };
     Ok((name, assigned))
+}
+
+/// Returns the variant of the enumeration type with the name in the text.
+fn variant(name: &str, ty: &EnumTy, text: &str) -> Result<TyValue, Json> {
+    ty.variant(text.trim()).map(TyValue::from).ok_or_else(|| {
+        failure(
+            Part::Variables,
+            format!(
+                "the value of `{name}`: `{}` is not a variant of {ty}",
+                text.trim()
+            ),
+        )
+    })
 }
 
 /// Parses and evaluates a constant expression for the value of a variable.
@@ -178,6 +212,32 @@ mod tests {
         );
         assert!(
             report.contains(r#""high":{"text":"-8","approx":-8}"#),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn a_variant_selects_the_entry_of_an_embedding() {
+        let report = evaluate("a[Yes: 2x, No: 1, Maybe: 0]", "a = Yes, x = 4").to_string();
+        assert!(
+            report.contains(r#""values":[{"text":"8","approx":8}]"#),
+            "{report}"
+        );
+    }
+
+    #[test]
+    fn an_interval_of_variants_gives_one_interval_for_each_entry() {
+        let report = evaluate("a[Yes: x, No: 5, Maybe: 0]", "a = Yes..No, x = 1..2").to_string();
+        assert!(report.contains(r#""mode":"intervals""#), "{report}");
+        assert_eq!(report.matches(r#""low""#).count(), 2, "{report}");
+    }
+
+    #[test]
+    fn a_selector_value_must_be_a_variant_of_the_type() {
+        let report = evaluate("a[Yes: 1, No: 2]", "a = Maybe").to_string();
+        assert!(report.contains(r#""part":"variables""#), "{report}");
+        assert!(
+            report.contains("`Maybe` is not a variant of {Yes, No}"),
             "{report}"
         );
     }

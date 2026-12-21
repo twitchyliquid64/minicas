@@ -2,17 +2,19 @@
 //!
 //! A rewrite is correct if the result has the same values as the original
 //! expression. The check evaluates the two expressions at sample points and
-//! compares the values. A sample point gives a value to each variable.
+//! compares the values. A sample point gives a value to each variable. A
+//! variable that selects the entry of an embedding gets a variant of the
+//! enumeration type of the embedding.
 //!
 //! A rewrite can extend the domain of an expression: `a / a` is not defined
 //! for `a = 0`, but its rewrite `1` is. The check skips the points where the
 //! original expression is not defined. The rewrite must be defined at all
 //! other points.
 
-use minicas_core::TyValue;
 use minicas_core::ast::Node;
+use minicas_core::{EnumTy, Ty, TyValue};
 use num::{BigInt, BigRational, ToPrimitive};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 /// The values that a variable takes at the sample points, as numerator and
 /// denominator. The values include zero, negative values and fractions,
@@ -73,22 +75,30 @@ impl From<TyValue> for Value {
     }
 }
 
-/// Returns the names of the variables in the expressions, in order.
-fn variables<'a>(nodes: impl IntoIterator<Item = &'a Node>) -> Vec<String> {
+/// Returns the names of the variables in the expressions, in order. A
+/// variable that selects the entry of an embedding has the enumeration type
+/// of the embedding.
+fn variables<'a>(nodes: impl IntoIterator<Item = &'a Node>) -> Vec<(String, Option<EnumTy>)> {
     nodes
         .into_iter()
-        .flat_map(Node::iter)
-        .filter_map(Node::as_var)
-        .map(|v| v.ident().to_string())
-        .collect::<BTreeSet<_>>()
+        .flat_map(Node::variables)
+        .fold(BTreeMap::new(), |mut types, v| {
+            let ty = match v.returns() {
+                Some(Ty::Enum(ty)) => Some(ty),
+                _ => None,
+            };
+            let known: &mut Option<EnumTy> = types.entry(v.ident().to_string()).or_default();
+            *known = known.take().or(ty);
+            types
+        })
         .into_iter()
         .collect()
 }
 
-/// Returns the sample points for `count` variables.
-fn points(count: usize) -> impl Iterator<Item = Vec<TyValue>> {
+/// Returns the sample points for the variables.
+fn points(variables: &[(String, Option<EnumTy>)]) -> impl Iterator<Item = Vec<TyValue>> {
     let base = SAMPLES.len();
-    let total = u32::try_from(count)
+    let total = u32::try_from(variables.len())
         .ok()
         .and_then(|c| base.checked_pow(c))
         .unwrap_or(usize::MAX);
@@ -100,14 +110,21 @@ fn points(count: usize) -> impl Iterator<Item = Vec<TyValue>> {
         Box::new((0..MAX_POINTS).map(move |k| k.wrapping_mul(2_654_435_761) % total))
     };
     indices.map(move |index| {
-        (0..count)
-            .scan(index, |rest, _| {
-                let (numer, denom) = SAMPLES[*rest % base];
+        variables
+            .iter()
+            .scan(index, |rest, (_, ty)| {
+                let choice = *rest % base;
                 *rest /= base;
-                Some(TyValue::Rational(BigRational::new(
-                    BigInt::from(numer),
-                    BigInt::from(denom),
-                )))
+                Some(match ty {
+                    Some(ty) => ty
+                        .variant_at(choice % ty.len())
+                        .expect("the position is less than the number of variants")
+                        .into(),
+                    None => {
+                        let (numer, denom) = SAMPLES[choice];
+                        BigRational::new(BigInt::from(numer), BigInt::from(denom)).into()
+                    }
+                })
             })
             .collect()
     })
@@ -161,8 +178,12 @@ impl std::fmt::Display for CheckError {
 pub(crate) fn check_equivalent(from: &Node, to: &Node) -> Result<(), CheckError> {
     let names = variables([from, to]);
     let mut defined = 0;
-    for point in points(names.len()) {
-        let ctx: Vec<(&str, TyValue)> = names.iter().map(String::as_str).zip(point).collect();
+    for point in points(&names) {
+        let ctx: Vec<(&str, TyValue)> = names
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .zip(point)
+            .collect();
         let Some(expected) = values(from, &ctx) else {
             continue;
         };
@@ -200,6 +221,7 @@ fn check_accepts_equivalent_expressions() {
     assert_eq!(check("sqrt(pow(a, 2))", "|a|"), Ok(()));
     assert_eq!(check("x ± 1", "x ± 1"), Ok(()));
     assert_eq!(check("a < b", "b > a"), Ok(()));
+    assert_eq!(check("s[Yes: a + a, No: 1]", "s[Yes: 2a, No: 1]"), Ok(()));
 }
 
 #[test]
@@ -210,6 +232,7 @@ fn check_rejects_different_expressions() {
     assert!(check("1 / (1 / a)", "1 / a").is_err());
     assert!(check("root(pow(b, 3), 3)", "|b|").is_err());
     assert!(check("a - b", "b - a").is_err());
+    assert!(check("s[Yes: a, No: 1]", "s[Yes: 1, No: a]").is_err());
     // The rewrite must be defined where the original is.
     assert!(check("a", "a / a").is_err());
     // An expression that is never defined proves nothing.

@@ -68,7 +68,7 @@ pub(crate) fn failure(part: Part, message: impl std::fmt::Display) -> Json {
 
 /// Parses the text as an expression. The error is a report with `ok`
 /// false, and the error is `{part, kind, message}`. `kind` is `"syntax"`,
-/// `"trailing"`, `"operator"` or `"number"`.
+/// `"trailing"`, `"operator"`, `"number"` or `"embedding"`.
 pub(crate) fn parse(part: Part, input: &str) -> Result<Node, Json> {
     input.trim().parse().map_err(|e: ParseError| {
         let kind = match e {
@@ -76,6 +76,7 @@ pub(crate) fn parse(part: Part, input: &str) -> Result<Node, Json> {
             ParseError::TrailingInput(_) => "trailing",
             ParseError::UnknownOperator(_) => "operator",
             ParseError::InvalidNumber(_) => "number",
+            ParseError::Enum(_) | ParseError::Embed(_) => "embedding",
         };
         Json::object([
             ("ok", false.into()),

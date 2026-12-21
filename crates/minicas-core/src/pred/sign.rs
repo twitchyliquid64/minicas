@@ -253,6 +253,12 @@ pub(crate) fn signs(n: &Node) -> Signs {
             .iter_branches()
             .map(|(body, _)| signs(body))
             .fold(signs(p.else_branch()), Signs::union),
+        Node::Embed(e) => e
+            .entries
+            .iter()
+            .map(signs)
+            .reduce(Signs::union)
+            .expect("an embedding has at least one entry"),
     }
 }
 

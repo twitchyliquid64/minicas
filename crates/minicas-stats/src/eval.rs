@@ -233,6 +233,8 @@ impl<F: Float> Sample<'_, F> {
                 binary(op, lhs, rhs)
             }
             (Op::Piecewise, operands) => self.piecewise(operands, values),
+            // A batch has no column for the selector of an embedding.
+            (Op::Embed, _) => origin(ErrorKind::UnknownIdent),
             (Op::Unary(_) | Op::Binary(_), _) => {
                 unreachable!("a program gives one operand to a unary operation and two to a binary")
             }

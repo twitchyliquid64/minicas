@@ -75,6 +75,13 @@ pub(crate) fn same_up_to_order(a: &Node, b: &Node) -> bool {
                 )
                 && same_up_to_order(a.else_branch(), b.else_branch())
         }
+        (Node::Embed(a), Node::Embed(b)) => {
+            a.selector == b.selector
+                && a.entries
+                    .iter()
+                    .zip(&b.entries)
+                    .all(|(a, b)| same_up_to_order(a, b))
+        }
         _ => false,
     }
 }
@@ -167,6 +174,13 @@ mod tests {
         let change = rng.below(2) == 0;
         match n {
             Node::Const(_) | Node::Var(_) => n.clone(),
+            Node::Embed(e) => crate::ast::Embed::new(
+                e.selector().ident(),
+                e.ty().clone(),
+                e.entries().map(|(_, entry)| reorder(entry, rng)),
+            )
+            .expect("the entries keep their number and their types")
+            .into(),
             Node::Unary(u) => {
                 let reversed = u
                     .operand()

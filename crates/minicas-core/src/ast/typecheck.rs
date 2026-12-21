@@ -1,6 +1,6 @@
 //! Implements typechecking of an AST.
 use crate::Ty;
-use crate::ast::{Binary, BinaryOp, Node, Piecewise, Unary, UnaryOp};
+use crate::ast::{Binary, BinaryOp, Node, Piecewise, Unary, UnaryOp, Var};
 
 /// Describes issues with an AST due to invalid type + operation combinations.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
@@ -25,6 +25,18 @@ pub enum TypeError {
     /// Two branches of a piecewise expression have different types.
     #[error("the branches of a piecewise expression have different types: {0} and {1}")]
     PiecewiseDifferentBranchTypes(Ty, Ty),
+    /// Two entries of an embedding have different types.
+    #[error("the entries of an embedding have different types: {0} and {1}")]
+    EmbedDifferentEntryTypes(Ty, Ty),
+    /// The expression uses one variable with two different types. A
+    /// variable that selects the entry of an embedding has the enumeration
+    /// type of that embedding. It cannot select the entry of an embedding
+    /// with a different enumeration type, and it cannot be an operand.
+    #[error(
+        "the variable {0} has the type {1}, but another use has the type {ty}",
+        ty = crate::ty::ty_name(.2)
+    )]
+    VariableDifferentTypes(String, Ty, Option<Ty>),
 }
 
 /// Checks the expression for type errors.
@@ -32,7 +44,9 @@ pub enum TypeError {
 /// # Errors
 ///
 /// Returns the [TypeError] of the first node, in pre-order, whose operands
-/// have types that the node does not accept.
+/// have types that the node does not accept. If no node has such an error,
+/// returns [TypeError::VariableDifferentTypes] for the first variable that
+/// selects the entry of an embedding and has a use with a different type.
 ///
 /// ```
 /// # use minicas_core::ast::{Node, TypeError, typecheck};
@@ -41,9 +55,40 @@ pub enum TypeError {
 ///     typecheck(&"(x < 1) + 1".parse().unwrap()),
 ///     Err(TypeError::BinaryIncompatible(..))
 /// ));
+/// assert_eq!(typecheck(&"a[Yes: 1, No: x] + x".parse().unwrap()), Ok(()));
+/// assert!(matches!(
+///     typecheck(&"a[Yes: 1, No: 2] + a".parse().unwrap()),
+///     Err(TypeError::VariableDifferentTypes(..))
+/// ));
 /// ```
 pub fn typecheck(n: &Node) -> Result<(), TypeError> {
-    n.iter().try_for_each(check_node)
+    n.iter().try_for_each(check_node)?;
+    check_selectors(n)
+}
+
+/// Checks that each use of a variable that selects the entry of an
+/// embedding has the enumeration type of that embedding.
+fn check_selectors(n: &Node) -> Result<(), TypeError> {
+    let selectors: Vec<&Var> = n
+        .iter()
+        .filter_map(Node::as_embed)
+        .map(|e| e.selector())
+        .collect();
+    n.variables().try_for_each(|v| {
+        match selectors
+            .iter()
+            .find(|selector| selector.ident() == v.ident() && selector.ty != v.ty)
+        {
+            Some(selector) => Err(TypeError::VariableDifferentTypes(
+                v.ident().to_string(),
+                selector
+                    .returns()
+                    .expect("the selector of an embedding has a type"),
+                v.returns(),
+            )),
+            None => Ok(()),
+        }
+    })
 }
 
 /// Checks the types of the direct subexpressions of one node.
@@ -62,6 +107,10 @@ fn check_node(n: &Node) -> Result<(), TypeError> {
             ))
         }
         Node::Piecewise(p) => check_piecewise(p),
+        Node::Embed(e) => e
+            .entry_ty()
+            .map(|_| ())
+            .map_err(|(a, b)| TypeError::EmbedDifferentEntryTypes(a, b)),
         Node::Const(_) | Node::Var(_) | Node::Unary(_) | Node::Binary(_) => Ok(()),
     }
 }
