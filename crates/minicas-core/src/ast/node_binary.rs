@@ -58,6 +58,37 @@ fn real_root(value: &BigRational, index: &BigInt) -> Result<BigRational, EvalErr
     }
 }
 
+/// The maximum size of the result of a power, in bits. A larger result is an
+/// overflow. The limit stops a power such as `pow(3, pow(9, 9))` before it
+/// uses all the memory.
+const MAX_POWER_BITS: u64 = 1 << 24;
+
+/// Returns `base` raised to the integer `exponent`.
+///
+/// # Errors
+///
+/// Returns [EvalError::DivByZero] if `base` is zero and `exponent` is
+/// negative. Returns [EvalError::Overflow] if the result is larger than
+/// [MAX_POWER_BITS].
+fn rational_pow(base: &BigRational, exponent: &BigInt) -> Result<BigRational, EvalError> {
+    use num::{Signed, ToPrimitive, Zero, traits::Pow};
+    if base.is_zero() && exponent.is_negative() {
+        return Err(EvalError::DivByZero);
+    }
+    // A base of 0, 1 or -1 has a result of the same size for each exponent.
+    let bits = base.numer().bits().max(base.denom().bits());
+    let too_large = bits > 1
+        && exponent
+            .magnitude()
+            .to_u64()
+            .is_none_or(|e| e.saturating_mul(bits) > MAX_POWER_BITS);
+    if too_large {
+        Err(EvalError::Overflow)
+    } else {
+        Ok(Pow::pow(base, exponent))
+    }
+}
+
 /// CmpOp enumerations binary operations which compare values.
 ///
 /// A contained bool indicates if the comparison is inclusive:
@@ -365,14 +396,10 @@ impl Binary {
             (Div, lv, rv) => Err(EvalError::UnexpectedType(vec![lv.ty(), rv.ty()])),
 
             (Pow, TyValue::Rational(l), TyValue::Rational(r)) => {
-                use num::{Signed, Zero, traits::Pow};
-                if !r.is_integer() {
-                    Err(EvalError::NonInteger)
-                } else if l.is_zero() && r.is_negative() {
-                    // A negative power of zero is a division by zero.
-                    Err(EvalError::DivByZero)
+                if r.is_integer() {
+                    rational_pow(&l, r.numer()).map(TyValue::Rational)
                 } else {
-                    Ok(TyValue::Rational(l.pow(r.numer())))
+                    Err(EvalError::NonInteger)
                 }
             }
             (Pow, lv, rv) => Err(EvalError::UnexpectedType(vec![lv.ty(), rv.ty()])),
@@ -721,13 +748,13 @@ fn interval_op(
 /// # Errors
 ///
 /// Returns [EvalError::DivByZero] if the exponent is negative and the
-/// interval contains zero.
+/// interval contains zero. Returns [EvalError::Overflow] if a bound of the
+/// result is too large.
 fn interval_pow(
     min: BigRational,
     max: BigRational,
     exponent: &BigInt,
 ) -> Result<(TyValue, TyValue), EvalError> {
-    use num::traits::Pow;
     use num::{Integer, One, Signed, Zero};
     if exponent.is_zero() {
         return Ok((BigRational::one().into(), BigRational::one().into()));
@@ -737,7 +764,11 @@ fn interval_pow(
         return Err(EvalError::DivByZero);
     }
     let magnitude = exponent.magnitude();
-    let (low, high) = (Pow::pow(&min, magnitude), Pow::pow(&max, magnitude));
+    let positive_exponent = exponent.abs();
+    let (low, high) = (
+        rational_pow(&min, &positive_exponent)?,
+        rational_pow(&max, &positive_exponent)?,
+    );
     // An even power has its minimum at zero if the interval contains zero.
     // Otherwise the power is monotonic on the interval.
     let (low, high) = match (magnitude.is_even(), contains_zero) {
@@ -788,6 +819,31 @@ fn interval_cmp(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn power_with_a_result_that_is_too_large_is_an_overflow() {
+        let eval = |s: &str| Node::try_from(s).unwrap().finite_eval(&());
+        assert_eq!(eval("pow(3, pow(9, 9))"), Err(EvalError::Overflow));
+        assert_eq!(eval("pow(0.5, pow(9, 9))"), Err(EvalError::Overflow));
+        assert_eq!(eval("pow(3, -pow(9, 9))"), Err(EvalError::Overflow));
+        assert_eq!(eval("pow(pow(3, pow(9, 9)), 2)"), Err(EvalError::Overflow));
+        // The result has the same size for each exponent.
+        assert_eq!(eval("pow(1, pow(9, 9))"), Ok(1.into()));
+        assert_eq!(eval("pow(-1, pow(9, 9))"), Ok((-1).into()));
+        assert_eq!(eval("pow(0, pow(9, 9))"), Ok(0.into()));
+        assert_eq!(eval("pow(0, -pow(9, 9))"), Err(EvalError::DivByZero));
+        // A large result below the limit has a value.
+        assert!(eval("pow(2, 100000)").is_ok());
+    }
+
+    #[test]
+    fn interval_power_with_a_bound_that_is_too_large_is_an_overflow() {
+        let n = Node::try_from("pow(x, 387420489)").unwrap();
+        let result: Result<Vec<_>, _> = n
+            .eval_interval(&[("x", (2.into(), 3.into()))])
+            .and_then(|intervals| intervals.collect());
+        assert_eq!(result, Err(EvalError::Overflow));
+    }
 
     #[test]
     fn add_finite_eval() {
