@@ -58,10 +58,26 @@
 //!
 //! [core] is the `minicas-core` crate: the expression type, evaluation and
 //! the rule engine. [rules] is the `minicas-crs` crate: the rewrite rules
-//! and [simplify](rules::simplify).
+//! and [simplify](rules::simplify). [stats] is the `minicas-stats` crate:
+//! statistics for each node of an expression over a batch of samples, and
+//! the algorithms that use them to fit and to change an expression.
+//!
+//! ```
+//! use minicas::prelude::*;
+//! use minicas::stats::{Batch, FitOptions, fit_constants};
+//!
+//! let n: Node = "1 * x + 0".parse().unwrap();
+//! let batch = Batch::new([("x", vec![0.0, 1.0, 2.0, 3.0])])
+//!     .unwrap()
+//!     .with_targets(vec![1.0, 3.0, 5.0, 7.0])
+//!     .unwrap();
+//! let report = fit_constants(&n, &batch, &FitOptions::default()).unwrap();
+//! assert_eq!(report.expr, "2 * x + 1".parse().unwrap());
+//! ```
 
 pub use minicas_core as core;
 pub use minicas_crs as rules;
+pub use minicas_stats as stats;
 
 /// The items that most programs use: the expression type, its values and
 /// simplification.

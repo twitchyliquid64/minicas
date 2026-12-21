@@ -57,6 +57,7 @@ version = "0.3.0"
 dependencies = [
  "minicas-core",
  "minicas-crs",
+ "minicas-stats",
 ]
 
 [[package]]
@@ -82,6 +83,14 @@ dependencies = [
  "serde",
  "thiserror",
  "toml",
+]
+
+[[package]]
+name = "minicas-stats"
+version = "0.3.0"
+dependencies = [
+ "minicas-core",
+ "thiserror",
 ]
 
 [[package]]

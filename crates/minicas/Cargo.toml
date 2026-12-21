@@ -13,3 +13,4 @@ keywords.workspace = true
 [dependencies]
 minicas-core.workspace = true
 minicas-crs.workspace = true
+minicas-stats.workspace = true

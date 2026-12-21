@@ -1,0 +1,806 @@
+//! Changes to an expression that the statistics of a batch suggest.
+use crate::batch::Batch;
+use crate::moments::Moments;
+use crate::pass::{ErrorKind, Num, Op, Program};
+use crate::stats::{Distinct, ExprStats, Loss, NodeStats};
+use minicas_core::ast::{BinaryOp, CmpOp, Node, NodeId, Piecewise};
+use minicas_core::{Path, TyValue};
+
+/// An error from a function that uses the statistics of an expression.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
+pub enum StrategyError {
+    /// The statistics were collected from a different expression.
+    #[error("the statistics were collected from a different expression")]
+    StaleStatistics,
+    /// The batch has no targets.
+    #[error("the batch has no targets")]
+    NoTargets,
+}
+
+/// The reason for a [Proposal].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ProposalKind {
+    /// An offset and a scale of a subexpression. See
+    /// [affine_corrections].
+    AffineCorrection,
+    /// The subexpression had the same value for each sample.
+    ConstantValue,
+    /// No sample selected some branches of the piecewise function.
+    UnreachedBranch,
+    /// Each sample selected the same operand of `min` or `max`.
+    SingleOperand,
+    /// A different constant in a comparison. See [tune_thresholds].
+    Threshold,
+}
+
+/// A change to one subexpression. A function of this module returns
+/// proposals and does not change the expression. Apply a proposal with
+/// [Proposal::apply].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Proposal {
+    /// The identifier of the subexpression to replace.
+    pub id: NodeId,
+    /// The path of the subexpression to replace.
+    pub path: Path,
+    /// The new subexpression.
+    pub replacement: Node,
+    /// The predicted decrease of the mean loss. It is zero for a change
+    /// that keeps the value of the expression for each sample.
+    pub predicted_gain: f64,
+    /// The reason for the proposal.
+    pub kind: ProposalKind,
+}
+
+impl Proposal {
+    /// Returns the expression with the subexpression replaced, or `None`
+    /// if the expression has no subexpression at the path.
+    ///
+    /// Each proposal is for the expression of the statistics. After one
+    /// proposal is applied, the other proposals and the statistics are
+    /// stale.
+    pub fn apply(&self, expr: &Node) -> Option<Node> {
+        let mut expr = expr.clone();
+        *expr.get_mut(self.path.iter())? = self.replacement.clone();
+        Some(expr)
+    }
+}
+
+/// Returns an error if the statistics are not for the expression.
+fn check(expr: &Node, stats: &ExprStats) -> Result<(), StrategyError> {
+    stats
+        .describes(expr)
+        .then_some(())
+        .ok_or(StrategyError::StaleStatistics)
+}
+
+/// Returns a constant with the exact value of the float, or `None` if the
+/// float is not finite.
+fn constant(x: f64) -> Option<Node> {
+    TyValue::try_from(x).ok().map(Node::constant)
+}
+
+/// A node and the predicted decrease of the mean loss from the best affine
+/// change to it. See [rank_blame].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Blame {
+    /// The identifier of the node.
+    pub id: NodeId,
+    /// The predicted decrease of the mean squared-error loss.
+    pub predicted_gain: f64,
+}
+
+/// Ranks the nodes by how much of the error a change to the node can
+/// remove. The largest predicted gain is first.
+///
+/// The gain of a node comes from [NodeStats::affine_fit]: the first-order
+/// effect of the best offset and scale of the node. A node with a large
+/// gain is a good place for a different subexpression. A node with no
+/// sensitivity is not in the list.
+///
+/// ```
+/// # use minicas_core::ast::Node;
+/// # use minicas_stats::{Batch, ExprStats, Loss, rank_blame};
+/// // The target is x + 2y, so the error comes from the term `y`.
+/// let n: Node = "x + y".parse().unwrap();
+/// let batch = Batch::new([("x", vec![1.0, -2.0, 3.0, 0.5]), ("y", vec![2.0, 1.0, -1.0, 4.0])])
+///     .unwrap()
+///     .with_targets(vec![5.0, 0.0, 1.0, 8.5])
+///     .unwrap();
+/// let stats = ExprStats::collect(&n, &batch, Loss::SquaredError);
+/// let blame = rank_blame(&stats);
+/// assert_eq!(blame[0].id, stats.index().id_at([1]).unwrap());
+/// ```
+pub fn rank_blame(stats: &ExprStats) -> Vec<Blame> {
+    let samples = stats.residual_count() as f64;
+    let mut blame: Vec<Blame> = stats
+        .iter()
+        .filter_map(|(id, node)| {
+            node.affine_fit().map(|fit| Blame {
+                id,
+                // The loss is half of the square of the residual.
+                predicted_gain: Loss::SquaredError.value(1.0) * fit.gain / samples,
+            })
+        })
+        .collect();
+    blame.sort_by(|a, b| b.predicted_gain.total_cmp(&a.predicted_gain));
+    blame
+}
+
+/// Returns a proposal for each node where an offset and a scale decrease
+/// the squared error. The largest predicted gain is first.
+///
+/// The proposal replaces the node `v` with `offset + (1 + scale) * v`. For
+/// a constant, the proposal is a new constant. The prediction is to first
+/// order, so the real gain can be smaller. Collect new statistics after a
+/// proposal is applied.
+///
+/// `min_gain` is the smallest predicted decrease of the mean loss for a
+/// proposal.
+///
+/// # Errors
+///
+/// Returns [StrategyError::StaleStatistics] if the statistics were not
+/// collected from `expr`.
+///
+/// ```
+/// # use minicas_core::ast::Node;
+/// # use minicas_stats::{Batch, ExprStats, Loss, affine_corrections};
+/// // The target is 3x + 1.
+/// let n: Node = "x".parse().unwrap();
+/// let batch = Batch::new([("x", vec![0.0, 1.0, 2.0])])
+///     .unwrap()
+///     .with_targets(vec![1.0, 4.0, 7.0])
+///     .unwrap();
+/// let stats = ExprStats::collect(&n, &batch, Loss::SquaredError);
+/// let proposals = affine_corrections(&n, &stats, 1e-9).unwrap();
+/// assert_eq!(proposals[0].apply(&n), Some("1 + 3 * x".parse().unwrap()));
+/// ```
+pub fn affine_corrections(
+    expr: &Node,
+    stats: &ExprStats,
+    min_gain: f64,
+) -> Result<Vec<Proposal>, StrategyError> {
+    check(expr, stats)?;
+    let index = stats.index();
+    Ok(rank_blame(stats)
+        .into_iter()
+        .filter(|blame| blame.predicted_gain >= min_gain && blame.predicted_gain > 0.0)
+        .filter_map(|blame| {
+            let node = index.node(expr, blame.id)?;
+            let fit = stats.node(blame.id)?.affine_fit()?;
+            let replacement = match node.as_const().and_then(|c| c.value().to_f64()) {
+                // The value of a constant does not change, so the fit has
+                // no scale.
+                Some(value) => constant(value + fit.offset)?,
+                None if fit.scale == 0.0 => node.clone() + constant(fit.offset)?,
+                None => constant(fit.offset)? + constant(1.0 + fit.scale)? * node.clone(),
+            };
+            Some(Proposal {
+                id: blame.id,
+                path: index.path(blame.id)?.clone(),
+                replacement,
+                predicted_gain: blame.predicted_gain,
+                kind: ProposalKind::AffineCorrection,
+            })
+        })
+        .collect())
+}
+
+/// Returns the proposal for a node that the batch shows to be redundant,
+/// if there is one.
+fn prune_node(expr: &Node, stats: &ExprStats, id: NodeId, node: &NodeStats) -> Option<Proposal> {
+    if node.reached() == 0 || node.error_count() > 0 {
+        return None;
+    }
+    let subexpression = stats.index().node(expr, id)?;
+    let (replacement, kind) = match (subexpression, node.distinct()) {
+        (Node::Const(_) | Node::Var(_), _) => return None,
+        (_, Distinct::One(value @ TyValue::Rational(_))) => {
+            (Node::constant(value.clone()), ProposalKind::ConstantValue)
+        }
+        (Node::Binary(b), _) if matches!(b.op(), BinaryOp::Min | BinaryOp::Max) => {
+            match node.selection() {
+                [_, 0] => (b.lhs().clone(), ProposalKind::SingleOperand),
+                [0, _] => (b.rhs().clone(), ProposalKind::SingleOperand),
+                _ => return None,
+            }
+        }
+        (Node::Piecewise(p), _) => {
+            let (otherwise_count, branch_counts) = node.selection().split_last()?;
+            let used: Vec<&(Node, Node)> = p
+                .iter_branches()
+                .zip(branch_counts)
+                .filter(|(_, count)| **count > 0)
+                .map(|(branch, _)| branch)
+                .collect();
+            let replacement = match (used.as_slice(), otherwise_count) {
+                ([], _) => p.else_branch().clone(),
+                // Each sample selects the same branch.
+                ([(body, _)], 0) => body.clone(),
+                _ if used.len() == branch_counts.len() => return None,
+                _ => Piecewise::new(used.into_iter().cloned().collect(), p.else_branch().clone())
+                    .into(),
+            };
+            (replacement, ProposalKind::UnreachedBranch)
+        }
+        _ => return None,
+    };
+    Some(Proposal {
+        id,
+        path: stats.index().path(id)?.clone(),
+        replacement,
+        predicted_gain: 0.0,
+        kind,
+    })
+}
+
+/// Returns a proposal for each subexpression that the batch shows to be
+/// redundant:
+///
+/// - a subexpression that had the same rational value for each sample
+///   becomes a constant,
+/// - a `min` or `max` that selected the same operand for each sample
+///   becomes that operand,
+/// - a piecewise function loses the branches that no sample selected. If
+///   each sample selected the same branch or the otherwise value, the
+///   piecewise function becomes that subexpression. If not, it keeps its
+///   otherwise value.
+///
+/// Each proposal keeps the value of the expression for each sample of the
+/// batch. It can change the value for other inputs, so the batch must
+/// cover the inputs that the expression is used for. A node with an error
+/// for a sample gets no proposal. A subexpression of a node with a
+/// proposal gets no proposal.
+///
+/// # Errors
+///
+/// Returns [StrategyError::StaleStatistics] if the statistics were not
+/// collected from `expr`.
+///
+/// ```
+/// # use minicas_core::ast::Node;
+/// # use minicas_stats::{Batch, ExprStats, Loss, prune};
+/// let n: Node = "{0 - x if x < 0; otherwise x} + min(x, 100)".parse().unwrap();
+/// let batch = Batch::new([("x", vec![1.0, 2.0, 3.0])]).unwrap();
+/// let stats = ExprStats::collect(&n, &batch, Loss::SquaredError);
+/// let pruned = prune(&n, &stats)
+///     .unwrap()
+///     .iter()
+///     .rev()
+///     .try_fold(n.clone(), |n, proposal| proposal.apply(&n));
+/// assert_eq!(pruned, Some("x + x".parse().unwrap()));
+/// ```
+pub fn prune(expr: &Node, stats: &ExprStats) -> Result<Vec<Proposal>, StrategyError> {
+    check(expr, stats)?;
+    let proposals: Vec<Proposal> = stats
+        .iter()
+        .filter_map(|(id, node)| prune_node(expr, stats, id, node))
+        .collect();
+    // Keep a proposal only if no node that contains its node has a
+    // proposal.
+    let index = stats.index();
+    let has_proposal = |id: NodeId| proposals.iter().any(|p| p.id == id);
+    Ok(proposals
+        .iter()
+        .filter(|proposal| {
+            !std::iter::successors(index.parent(proposal.id), |id| index.parent(*id))
+                .any(has_proposal)
+        })
+        .cloned()
+        .collect())
+}
+
+/// Returns the mean loss of the expression over the batch and the number
+/// of samples that have a residual.
+fn mean_loss(expr: &Node, batch: &Batch, loss: Loss) -> (f64, usize) {
+    let losses: Moments = batch
+        .samples()
+        .filter_map(|sample| {
+            // A sample for which the expression has no real value has no
+            // residual. The caller compares the count of residuals.
+            let value = expr.finite_eval(&sample).ok()?.to_f64()?;
+            Some(loss.value(sample.target()? - value))
+        })
+        .collect();
+    (
+        losses.mean().unwrap_or(f64::INFINITY),
+        losses.count() as usize,
+    )
+}
+
+/// The largest number of thresholds that [tune_thresholds] tries for one
+/// comparison.
+const THRESHOLD_CANDIDATES: usize = 32;
+
+/// Returns the proposal for the best shift of the right operand of the
+/// comparison with the identifier.
+fn tune_threshold(
+    expr: &Node,
+    program: &Program,
+    batch: &Batch,
+    loss: Loss,
+    id: NodeId,
+    base: (f64, usize),
+) -> Option<Proposal> {
+    let index = program.index();
+    let rhs_id = *index.children(id).get(1)?;
+    let rhs = index.node(expr, rhs_id)?;
+    // The margin of each sample that evaluates the comparison.
+    let mut margins: Vec<f64> = batch
+        .samples()
+        .filter_map(|sample| {
+            let pass = program.run(expr, &sample);
+            match program.operands(id, &pass.values).as_slice() {
+                [Num::Real(a), Num::Real(b)] => Some(a - b),
+                _ => None,
+            }
+        })
+        .collect();
+    margins.sort_by(f64::total_cmp);
+    margins.dedup();
+    // A shift between two adjacent margins changes the result of the
+    // comparison for the samples on one side. A shift past the first or
+    // the last margin gives all samples the same result.
+    let spread = margins.last()? - margins.first()?;
+    let outer = [
+        margins.first()? - spread - 1.0,
+        margins.last()? + spread + 1.0,
+    ];
+    let shifts: Vec<f64> = margins
+        .windows(2)
+        .map(|pair| (pair[0] + pair[1]) / 2.0)
+        .chain(outer)
+        .collect();
+    let stride = shifts.len().div_ceil(THRESHOLD_CANDIDATES).max(1);
+    shifts
+        .into_iter()
+        .step_by(stride)
+        .filter_map(|shift| {
+            // `lhs < rhs` is `margin < 0`. The right operand `rhs + shift`
+            // gives `margin < shift`.
+            let replacement = match rhs.as_const().map(|c| c.value()) {
+                Some(TyValue::Rational(value)) => {
+                    let TyValue::Rational(shift) = TyValue::try_from(shift).ok()? else {
+                        return None;
+                    };
+                    Node::constant(value + shift)
+                }
+                _ => rhs.clone() + constant(shift)?,
+            };
+            let proposal = Proposal {
+                id: rhs_id,
+                path: index.path(rhs_id)?.clone(),
+                replacement,
+                predicted_gain: 0.0,
+                kind: ProposalKind::Threshold,
+            };
+            let (candidate_loss, count) = mean_loss(&proposal.apply(expr)?, batch, loss);
+            (count == base.1 && candidate_loss < base.0).then_some(Proposal {
+                predicted_gain: base.0 - candidate_loss,
+                ..proposal
+            })
+        })
+        .max_by(|a, b| a.predicted_gain.total_cmp(&b.predicted_gain))
+}
+
+/// Returns a proposal for each comparison where a different threshold
+/// decreases the loss. The largest gain is first.
+///
+/// A comparison has no gradient, so a gradient method cannot change it.
+/// This function tries shifts of the right operand between the observed
+/// margins of the comparison (the left operand minus the right operand),
+/// and evaluates the expression over the batch for each. It tries at most
+/// 32 shifts for one comparison. The gain of a proposal is the measured
+/// decrease of the mean loss, not a prediction.
+///
+/// The proposals are alternatives. Each gain is for that proposal alone.
+///
+/// # Errors
+///
+/// Returns [StrategyError::NoTargets] if the batch has no targets.
+///
+/// ```
+/// # use minicas_core::ast::Node;
+/// # use minicas_stats::{Batch, Loss, tune_thresholds};
+/// // The target changes at x = 2.5, not at x = 0.
+/// let n: Node = "{0 if x < 0; otherwise 10}".parse().unwrap();
+/// let batch = Batch::new([("x", vec![-1.0, 1.0, 2.0, 3.0, 4.0])])
+///     .unwrap()
+///     .with_targets(vec![0.0, 0.0, 0.0, 10.0, 10.0])
+///     .unwrap();
+/// let proposals = tune_thresholds(&n, &batch, Loss::SquaredError).unwrap();
+/// assert_eq!(
+///     proposals[0].apply(&n),
+///     Some("{0 if x < 2.5; otherwise 10}".parse().unwrap())
+/// );
+/// ```
+pub fn tune_thresholds(
+    expr: &Node,
+    batch: &Batch,
+    loss: Loss,
+) -> Result<Vec<Proposal>, StrategyError> {
+    if batch.targets().is_none() {
+        return Err(StrategyError::NoTargets);
+    }
+    let program = Program::new(expr);
+    let base = mean_loss(expr, batch, loss);
+    let mut proposals: Vec<Proposal> = program
+        .ops()
+        .filter(|(_, op)| {
+            matches!(
+                op,
+                Op::Binary(BinaryOp::Cmp(CmpOp::LessThan(_) | CmpOp::GreaterThan(_)))
+            )
+        })
+        .filter_map(|(id, _)| tune_threshold(expr, &program, batch, loss, id, base))
+        .collect();
+    proposals.sort_by(|a, b| b.predicted_gain.total_cmp(&a.predicted_gain));
+    Ok(proposals)
+}
+
+/// A value of a node where the mean residual changes sign. See
+/// [residual_splits].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResidualSplit {
+    /// The identifier of the node.
+    pub id: NodeId,
+    /// The value of the node at the split.
+    pub at: f64,
+    /// The mean residual of the samples with a value of the node below
+    /// `at`.
+    pub below: f64,
+    /// The mean residual of the samples with a value of the node at or
+    /// above `at`.
+    pub above: f64,
+    /// The decrease of the mean squared-error loss if each side gets its
+    /// own offset at the root, compared with one offset for all samples.
+    pub gain: f64,
+}
+
+/// Returns the best split of the node, if the residual changes sign.
+fn residual_split(id: NodeId, node: &NodeStats) -> Option<ResidualSplit> {
+    let bins: Vec<(f64, f64, f64)> = node
+        .binned_residual()
+        .bins()
+        .map(|(key, count, mean)| (key.lower(), count as f64, mean * count as f64))
+        .collect();
+    let (total_count, total_sum) = bins
+        .iter()
+        .fold((0.0, 0.0), |(n, sum), (_, count, bin_sum)| {
+            (n + count, sum + bin_sum)
+        });
+    // The running count and sum of the bins below each bin.
+    bins.iter()
+        .scan((0.0, 0.0), |(n, sum), (lower, count, bin_sum)| {
+            let below = (*n, *sum);
+            *n += count;
+            *sum += bin_sum;
+            Some((*lower, below))
+        })
+        .skip(1)
+        .filter_map(|(at, (n_below, sum_below))| {
+            let (n_above, sum_above) = (total_count - n_below, total_sum - sum_below);
+            let (below, above) = (sum_below / n_below, sum_above / n_above);
+            // An offset equal to the mean residual removes the square of
+            // the mean from the mean of the squares. Subtract what one
+            // offset for all samples removes.
+            let gain = (n_below * below * below + n_above * above * above
+                - total_sum * total_sum / total_count)
+                / total_count;
+            (below * above < 0.0).then_some(ResidualSplit {
+                id,
+                at,
+                below,
+                above,
+                gain: Loss::SquaredError.value(1.0) * gain,
+            })
+        })
+        .max_by(|a, b| a.gain.total_cmp(&b.gain))
+}
+
+/// Returns, for each node, the value where the mean residual changes sign
+/// with the largest effect. The largest gain is first.
+///
+/// A node with such a split shows where the expression is wrong in a way
+/// that one offset or scale cannot repair: the expression is too small on
+/// one side of the value and too large on the other side. It is a place
+/// for a piecewise function or a non-linear term. The position of a split
+/// has the resolution of the bins of [NodeStats::binned_residual].
+///
+/// ```
+/// # use minicas_core::ast::Node;
+/// # use minicas_stats::{Batch, ExprStats, Loss, residual_splits};
+/// // The target is -1 for a negative x and 1 for a positive x. The
+/// // expression is zero.
+/// let n: Node = "0 * x".parse().unwrap();
+/// let batch = Batch::new([("x", vec![-4.0, -3.0, -0.5, 0.5, 3.0, 4.0])])
+///     .unwrap()
+///     .with_targets(vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0])
+///     .unwrap();
+/// let stats = ExprStats::collect(&n, &batch, Loss::SquaredError);
+/// let x = stats.index().id_at([1]).unwrap();
+/// let split = residual_splits(&stats).into_iter().find(|s| s.id == x).unwrap();
+/// assert!(-0.5 < split.at && split.at <= 0.5);
+/// assert_eq!((split.below, split.above), (-1.0, 1.0));
+/// ```
+pub fn residual_splits(stats: &ExprStats) -> Vec<ResidualSplit> {
+    let mut splits: Vec<ResidualSplit> = stats
+        .iter()
+        .filter_map(|(id, node)| residual_split(id, node))
+        .collect();
+    splits.sort_by(|a, b| b.gain.total_cmp(&a.gain));
+    splits
+}
+
+/// The limits for [health].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HealthLimits {
+    /// A sum or a difference with a smaller cancellation ratio for some
+    /// sample gets a warning. The default is 1e-6.
+    pub min_cancellation_ratio: f64,
+    /// A node with a larger estimate of the relative rounding error for
+    /// some sample gets a warning. The default is 1e-9.
+    pub max_rounding_error: f64,
+}
+
+impl Default for HealthLimits {
+    fn default() -> Self {
+        Self {
+            min_cancellation_ratio: 1e-6,
+            max_rounding_error: 1e-9,
+        }
+    }
+}
+
+/// A numerical problem of one node. See [health].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WarningKind {
+    /// The operands of a sum or a difference cancel. The field is the
+    /// smallest cancellation ratio.
+    Cancellation(f64),
+    /// The result of the node has a large rounding error if floats
+    /// evaluate the expression. The field is the largest estimate of the
+    /// relative error.
+    RoundingError(f64),
+    /// The node has an error for some samples. The fields are the kind of
+    /// the error and the number of samples.
+    Errors(ErrorKind, u64),
+}
+
+/// A numerical problem and the node that has it. See [health].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Warning {
+    /// The identifier of the node.
+    pub id: NodeId,
+    /// The problem.
+    pub kind: WarningKind,
+}
+
+/// Returns the numerical problems of each node: a cancellation, a large
+/// rounding error, and each kind of error that starts at the node.
+///
+/// A warning shows where an equivalent form of the expression or a guard
+/// is needed. Use [select_form] to choose between equivalent forms.
+///
+/// ```
+/// # use minicas_core::ast::Node;
+/// # use minicas_stats::{Batch, ErrorKind, ExprStats, HealthLimits, Loss, WarningKind, health};
+/// let n: Node = "1 / (x - 1)".parse().unwrap();
+/// let batch = Batch::new([("x", vec![1.0, 2.0, 3.0])]).unwrap();
+/// let stats = ExprStats::collect(&n, &batch, Loss::SquaredError);
+/// let warnings = health(&stats, &HealthLimits::default());
+/// assert_eq!(warnings.len(), 1);
+/// assert_eq!(warnings[0].id, stats.index().root());
+/// assert_eq!(warnings[0].kind, WarningKind::Errors(ErrorKind::DivByZero, 1));
+/// ```
+pub fn health(stats: &ExprStats, limits: &HealthLimits) -> Vec<Warning> {
+    stats
+        .iter()
+        .flat_map(|(id, node)| {
+            let cancellation = node
+                .cancellation()
+                .min()
+                .filter(|ratio| *ratio < limits.min_cancellation_ratio)
+                .map(WarningKind::Cancellation);
+            let rounding = node
+                .rounding_error()
+                .max()
+                .filter(|error| *error > limits.max_rounding_error)
+                .map(WarningKind::RoundingError);
+            cancellation
+                .into_iter()
+                .chain(rounding)
+                .chain(
+                    node.errors()
+                        .map(|(kind, count)| WarningKind::Errors(kind, count)),
+                )
+                .map(move |kind| Warning { id, kind })
+        })
+        .collect()
+}
+
+/// The numerical quality of one form of an expression over a batch. A
+/// smaller score is better. The order compares the errors first.
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+pub struct FormScore {
+    /// The number of samples for which the expression has no real value.
+    pub errors: u64,
+    /// The largest estimate of the relative rounding error of the value
+    /// of the expression.
+    pub rounding_error: f64,
+}
+
+/// Returns the form with the best numerical quality over the batch, and
+/// its score. The candidates are forms of one expression with equal
+/// values, for example the results of different rewrite rules. Returns
+/// `None` if there are no candidates.
+///
+/// The best form has a real value for the most samples. Between forms
+/// with the same number of errors, the best form has the smallest
+/// estimate of the rounding error. The first candidate wins a tie.
+///
+/// ```
+/// # use minicas_core::ast::Node;
+/// # use minicas_stats::{Batch, select_form};
+/// let forms: Vec<Node> = vec![
+///     "x * x - y * y".parse().unwrap(),
+///     "(x - y) * (x + y)".parse().unwrap(),
+/// ];
+/// // The two terms of the first form cancel when x is near y.
+/// let batch = Batch::new([("x", vec![1.000001, 2.0]), ("y", vec![1.0, 1.999999])]).unwrap();
+/// let (best, _) = select_form(forms.clone(), &batch).unwrap();
+/// assert_eq!(best, forms[1]);
+/// ```
+pub fn select_form(
+    candidates: impl IntoIterator<Item = Node>,
+    batch: &Batch,
+) -> Option<(Node, FormScore)> {
+    candidates
+        .into_iter()
+        .map(|form| {
+            let stats = ExprStats::collect(&form, batch, Loss::SquaredError);
+            let root = stats.node(stats.index().root());
+            let score = FormScore {
+                errors: root.map_or(0, |r| r.samples() - r.values().count()),
+                rounding_error: root.and_then(|r| r.rounding_error().max()).unwrap_or(0.0),
+            };
+            (form, score)
+        })
+        // `min_by` returns the first of two equal items.
+        .min_by(|a, b| {
+            a.1.errors
+                .cmp(&b.1.errors)
+                .then(a.1.rounding_error.total_cmp(&b.1.rounding_error))
+        })
+}
+
+/// Returns the constants that are better fitted by a factor than by an
+/// offset. Give them to [FitOptions::log_space](crate::FitOptions).
+///
+/// A constant is in the list if it is positive, it is an operand of a
+/// multiplication or a division, and the other operand is always positive
+/// with values that cover a factor of 100 or more. For such a scale
+/// constant, an offset that is right for the large values is too large for
+/// the small values.
+///
+/// # Errors
+///
+/// Returns [StrategyError::StaleStatistics] if the statistics were not
+/// collected from `expr`.
+///
+/// ```
+/// # use minicas_core::ast::Node;
+/// # use minicas_stats::{Batch, ExprStats, Loss, log_space_candidates};
+/// let n: Node = "3 * x + 1".parse().unwrap();
+/// let batch = Batch::new([("x", vec![0.01, 1.0, 100.0])]).unwrap();
+/// let stats = ExprStats::collect(&n, &batch, Loss::SquaredError);
+/// assert_eq!(
+///     log_space_candidates(&n, &stats),
+///     Ok(vec![stats.index().id_at([0, 0]).unwrap()])
+/// );
+/// ```
+pub fn log_space_candidates(expr: &Node, stats: &ExprStats) -> Result<Vec<NodeId>, StrategyError> {
+    check(expr, stats)?;
+    let (index, program) = (stats.index(), stats.program());
+    let wide = |id: NodeId| {
+        stats.node(id).is_some_and(|node| {
+            let values = node.values();
+            values
+                .min()
+                .zip(values.max())
+                .is_some_and(|(min, max)| min > 0.0 && max >= 100.0 * min)
+        })
+    };
+    Ok(index
+        .ids()
+        .zip(expr.iter())
+        .filter(|(_, n)| {
+            n.as_const()
+                .and_then(|c| c.value().to_f64())
+                .is_some_and(|value| value > 0.0)
+        })
+        .filter(|(id, _)| {
+            index.parent(*id).is_some_and(|parent| {
+                matches!(
+                    program.op(parent),
+                    Op::Binary(BinaryOp::Mul | BinaryOp::Div)
+                ) && index
+                    .children(parent)
+                    .iter()
+                    .any(|sibling| sibling != id && wide(*sibling))
+            })
+        })
+        .map(|(id, _)| id)
+        .collect())
+}
+
+/// Returns a weight for each sample of the batch for the next batch. The
+/// mean weight is 1. Give the weights to [Batch::resample].
+///
+/// A sample has a larger weight if its residual is large, or if one of
+/// its comparisons has a small margin, so the sample is near a boundary
+/// of a piecewise function. The weight is the sum of two terms:
+///
+/// - the absolute residual divided by the mean absolute residual,
+/// - `boundary_weight * exp(-m / mean_m)`, where `m` is the smallest
+///   absolute margin of the comparisons that the sample evaluates.
+///
+/// A term is zero for a sample that does not have the quantity. If each
+/// weight is zero, each sample gets the weight 1.
+///
+/// ```
+/// # use minicas_core::ast::Node;
+/// # use minicas_stats::{Batch, resample_weights};
+/// let n: Node = "2 * x".parse().unwrap();
+/// let batch = Batch::new([("x", vec![1.0, 2.0, 3.0])])
+///     .unwrap()
+///     .with_targets(vec![2.0, 4.0, 9.0])
+///     .unwrap();
+/// // Only the last sample has a residual.
+/// assert_eq!(resample_weights(&n, &batch, 1.0), vec![0.0, 0.0, 3.0]);
+/// ```
+pub fn resample_weights(expr: &Node, batch: &Batch, boundary_weight: f64) -> Vec<f64> {
+    let program = Program::new(expr);
+    // The absolute residual and the smallest absolute margin of each
+    // sample.
+    let samples: Vec<(Option<f64>, Option<f64>)> = batch
+        .samples()
+        .map(|sample| {
+            let pass = program.run(expr, &sample);
+            let margin = program
+                .ops()
+                .filter(|(_, op)| matches!(op, Op::Binary(BinaryOp::Cmp(_))))
+                .filter_map(
+                    |(id, _)| match program.operands(id, &pass.values).as_slice() {
+                        [Num::Real(a), Num::Real(b)] => Some((a - b).abs()),
+                        _ => None,
+                    },
+                )
+                .min_by(f64::total_cmp);
+            (pass.residual.map(f64::abs), margin)
+        })
+        .collect();
+    let mean = |values: Moments| values.mean().filter(|m| *m > 0.0);
+    let mean_residual = mean(samples.iter().filter_map(|(r, _)| *r).collect());
+    let mean_margin = mean(samples.iter().filter_map(|(_, m)| *m).collect());
+    let raw: Vec<f64> = samples
+        .iter()
+        .map(|(residual, margin)| {
+            let residual_term = residual
+                .zip(mean_residual)
+                .map_or(0.0, |(r, mean)| r / mean);
+            let boundary_term = margin.map_or(0.0, |m| {
+                // If each margin is zero, each sample is at a boundary.
+                boundary_weight * mean_margin.map_or(1.0, |mean| (-m / mean).exp())
+            });
+            residual_term + boundary_term
+        })
+        .collect();
+    let total: f64 = raw.iter().sum();
+    if total > 0.0 && total.is_finite() {
+        let scale = raw.len() as f64 / total;
+        raw.iter().map(|w| w * scale).collect()
+    } else {
+        vec![1.0; raw.len()]
+    }
+}

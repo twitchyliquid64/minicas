@@ -1,0 +1,15 @@
+[package]
+name = "minicas-stats"
+description = "Minicas-stats, statistics for each node of a minicas expression over a batch of samples."
+documentation = "https://docs.rs/minicas-stats"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+homepage.workspace = true
+repository.workspace = true
+keywords.workspace = true
+
+[dependencies]
+minicas-core.workspace = true
+thiserror.workspace = true

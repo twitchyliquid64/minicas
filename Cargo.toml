@@ -2,6 +2,7 @@
 members = [
     "crates/minicas-core",
     "crates/minicas-crs",
+    "crates/minicas-stats",
     "crates/minicas",
     "crates/wasm",
 ]
@@ -31,3 +32,4 @@ thiserror = "2.0"
 # Our crates
 minicas-core = { version = "0.3.0", path = "crates/minicas-core" }
 minicas-crs = { version = "0.3.0", path = "crates/minicas-crs" }
+minicas-stats = { version = "0.3.0", path = "crates/minicas-stats" }

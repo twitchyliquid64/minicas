@@ -9,15 +9,19 @@ A small computer algebra system (CAS) in Rust.
   and factorisation. The rules are TOML files in `crates/minicas-crs/rules/`.
   `build.rs` validates them and embeds them in the crate. Each rule has a
   `tests` list of `{from, to}` pairs.
+- `minicas-stats` (`crates/minicas-stats`): statistics for each node of an
+  expression over a batch of samples (`ExprStats`), and the algorithms that
+  use them: constant fitting, proposals for structural changes and numerical
+  checks. `PLAN_STATS.md` describes the design.
 - `minicas` (`crates/minicas`): the user-facing crate. It re-exports the other
-  two crates.
+  three crates.
 - `minicas-wasm` (`crates/wasm`): the crates compiled to one WebAssembly
   module, with no `wasm-bindgen`. `js/minicas.js` wraps the module, and
   `demo/index.html` is a demo page. `build.sh` builds the module into `js/`.
   Reports pass to JavaScript as JSON. If you change a report, change
   `js/minicas.d.ts` and the demo page too.
 
-The first three crates are published on crates.io. `minicas-wasm` is not.
+The first four crates are published on crates.io. `minicas-wasm` is not.
 
 ## Comments and documentation
 

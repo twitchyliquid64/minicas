@@ -10,9 +10,10 @@ numbers or booleans.
 
 | Crate | Role |
 |-------|------|
-| `minicas` (`crates/minicas`) | The user-facing crate. It re-exports `minicas-core` as `minicas::core` and `minicas-crs` as `minicas::rules`, with a `prelude` and an `algs` module. |
+| `minicas` (`crates/minicas`) | The user-facing crate. It re-exports `minicas-core` as `minicas::core`, `minicas-crs` as `minicas::rules` and `minicas-stats` as `minicas::stats`, with a `prelude` and an `algs` module. |
 | `minicas-core` (`crates/minicas-core`) | The expression AST: parsing, evaluation with values and with intervals, type checking, constant folding, rearrangement, predicates and the rule engine. |
 | `minicas-crs` (`crates/minicas-crs`) | The rewrite rules for simplification and factorisation, as TOML files. |
+| `minicas-stats` (`crates/minicas-stats`) | Statistics for each node of an expression over a batch of samples, and the algorithms that use them: constant fitting, error attribution, threshold tuning and pruning. |
 | `minicas-wasm` (`crates/wasm`) | Not published. minicas compiled to WebAssembly, with a JavaScript wrapper (`js/minicas.js`) and a demo page (`demo/`). |
 
 The crate docs ([docs.rs](https://docs.rs/minicas)) describe each crate in full.
@@ -159,6 +160,43 @@ make_subject(
 )
 .unwrap();
 assert_eq!(lhs, "0 ± sqrt(pow(d, 2) - pow(y2 - y1, 2)) + x1".parse().unwrap());
+```
+
+### Statistics over a batch
+
+`ExprStats::collect` evaluates an expression for each sample of a batch. It
+records statistics for each node: the distribution of the values, the
+errors, the selected branches and the gradient of the loss against the
+targets. The functions of `minicas::stats` use the statistics to change the
+expression. `PLAN_STATS.md` describes the design.
+
+```rust
+use minicas::prelude::*;
+use minicas::stats::{Batch, ExprStats, FitOptions, Loss, fit_constants, prune, tune_thresholds};
+
+// The target is 3x - 1 below 1.5, and x / 2 + 4 from 1.5.
+let xs: Vec<f64> = (-8..=12).map(|i| f64::from(i) * 0.5).collect();
+let targets = xs.iter().map(|x| if *x < 1.5 { 3.0 * x - 1.0 } else { 0.5 * x + 4.0 }).collect();
+let batch = Batch::new([("x", xs)]).unwrap().with_targets(targets).unwrap();
+
+let n: Node = "{0 if x > 1000; 1 * x + 0 if x < 0; otherwise 1 * x + 0}".parse().unwrap();
+let stats = ExprStats::collect(&n, &batch, Loss::SquaredError);
+
+// No sample selects the first branch.
+assert_eq!(stats.node(stats.index().root()).unwrap().selection(), &[0, 8, 13]);
+let n = prune(&n, &stats).unwrap()[0].apply(&n).unwrap();
+assert_eq!(n, "{1 * x + 0 if x < 0; otherwise 1 * x + 0}".parse().unwrap());
+
+// Fit the constants with the gradients.
+let fitted = fit_constants(&n, &batch, &FitOptions::default()).unwrap();
+assert!(fitted.final_loss < fitted.initial_loss);
+
+// A comparison has no gradient. Move the threshold with a search over the
+// batch, and fit the constants again.
+let n = fitted.expr;
+let n = tune_thresholds(&n, &batch, Loss::SquaredError).unwrap()[0].apply(&n).unwrap();
+let refitted = fit_constants(&n, &batch, &FitOptions::default()).unwrap();
+assert!(refitted.final_loss < fitted.final_loss);
 ```
 
 ## Rewrite rules
