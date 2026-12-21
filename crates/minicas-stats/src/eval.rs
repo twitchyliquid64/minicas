@@ -4,6 +4,18 @@ use crate::float::Float;
 use crate::program::{ErrorKind, NodeValue, Op, Program};
 use minicas_core::ast::{BinaryOp, CmpOp, NodeId, UnaryOp};
 
+/// The values of one variable of a program for each sample.
+#[derive(Debug, Clone)]
+enum Column<F> {
+    /// A rational variable.
+    Real(Vec<F>),
+    /// A variable that has a variant of an enumeration type: the position
+    /// of the variant in its type.
+    Category(Vec<u32>),
+    /// The batch does not have the variable.
+    Missing,
+}
+
 /// Evaluates a [Program] for the samples of a batch with floats of the
 /// type `F`. Get an evaluator from [Program::evaluator].
 ///
@@ -14,13 +26,18 @@ use minicas_core::ast::{BinaryOp, CmpOp, NodeId, UnaryOp};
 ///
 /// The evaluation follows [Node::trace](minicas_core::ast::Node::trace):
 /// an operation evaluates all of its operands, the error of the left
-/// operand has priority, and a piecewise function evaluates only the
-/// selected branch. The results differ from the exact evaluation in these
-/// ways:
+/// operand has priority, a piecewise function evaluates only the selected
+/// branch, and an embedding evaluates only the selected entry. The results
+/// differ from the exact evaluation in these ways:
 ///
 /// - Each value is rounded to the float type.
 /// - A result that is too large for the float type is an overflow error.
 /// - `==` compares the rounded values.
+///
+/// An embedding selects its entry with one indexed lookup. The evaluation
+/// and the derivatives of a sample use only the nodes that the sample
+/// reaches, so the cost of a sample does not depend on the number of
+/// entries of an embedding.
 ///
 /// ```
 /// # use minicas_core::ast::Node;
@@ -47,16 +64,25 @@ use minicas_core::ast::{BinaryOp, CmpOp, NodeId, UnaryOp};
 #[derive(Debug, Clone)]
 pub struct Evaluator<'a, F> {
     program: &'a Program,
-    /// The column of each variable of the program. `None` for a variable
-    /// that the batch does not have.
-    columns: Vec<Option<Vec<F>>>,
+    /// The column of each variable of the program.
+    columns: Vec<Column<F>>,
+    /// For each selector of the program, the position of the selected
+    /// entry for each sample. Each position is less than the number of
+    /// entries of each embedding with the selector. The error is the
+    /// result of each embedding with the selector, if the batch has no
+    /// column of variants of the enumeration type for it.
+    selectors: Vec<Result<Vec<u32>, ErrorKind>>,
     targets: Option<Vec<F>>,
     sample_count: usize,
     /// The value of each node for the last sample, in pre-order.
+    /// [NodeValue::NotReached] for each node that is not in `reached`.
     values: Vec<NodeValue<F>>,
     /// The buffer for the derivative of the root with respect to each
-    /// node.
+    /// node. `None` for each node that is not in `reached`.
     sensitivities: Vec<Option<F>>,
+    /// The nodes that the evaluation of the last sample used. A node comes
+    /// after the node that it is an operand of.
+    reached: Vec<NodeId>,
 }
 
 impl Program {
@@ -65,19 +91,38 @@ impl Program {
     /// one time.
     ///
     /// A variable that the batch does not have gives an
-    /// [ErrorKind::UnknownIdent] error for each sample.
+    /// [ErrorKind::UnknownIdent] error for each sample. An embedding gives
+    /// an [ErrorKind::UnexpectedType] error for each sample if the column
+    /// of its selector does not hold variants of its enumeration type.
+    /// The evaluator compares the enumeration types here, one time, and
+    /// not for each sample.
     pub fn evaluator<F: Float>(&self, batch: &Batch) -> Evaluator<'_, F> {
         let convert = |column: &[f64]| column.iter().map(|x| F::from_f64(*x)).collect();
         Evaluator {
             program: self,
             columns: self
                 .variables()
-                .map(|name| batch.column(name).map(convert))
+                .map(
+                    |name| match (batch.column(name), batch.category_positions(name)) {
+                        (Some(floats), _) => Column::Real(convert(floats)),
+                        (None, Some((_, positions))) => Column::Category(positions.to_vec()),
+                        (None, None) => Column::Missing,
+                    },
+                )
+                .collect(),
+            selectors: self
+                .selectors()
+                .map(|(name, ty)| match batch.category_positions(name) {
+                    Some((column_ty, positions)) if column_ty == ty => Ok(positions.to_vec()),
+                    _ if batch.has_column(name) => Err(ErrorKind::UnexpectedType),
+                    _ => Err(ErrorKind::UnknownIdent),
+                })
                 .collect(),
             targets: batch.targets().map(convert),
             sample_count: batch.sample_count(),
             values: vec![NodeValue::NotReached; self.index().node_count()],
             sensitivities: vec![None; self.index().node_count()],
+            reached: Vec::with_capacity(self.index().node_count()),
         }
     }
 }
@@ -97,18 +142,29 @@ impl<F: Float> Evaluator<'_, F> {
         if row >= self.sample_count || constants.len() != self.program.constant_ids().len() {
             return None;
         }
-        self.values.fill(NodeValue::NotReached);
+        // Clear the results of the last sample. Only the nodes that the
+        // last sample reached have a result.
+        for id in self.reached.drain(..) {
+            self.values[id.index()] = NodeValue::NotReached;
+            self.sensitivities[id.index()] = None;
+        }
         let sample = Sample {
             program: self.program,
             columns: &self.columns,
+            selectors: &self.selectors,
             constants,
             row,
         };
-        sample.eval(self.program.index().root(), &mut self.values);
+        sample.eval(
+            self.program.index().root(),
+            &mut self.values,
+            &mut self.reached,
+        );
         Some(Forward {
             program: self.program,
             values: &self.values,
             sensitivities: &mut self.sensitivities,
+            reached: &self.reached,
             target: self.targets.as_deref().and_then(|t| t.get(row).copied()),
         })
     }
@@ -121,6 +177,7 @@ pub struct Forward<'a, F> {
     program: &'a Program,
     values: &'a [NodeValue<F>],
     sensitivities: &'a mut [Option<F>],
+    reached: &'a [NodeId],
     target: Option<F>,
 }
 
@@ -160,12 +217,17 @@ impl<'a, F: Float> Forward<'a, F> {
     ///
     /// `abs`, `min` and `max` use a subgradient where they have no
     /// derivative. A piecewise function passes the derivative to the
-    /// selected branch only.
+    /// selected branch only, and an embedding to the selected entry only.
     pub fn backward(self) -> Backward<'a, F> {
-        self.program.backward(self.values, self.sensitivities);
+        self.program.backward_over(
+            self.reached.iter().copied(),
+            self.values,
+            self.sensitivities,
+        );
         Backward {
             values: self.values,
             sensitivities: self.sensitivities,
+            reached: self.reached,
             residual: self.residual(),
         }
     }
@@ -177,6 +239,7 @@ impl<'a, F: Float> Forward<'a, F> {
 pub struct Backward<'a, F> {
     values: &'a [NodeValue<F>],
     sensitivities: &'a [Option<F>],
+    reached: &'a [NodeId],
     residual: Option<F>,
 }
 
@@ -200,41 +263,83 @@ impl<F: Float> Backward<'_, F> {
     pub fn sensitivity(&self, id: NodeId) -> Option<F> {
         self.sensitivities.get(id.index()).copied().flatten()
     }
+
+    /// Returns an iterator over the nodes that the evaluation of the
+    /// sample used. Each other node is [NodeValue::NotReached] and has no
+    /// derivative. A node comes after the node that it is an operand of.
+    ///
+    /// ```
+    /// # use minicas_core::{EnumTy, ast::Node};
+    /// # use minicas_stats::{Batch, Program};
+    /// let n: Node = "a[Yes: 2 * x, No: 5]".parse().unwrap();
+    /// let answer = EnumTy::new(["Yes", "No"]).unwrap();
+    /// let batch = Batch::new([("x", vec![3.0])])
+    ///     .unwrap()
+    ///     .with_categories("a", answer.clone(), answer.variant("No"))
+    ///     .unwrap();
+    /// let program = Program::new(&n);
+    /// let constants: Vec<f64> = program.constants(&n).unwrap();
+    /// let mut evaluator = program.evaluator::<f64>(&batch);
+    /// let backward = evaluator.forward(0, &constants).unwrap().backward();
+    /// // The sample reaches the embedding and the entry for `No`.
+    /// let five = program.index().id_at([1]).unwrap();
+    /// assert_eq!(backward.reached().collect::<Vec<_>>(), vec![program.index().root(), five]);
+    /// assert_eq!(backward.sensitivity(five), Some(1.0));
+    /// ```
+    pub fn reached(&self) -> impl ExactSizeIterator<Item = NodeId> + '_ {
+        self.reached.iter().copied()
+    }
 }
 
 /// The inputs of the evaluation of one sample.
 struct Sample<'a, F> {
     program: &'a Program,
-    columns: &'a [Option<Vec<F>>],
+    columns: &'a [Column<F>],
+    selectors: &'a [Result<Vec<u32>, ErrorKind>],
     constants: &'a [F],
     row: usize,
 }
 
 impl<F: Float> Sample<'_, F> {
     /// Evaluates the node and its subexpressions. Writes the result of
-    /// each node that the evaluation uses to `values`, and returns the
-    /// result of the node.
-    fn eval(&self, id: NodeId, values: &mut [NodeValue<F>]) -> NodeValue<F> {
+    /// each node that the evaluation uses to `values`, and appends the
+    /// node to `reached`. Returns the result of the node.
+    fn eval(
+        &self,
+        id: NodeId,
+        values: &mut [NodeValue<F>],
+        reached: &mut Vec<NodeId>,
+    ) -> NodeValue<F> {
+        reached.push(id);
         let value = match (self.program.op(id), self.program.index().children(id)) {
             (Op::Const(position), _) => finite(self.constants[position]),
             (Op::Bool(b), _) => NodeValue::Bool(b),
             (Op::Variant(index), _) => NodeValue::Variant(index),
             (Op::Var(position), _) => match &self.columns[position] {
                 // A value of the batch can be too large for the float type.
-                Some(column) => finite(column[self.row]),
-                None => origin(ErrorKind::UnknownIdent),
+                Column::Real(column) => finite(column[self.row]),
+                // The cast is exact: the position fits in a `u32`.
+                Column::Category(positions) => NodeValue::Variant(positions[self.row] as usize),
+                Column::Missing => origin(ErrorKind::UnknownIdent),
             },
-            (Op::Unary(op), [a]) => unary(op, self.eval(*a, values)),
+            (Op::Unary(op), [a]) => unary(op, self.eval(*a, values, reached)),
             (Op::Binary(op), [a, b]) => {
                 // Evaluate the two operands, also if the left operand has
                 // an error.
-                let lhs = self.eval(*a, values);
-                let rhs = self.eval(*b, values);
+                let lhs = self.eval(*a, values, reached);
+                let rhs = self.eval(*b, values, reached);
                 binary(op, lhs, rhs)
             }
-            (Op::Piecewise, operands) => self.piecewise(operands, values),
-            // A batch has no column for the selector of an embedding.
-            (Op::Embed, _) => origin(ErrorKind::UnknownIdent),
+            (Op::Piecewise, operands) => self.piecewise(operands, values, reached),
+            (Op::Embed(selector), entries) => match &self.selectors[selector] {
+                // One indexed lookup selects the entry. The evaluator
+                // checked the enumeration type of the column, so the
+                // position is the index of an entry. The cast is exact.
+                Ok(positions) => {
+                    passed(self.eval(entries[positions[self.row] as usize], values, reached))
+                }
+                Err(kind) => origin(*kind),
+            },
             (Op::Unary(_) | Op::Binary(_), _) => {
                 unreachable!("a program gives one operand to a unary operation and two to a binary")
             }
@@ -247,21 +352,26 @@ impl<F: Float> Sample<'_, F> {
     /// condition of each branch, then the otherwise value. The conditions
     /// are evaluated in order up to the first that is true or has no
     /// boolean value.
-    fn piecewise(&self, operands: &[NodeId], values: &mut [NodeValue<F>]) -> NodeValue<F> {
+    fn piecewise(
+        &self,
+        operands: &[NodeId],
+        values: &mut [NodeValue<F>],
+        reached: &mut Vec<NodeId>,
+    ) -> NodeValue<F> {
         let (otherwise, branches) = operands
             .split_last()
             .expect("a piecewise function has an otherwise value");
         branches
             .chunks_exact(2)
-            .find_map(|branch| match self.eval(branch[1], values) {
-                NodeValue::Bool(true) => Some(passed(self.eval(branch[0], values))),
+            .find_map(|branch| match self.eval(branch[1], values, reached) {
+                NodeValue::Bool(true) => Some(passed(self.eval(branch[0], values, reached))),
                 NodeValue::Bool(false) => None,
                 NodeValue::Error { kind, .. } => Some(propagated(kind)),
                 NodeValue::Real(_) | NodeValue::Variant(_) | NodeValue::NotReached => {
                     Some(origin(ErrorKind::UnexpectedType))
                 }
             })
-            .unwrap_or_else(|| passed(self.eval(*otherwise, values)))
+            .unwrap_or_else(|| passed(self.eval(*otherwise, values, reached)))
     }
 }
 

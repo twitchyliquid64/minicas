@@ -6,7 +6,7 @@ use crate::float::Float;
 use minicas_core::ast::{
     BinaryOp, EvalError, Node, NodeId, NodeIndex, Observation, Trace, UnaryOp,
 };
-use minicas_core::{NonFiniteFloat, TyValue};
+use minicas_core::{EnumTy, NonFiniteFloat, TyValue};
 use std::fmt;
 
 /// The kind of an evaluation error, without the data of the error.
@@ -96,8 +96,9 @@ pub(crate) enum Op {
     Unary(UnaryOp),
     Binary(BinaryOp),
     Piecewise,
-    /// An embedding. Its operands are its entries.
-    Embed,
+    /// An embedding. Its operands are its entries. The field is the
+    /// position of its selector in [Program::selectors].
+    Embed(usize),
 }
 
 /// An error from [Program::constants] or [Program::with_constants].
@@ -126,8 +127,9 @@ pub enum ProgramError {
 }
 
 /// The structure of an expression, in the form that the numeric evaluation
-/// uses: the index of the nodes, the operator of each node, the variables
-/// and the positions of the rational constants.
+/// uses: the index of the nodes, the operator of each node, the variables,
+/// the selectors of the embeddings and the positions of the rational
+/// constants.
 ///
 /// A program does not hold the values of the rational constants. Each
 /// evaluation gets the values as a slice, with one value for each
@@ -161,8 +163,12 @@ pub struct Program {
     index: NodeIndex,
     /// The operator of each node, in pre-order.
     ops: Vec<Op>,
-    /// The name of each variable, in the order of the first use.
+    /// The name of each variable, in the order of the first use. The
+    /// selector of an embedding is a variable.
     variables: Vec<String>,
+    /// Each different selector of an embedding: the position of its
+    /// variable in `variables`, and its enumeration type.
+    selectors: Vec<(usize, EnumTy)>,
     /// The identifier of each rational constant, in pre-order.
     constants: Vec<NodeId>,
 }
@@ -181,6 +187,7 @@ impl PartialEq for Program {
         };
         self.ops == other.ops
             && self.variables == other.variables
+            && self.selectors == other.selectors
             && arities(self) == arities(other)
     }
 }
@@ -191,15 +198,32 @@ impl Program {
     /// Returns the program of the expression.
     pub fn new(expr: &Node) -> Self {
         let index = NodeIndex::new(expr);
-        let variables = expr
+        let variables =
+            expr.variables()
+                .map(|v| v.ident())
+                .fold(Vec::<String>::new(), |mut names, name| {
+                    if !names.iter().any(|known| known == name) {
+                        names.push(name.to_string());
+                    }
+                    names
+                });
+        let position_of = |name: &str| {
+            variables
+                .iter()
+                .position(|known| known == name)
+                .expect("the list has each variable of the expression")
+        };
+        let selector_of =
+            |e: &minicas_core::ast::Embed| (position_of(e.selector().ident()), e.ty().clone());
+        let selectors = expr
             .iter()
-            .filter_map(Node::as_var)
-            .map(|v| v.ident())
-            .fold(Vec::<String>::new(), |mut names, name| {
-                if !names.iter().any(|known| known == name) {
-                    names.push(name.to_string());
+            .filter_map(Node::as_embed)
+            .map(selector_of)
+            .fold(Vec::new(), |mut selectors, selector| {
+                if !selectors.contains(&selector) {
+                    selectors.push(selector);
                 }
-                names
+                selectors
             });
         let ops: Vec<Op> = expr
             .iter()
@@ -214,16 +238,16 @@ impl Program {
                             Op::Const(position)
                         }
                     },
-                    Node::Var(v) => Op::Var(
-                        variables
-                            .iter()
-                            .position(|name| name == v.ident())
-                            .expect("the list has each variable of the expression"),
-                    ),
+                    Node::Var(v) => Op::Var(position_of(v.ident())),
                     Node::Unary(u) => Op::Unary(u.op()),
                     Node::Binary(b) => Op::Binary(b.op()),
                     Node::Piecewise(_) => Op::Piecewise,
-                    Node::Embed(_) => Op::Embed,
+                    Node::Embed(e) => Op::Embed(
+                        selectors
+                            .iter()
+                            .position(|selector| *selector == selector_of(e))
+                            .expect("the list has the selector of each embedding"),
+                    ),
                 })
             })
             .collect();
@@ -237,6 +261,7 @@ impl Program {
             index,
             ops,
             variables,
+            selectors,
             constants,
         }
     }
@@ -248,8 +273,18 @@ impl Program {
 
     /// Returns an iterator over the names of the variables, in the order
     /// of their first use in the expression. Each name occurs one time.
+    /// The selector of an embedding is a variable.
     pub fn variables(&self) -> impl Iterator<Item = &str> {
         self.variables.iter().map(String::as_str)
+    }
+
+    /// Returns each different selector of an embedding: the name of its
+    /// variable and its enumeration type. [Op::Embed] holds a position in
+    /// this list.
+    pub(crate) fn selectors(&self) -> impl Iterator<Item = (&str, &EnumTy)> {
+        self.selectors
+            .iter()
+            .map(|(variable, ty)| (self.variables[*variable].as_str(), ty))
     }
 
     /// Returns the identifier of each rational constant, in pre-order. An
@@ -272,8 +307,9 @@ impl Program {
     }
 
     /// Returns true if the expression has the structure of the program:
-    /// the same operators, variables and boolean constants at the same
-    /// positions. The values of the rational constants can be different.
+    /// the same operators, variables, boolean constants and embeddings
+    /// with the same enumeration types at the same positions. The values
+    /// of the rational constants can be different.
     pub fn describes(&self, expr: &Node) -> bool {
         Self::new(expr) == *self
     }
@@ -451,18 +487,47 @@ impl Program {
     ///
     /// `abs`, `min` and `max` use a subgradient where they have no
     /// derivative. A piecewise function has the derivative 1 for the
-    /// selected branch.
+    /// selected branch, and an embedding for the selected entry.
     pub(crate) fn backward<F: Float>(&self, values: &[NodeValue<F>], out: &mut [Option<F>]) {
         out.fill(None);
+        self.backward_over(self.index.ids(), values, out);
+    }
+
+    /// Writes the derivative of the root with respect to each node in
+    /// `ids` to `out`. See [Program::backward].
+    ///
+    /// `ids` must hold each node that has a value, and each node must come
+    /// after the node that it is an operand of. `out` must be `None` for
+    /// each node in `ids`. The function does not read or write `out` for a
+    /// node that is not in `ids`, so the cost does not depend on the
+    /// number of nodes that the evaluation did not reach.
+    pub(crate) fn backward_over<F: Float>(
+        &self,
+        ids: impl Iterator<Item = NodeId>,
+        values: &[NodeValue<F>],
+        out: &mut [Option<F>],
+    ) {
         if let (Some(root), Some(NodeValue::Real(_))) = (out.first_mut(), values.first()) {
             *root = Some(F::ONE);
         }
-        // Pre-order visits a node before its subexpressions, so the
-        // derivative of a node is known before its operands need it. The
-        // loop writes to `out` at each step.
-        for id in self.index.ids() {
-            let (Some(sensitivity), NodeValue::Real(value)) = (out[id.index()], values[id.index()])
-            else {
+        // A node comes before its subexpressions, so the derivative of a
+        // node is known before its operands need it. The loop writes to
+        // `out` at each step.
+        for id in ids {
+            let NodeValue::Real(value) = values[id.index()] else {
+                continue;
+            };
+            // The selected entry of an embedding has the derivative of the
+            // embedding. The entry reads it from the embedding, so the
+            // embedding does not search for its selected entry.
+            if let Some(embedding) = self
+                .index
+                .parent(id)
+                .filter(|parent| matches!(self.op(*parent), Op::Embed(_)))
+            {
+                out[id.index()] = out[embedding.index()];
+            }
+            let Some(sensitivity) = out[id.index()] else {
                 continue;
             };
             // Gives the operand its derivative, if the operand has a real
@@ -561,6 +626,11 @@ impl Program {
                     .map(|(i, _)| (Some(i) == selected).then_some(1.0))
                     .collect()
             }
+            // The selected entry is the one entry with a value.
+            (Op::Embed(_), entries) => entries
+                .iter()
+                .map(|entry| values[entry.index()].real().map(|_| 1.0))
+                .collect(),
             _ => vec![None; children.len()],
         }
     }
@@ -590,7 +660,8 @@ pub enum NodeValue<F> {
         origin: bool,
     },
     /// The evaluation did not use the node. The node is in a part of a
-    /// piecewise function that the evaluation did not select.
+    /// piecewise function or in an entry of an embedding that the
+    /// evaluation did not select.
     NotReached,
 }
 

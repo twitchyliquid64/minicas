@@ -232,7 +232,7 @@ struct NodeView<'a> {
     /// The values of the operands of a binary operation, if the two are
     /// real numbers.
     operands: Option<(f64, f64)>,
-    /// The operand that a piecewise function selects.
+    /// The operand that a piecewise function or an embedding selects.
     selected: Option<usize>,
     sensitivity: Option<f64>,
     rounding: Option<f64>,
@@ -250,6 +250,8 @@ impl NodeStats {
                 // One count for each branch and one for the otherwise
                 // value.
                 Op::Piecewise => vec![0; operand_count / 2 + 1],
+                // One count for each entry.
+                Op::Embed(_) => vec![0; operand_count],
                 _ => Vec::new(),
             },
             ..Self::default()
@@ -313,6 +315,11 @@ impl NodeStats {
             (Op::Piecewise, _) => {
                 if let Some(operand) = view.selected {
                     self.select(operand / 2);
+                }
+            }
+            (Op::Embed(_), _) => {
+                if let Some(entry) = view.selected {
+                    self.select(entry);
                 }
             }
             _ => {}
@@ -461,8 +468,9 @@ impl NodeStats {
     /// Returns the number of samples that selected each operand or branch.
     /// `min` and `max` have one count for the left operand and one for the
     /// right operand. A tie selects the left operand. A piecewise function
-    /// has one count for each branch, then one for the otherwise value.
-    /// The slice is empty for other nodes.
+    /// has one count for each branch, then one for the otherwise value. An
+    /// embedding has one count for each entry, in the order of its
+    /// enumeration type. The slice is empty for other nodes.
     pub fn selection(&self) -> &[u64] {
         &self.selection
     }
@@ -640,9 +648,15 @@ impl ExprStats {
                     value: pass.values[id.index()],
                     exact,
                     operands: program.real_operands(id, &pass.values),
-                    selected: matches!(op, Op::Piecewise)
-                        .then(|| selected_operand(program.operands(id, &pass.values)))
-                        .flatten(),
+                    selected: match op {
+                        Op::Piecewise => selected_operand(program.operands(id, &pass.values)),
+                        // The selected entry is the one entry that the
+                        // evaluation reached.
+                        Op::Embed(_) => program
+                            .operands(id, &pass.values)
+                            .position(|entry| !matches!(entry, NodeValue::NotReached)),
+                        _ => None,
+                    },
                     sensitivity: pass.sensitivities[id.index()],
                     rounding: pass.rounding[id.index()],
                     residual: pass.residual,

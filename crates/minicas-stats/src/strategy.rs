@@ -246,6 +246,9 @@ fn prune_node(expr: &Node, stats: &ExprStats, id: NodeId, node: &NodeStats) -> O
     let subexpression = stats.index().node(expr, id)?;
     let (replacement, kind) = match (subexpression, node.distinct()) {
         (Node::Const(_) | Node::Var(_), _) => return None,
+        // An embedding keeps one entry for each variant, also for a
+        // variant that no sample selects. Its entries can get proposals.
+        (Node::Embed(_), _) => return None,
         (_, Distinct::One(value @ TyValue::Rational(_))) => {
             (Node::constant(value.clone()), ProposalKind::ConstantValue)
         }
@@ -294,6 +297,10 @@ fn prune_node(expr: &Node, stats: &ExprStats, id: NodeId, node: &NodeStats) -> O
 ///   each sample selected the same branch or the otherwise value, the
 ///   piecewise function becomes that subexpression. If not, it keeps its
 ///   otherwise value.
+///
+/// An embedding gets no proposal, because its table must keep one entry for
+/// each variant. A batch that does not have each variant does not show
+/// that an entry is redundant.
 ///
 /// Each proposal keeps the value of the expression for each sample of the
 /// batch. It can change the value for other inputs, so the batch must

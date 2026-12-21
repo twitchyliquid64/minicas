@@ -24,16 +24,17 @@ implemented" lists the rest.
 - `enum Observation { Value(TyValue), Error(EvalError), NotReached }`.
 - An operation evaluates all of its operands, also after an error in the left operand. The error of the left operand has priority, so the root agrees with `finite_eval`.
 - A piecewise function evaluates its conditions up to the first that is true or has an error, then only the selected branch. The other parts are `NotReached`.
+- An embedding evaluates only the entry that its selector selects. The other entries are `NotReached`.
 - `±` gives `EvalError::Multiple` at its node. Its operands have values.
 - The trace is exact. The statistics convert the values to `f64`.
 
 ### 3. Batch and reverse pass (`minicas-stats`)
 
-- `Batch`: one column of `f64` for each variable, plus an optional target column. Values must be finite. Variables are rational only.
+- `Batch`: one column for each variable, plus an optional target column. A rational variable has a column of finite `f64` values. A variable that selects the entry of an embedding has a column of variants of one enumeration type (`Batch::with_categories`). The batch has no boolean variables.
 - `Loss`: `SquaredError` (half of the square of the residual) or `AbsoluteError`.
 - The residual `r` is the target minus the root.
 - Forward: trace each sample. Reverse: the root has the sensitivity 1, and each operand gets the sensitivity of its node times the local partial derivative.
-- `abs`, `min`, `max` use a subgradient. A piecewise function passes the sensitivity to the selected branch only. A condition and its subexpressions have no sensitivity; a comparison records its margin (`lhs - rhs`).
+- `abs`, `min`, `max` use a subgradient. A piecewise function passes the sensitivity to the selected branch only, and an embedding to the selected entry only. A condition and its subexpressions have no sensitivity; a comparison records its margin (`lhs - rhs`).
 - Each sample gives, per node: the value `v`, the sensitivity `s` (d root / d node), the gradient `g` (d loss / d node) and an estimate of the rounding error.
 
 ### 4. Statistics per node (`NodeStats`)
@@ -44,7 +45,7 @@ All accumulators are streaming and have `merge`, so batches can be split and com
 - Value distribution: `Moments` (mean, variance, skewness, kurtosis, minimum, maximum) and a `Histogram` with logarithmic bins for quantiles.
 - Value classes: counts of zero, negative and integer values. Truth rate for boolean nodes. Margin moments for comparisons.
 - `Distinct`: none, one exact value, or many. It keeps the exact rational value.
-- Selection: the operand that `min`/`max` selects, and the branch that a piecewise function selects.
+- Selection: the operand that `min`/`max` selects, the branch that a piecewise function selects, and the entry that an embedding selects.
 - Gradient: moments of `s` and of `g`, mean of `|g|`, mean of `g·v`, signal-to-noise ratio. The sum of `g²` is the diagonal of the Fisher matrix.
 - Error coupling: covariance and correlation of `v` and `r`, and the mean residual per value bin.
 - Local affine sums: `Σs²`, `Σs²v`, `Σs²v²`, `Σs·r`, `Σs·r·v` (see strategy A).
@@ -59,6 +60,7 @@ Standard:
 - `fittable_constants`: all rational constants, without exponents, root indices and constants in comparisons.
 - `FitOptions::parameters` is `Parameters::Constants` (each fittable constant) or `Parameters::Only(Vec<Parameter>)`. A `Parameter` is an identifier and a `Scale` (`Linear` or `Log`). A parameter that is not a rational constant, a parameter that occurs two times, and a `Log` parameter that is not positive are errors.
 - `FitOptions::precision` selects `f64` (`Double`, the default) or `f32` (`Single`).
+- The entries of an embedding are constants, so the fit learns one value for each variant. The row of the Jacobian for a sample holds only the parameters that the sample reaches. `FitReport::unidentified` lists the parameters with no effect on any sample, such as the entry for a variant that no sample has. The fit does not change them.
 
 Based on the distributions:
 
@@ -66,7 +68,7 @@ Based on the distributions:
 - B. Blame ranking (`rank_blame`). Rank nodes by the loss decrease that A predicts. This targets a mutation or replacement in a structure search.
 - C. Residual by value bin (`residual_splits`). The value of a node where the mean residual changes sign. It is a place for a piecewise split or a non-linear term.
 - D. Threshold tuning (`tune_thresholds`). A condition has no gradient. Try shifts of the right operand between the observed margins (at most 32 for one comparison) and measure the loss over the batch. A shift changes only a constant, so one program evaluates each shift of one comparison.
-- E. Pruning (`prune`). One rational value for each sample: a constant. `min`/`max` with one operand always selected: that operand. A piecewise function loses the branches that no sample selects.
+- E. Pruning (`prune`). One rational value for each sample: a constant. `min`/`max` with one operand always selected: that operand. A piecewise function loses the branches that no sample selects. An embedding gets no proposal, because its table keeps one entry for each variant.
 - F. Numerical health (`health`, `select_form`). Warnings for cancellation, rounding error and errors at their origin. `select_form` chooses the best of several equivalent forms; the caller produces the forms, for example with `minicas-crs`.
 - G. Reparameterisation (`log_space_candidates`, `Parameters::with_log_scale`). A positive, fittable scale constant whose other operand is positive and covers a factor of 100 is fitted in log space.
 - H. Resampling (`resample_weights`, `Batch::resample`). Weight the next batch toward samples with a large residual or a small margin. The draw is systematic and uses no random numbers.
@@ -80,15 +82,19 @@ The strategies return proposals (`Proposal { path, replacement, kind }`). The ca
 
 The exact trace is too slow for a loop that evaluates the batch many times. Such a loop changes only the constants, so the structure and the constants are separate:
 
-- `Program`: the structure of an expression. It holds the `NodeIndex`, the operator of each node, the variables and the identifiers of the rational constants. It does not hold the values of the constants. Two programs are equal if the structures are equal. `Program::describes` is the check for an expression.
+- `Program`: the structure of an expression. It holds the `NodeIndex`, the operator of each node, the variables, the selectors of the embeddings with their enumeration types, and the identifiers of the rational constants. It does not hold the values of the constants. Two programs are equal if the structures are equal. `Program::describes` is the check for an expression.
 - The constants are a slice of floats, one for each identifier in `Program::constant_ids`. `Program::constants` reads them from an expression, and `Program::with_constants` writes them to an expression.
 - `Evaluator<F>`: built from a program and a batch. It converts the columns to `F` one time and finds the column of each variable one time. It holds the buffers for the values and the sensitivities, so the evaluation of a sample does not allocate.
 - `Evaluator::forward(row, constants)` returns a `Forward`: the `NodeValue` of each node, the residual and the margin of a comparison. `Forward::backward` computes the sensitivities and returns a `Backward`. The sensitivities exist only in a `Backward`, so they cannot be read before they are computed.
 - `Float`: a sealed trait for `f32` and `f64`. The sums of `fit_constants` are `f64` for each float type.
-- The float evaluation has the rules of the trace: all operands are evaluated, the error of the left operand has priority, and a piecewise function evaluates only the selected branch. It differs in the rounding, in the overflow of the float type and in `==`, which compares the rounded values.
+- The evaluator keeps the list of the nodes that the last sample reached. `forward` clears only those nodes, and `backward` visits only those nodes (`Backward::reached`). The cost of a sample depends on the nodes that it reaches, not on the size of the expression.
+- An embedding selects its entry with one indexed lookup in a column of `u32` positions. The evaluator compares the enumeration type of the column with the type of the embedding one time, when it is built. In the reverse pass, the selected entry reads the sensitivity of its embedding, so the embedding does not search for the entry.
+- The float evaluation has the rules of the trace: all operands are evaluated, the error of the left operand has priority, a piecewise function evaluates only the selected branch, and an embedding evaluates only the selected entry. It differs in the rounding, in the overflow of the float type and in `==`, which compares the rounded values.
 - The exact pass and the float evaluator use the same reverse pass (`Program::backward`) and the same partial derivatives.
 
 Measured for one fit of 5 constants over 2000 samples (release build, 11 to 12 iterations): 377 ms with the exact trace, 8 ms with the `f64` evaluator.
+
+Measured for one forward and one backward evaluation of one sample of `s[...] * x` (release build, `cargo run --release -p minicas-stats --example embed_cost`): 30 ns with 3 variants, 28 ns with 30 and 28 ns with 300. The piecewise function with the same values needs 54 ns, 259 ns and 2047 ns. A fit of the 300 entries over 20000 samples needs 116 ms. The solution of the linear system of the Levenberg-Marquardt method is dense, so it grows with the cube of the number of parameters.
 
 ## Crate layout and API impact
 
@@ -110,6 +116,9 @@ Measured for one fit of 5 constants over 2000 samples (release build, 11 to 12 i
 - A loss function other than the squared error in `fit_constants`, `rank_blame`, `affine_corrections` and `residual_splits`. `Loss::AbsoluteError` changes the gradient statistics and the loss of `tune_thresholds` only.
 - One trace per sign choice of `±`. An expression with `±` has an error for each sample.
 - Boolean variables in a batch.
+- A sparse solution of the linear system of the Levenberg-Marquardt method. The entries of one embedding do not interact, but the solution treats the matrix as dense.
+- A constraint that removes the redundant direction of an embedding plus an offset, such as entries with a mean of zero. The damping of the Levenberg-Marquardt method selects one solution.
+- An embedding with a vector value. An embedding of dimension d is d embeddings with the same selector.
 - Per-sample columns kept in the statistics. `fit_constants` runs its own pass for the Jacobian.
 - Automatic verification of a `prune` proposal with `eval_interval`. `interval_range` is available to the caller.
 - A per-operation condition number. The rounding error estimate replaces it, because it also accounts for the errors of the operands.

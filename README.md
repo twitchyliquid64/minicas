@@ -45,6 +45,27 @@ assert_eq!(n.finite_eval(&[("x", 42.into()), ("y", 4.into())]), Ok(42.into()));
 
 The values of the variables can be in a slice, an array, a `Vec` or a map.
 
+### Embeddings
+
+An embedding is a table with one entry for each variant of an enumeration.
+A variable selects the entry. The text form is `a[Yes: 2x, No: 1]`: the
+variable `a` has the enumeration type with the variants `Yes` and `No`. The
+table always has one entry for each variant. An entry is an expression.
+
+```rust
+use minicas::core::EnumTy;
+use minicas::prelude::*;
+
+let n: Node = "a[Yes: 2x, No: 1, Maybe: 0] + 1".parse().unwrap();
+let answer = EnumTy::new(["Yes", "No", "Maybe"]).unwrap();
+let yes = TyValue::from(answer.variant("Yes").unwrap());
+assert_eq!(n.finite_eval(&[("a", yes), ("x", 4.into())]), Ok(9.into()));
+```
+
+The evaluation selects the entry with one indexed lookup and evaluates only
+that entry. `fit_constants` learns the entries, see "Statistics over a
+batch".
+
 ### Build an expression
 
 `Node::var` and `Node::constant` make the leaves of an expression. The
@@ -242,6 +263,28 @@ let n = fitted.expr;
 let n = tune_thresholds(&n, &batch, Loss::SquaredError).unwrap()[0].apply(&n).unwrap();
 let refitted = fit_constants(&n, &batch, &FitOptions::default()).unwrap();
 assert!(refitted.final_loss < fitted.final_loss);
+```
+
+The entries of an embedding are constants, so `fit_constants` learns one
+value for each variant. The batch has a column of variants for the
+selector:
+
+```rust
+use minicas::core::EnumTy;
+use minicas::prelude::*;
+use minicas::stats::{Batch, FitOptions, fit_constants};
+
+let n: Node = "a[Yes: 0, No: 0] * x".parse().unwrap();
+let answer = EnumTy::new(["Yes", "No"]).unwrap();
+let (yes, no) = (answer.variant("Yes").unwrap(), answer.variant("No").unwrap());
+let batch = Batch::new([("x", vec![1.0, 2.0, 3.0, 4.0])])
+    .unwrap()
+    .with_categories("a", answer.clone(), [yes.clone(), no.clone(), yes, no])
+    .unwrap()
+    .with_targets(vec![2.0, 6.0, 6.0, 12.0])
+    .unwrap();
+let fitted = fit_constants(&n, &batch, &FitOptions::default()).unwrap();
+assert_eq!(fitted.expr, "a[Yes: 2, No: 3] * x".parse().unwrap());
 ```
 
 ## Rewrite rules

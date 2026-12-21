@@ -179,6 +179,11 @@ pub struct FitReport {
     pub final_loss: f64,
     /// The number of iterations that changed the constants.
     pub iterations: usize,
+    /// The parameters that have no effect on the value of `expr` for any
+    /// sample of the batch, in the order of the parameters. The batch does
+    /// not identify them, and the fit does not change them. An example is
+    /// the entry of an embedding for a variant that no sample has.
+    pub unidentified: Vec<NodeId>,
 }
 
 /// An error from [fit_constants].
@@ -279,6 +284,9 @@ impl Evaluation {
 struct Model<'a, F> {
     evaluator: Evaluator<'a, F>,
     slots: Vec<Slot>,
+    /// For each node of the program, the position of its parameter in
+    /// `slots`, or `None` if the node is not a parameter.
+    slot_of_node: Vec<Option<usize>>,
 }
 
 impl<F: Float> Model<'_, F> {
@@ -287,7 +295,11 @@ impl<F: Float> Model<'_, F> {
     /// float type, so the rounding error of a sum does not grow with the
     /// number of samples.
     fn evaluate(&mut self, constants: &[f64]) -> Evaluation {
-        let Self { evaluator, slots } = self;
+        let Self {
+            evaluator,
+            slots,
+            slot_of_node,
+        } = self;
         let k = slots.len();
         let empty = Evaluation {
             count: 0,
@@ -296,9 +308,11 @@ impl<F: Float> Model<'_, F> {
             jtr: vec![0.0; k],
         };
         let floats: Vec<F> = constants.iter().map(|c| F::from_f64(*c)).collect();
-        // The buffer for the derivative of the root with respect to each
-        // parameter, for one sample.
-        let mut row = vec![0.0; k];
+        // The buffer for the row of `J` for one sample: the position of
+        // each parameter that has an effect on the sample, and the
+        // derivative of the root with respect to it. A sample reaches few
+        // of the entries of an embedding, so the row has few items.
+        let mut row: Vec<(usize, f64)> = Vec::with_capacity(k);
         (0..evaluator.sample_count()).fold(empty, |mut sums, sample| {
             let Some(forward) = evaluator.forward(sample, &floats) else {
                 return sums;
@@ -308,28 +322,26 @@ impl<F: Float> Model<'_, F> {
             };
             let backward = forward.backward();
             // A constant in a part that the sample does not reach has no
-            // effect. For a logarithmic parameter p with c = e^p, the
-            // derivative with respect to p is c times the derivative with
-            // respect to c.
-            row.iter_mut().zip(slots.iter()).for_each(|(out, slot)| {
-                let s = backward.sensitivity(slot.id).map_or(0.0, F::to_f64);
-                *out = match slot.scale {
+            // effect, so only the reached nodes can add to the row. For a
+            // logarithmic parameter p with c = e^p, the derivative with
+            // respect to p is c times the derivative with respect to c.
+            row.clear();
+            row.extend(backward.reached().filter_map(|id| {
+                let position = slot_of_node[id.index()]?;
+                let s = backward.sensitivity(id).map(F::to_f64)?;
+                let slot = &slots[position];
+                let derivative = match slot.scale {
                     Scale::Linear => s,
                     Scale::Log => s * constants[slot.position],
                 };
-            });
+                (derivative != 0.0).then_some((position, derivative))
+            }));
             sums.count += 1;
             sums.sum_of_squares += r * r;
-            sums.jtj.iter_mut().zip(&row).for_each(|(sum_row, a)| {
-                sum_row
-                    .iter_mut()
-                    .zip(&row)
-                    .for_each(|(sum, b)| *sum += a * b);
+            row.iter().for_each(|(i, a)| {
+                row.iter().for_each(|(j, b)| sums.jtj[*i][*j] += a * b);
+                sums.jtr[*i] += a * r;
             });
-            sums.jtr
-                .iter_mut()
-                .zip(&row)
-                .for_each(|(sum, a)| *sum += a * r);
             sums
         })
     }
@@ -501,6 +513,12 @@ fn slots(
 /// iteration. The new constants are the exact rational values of floats.
 /// A constant that is not a parameter keeps its exact value.
 ///
+/// The entries of an embedding are constants, so the fit learns one value
+/// for each variant from the samples that have the variant. The cost of a
+/// sample does not depend on the number of entries. An entry for a variant
+/// that no sample has stays unchanged, and it is in
+/// [FitReport::unidentified]. See [Batch::with_categories] for an example.
+///
 /// # Errors
 ///
 /// Returns [FitError::NoTargets] if the batch has no targets,
@@ -547,9 +565,17 @@ fn fit<F: Float>(expr: &Node, batch: &Batch, options: &FitOptions) -> Result<Fit
     if slots.is_empty() {
         return Err(FitError::NoParameters);
     }
+    let slot_of_node = slots.iter().enumerate().fold(
+        vec![None; program.index().node_count()],
+        |mut slot_of_node, (position, slot)| {
+            slot_of_node[slot.id.index()] = Some(position);
+            slot_of_node
+        },
+    );
     let mut model = Model {
         evaluator: program.evaluator::<F>(batch),
         slots,
+        slot_of_node,
     };
 
     let initial = model.evaluate(&constants);
@@ -591,6 +617,16 @@ fn fit<F: Float>(expr: &Node, batch: &Batch, options: &FitOptions) -> Result<Fit
     }
 
     let (constants, evaluation) = current;
+    // A parameter with no effect on any sample has a diagonal of zero in
+    // `J^T J`.
+    let unidentified = model
+        .slots
+        .iter()
+        .zip(&evaluation.jtj)
+        .enumerate()
+        .filter(|(position, (_, row))| row[*position] == 0.0)
+        .map(|(_, (slot, _))| slot.id)
+        .collect();
     Ok(FitReport {
         // With no kept step, each constant keeps its exact value.
         expr: if iterations == 0 {
@@ -601,6 +637,7 @@ fn fit<F: Float>(expr: &Node, batch: &Batch, options: &FitOptions) -> Result<Fit
         initial_loss,
         final_loss: evaluation.loss(),
         iterations,
+        unidentified,
     })
 }
 

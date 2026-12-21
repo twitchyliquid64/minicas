@@ -1,6 +1,6 @@
 //! A batch of samples for an expression.
 use minicas_core::ast::EvalContext;
-use minicas_core::{NonFiniteFloat, TyValue};
+use minicas_core::{EnumTy, NonFiniteFloat, TyValue, Variant};
 
 /// An error from the construction of a [Batch].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -32,19 +32,43 @@ pub enum BatchError {
     /// have a value that is negative or not finite, or have a sum of zero.
     #[error("the weights are not valid for the batch")]
     InvalidWeights,
+    /// A value of a column of variants is not a variant of the enumeration
+    /// type of the column.
+    #[error("column `{name}` has the variant {found}, which is not a variant of {expected}")]
+    WrongEnum {
+        /// The name of the column.
+        name: String,
+        /// The enumeration type of the column.
+        expected: EnumTy,
+        /// The variant of a different type.
+        found: Variant,
+    },
+}
+
+/// The values of one variable for each sample, in the form that the float
+/// evaluation reads.
+#[derive(Debug, Clone, PartialEq)]
+enum Data {
+    /// A rational variable: the value for each sample.
+    Real(Vec<f64>),
+    /// A variable that selects the entry of an embedding: its enumeration
+    /// type, and the position of the variant for each sample. Each
+    /// position is less than the number of variants of the type.
+    Category(EnumTy, Vec<u32>),
 }
 
 /// The values of one variable for each sample.
 #[derive(Debug, Clone, PartialEq)]
 struct Column {
     name: String,
-    floats: Vec<f64>,
-    /// The exact rational value of each float.
+    data: Data,
+    /// The exact value for each sample.
     values: Vec<TyValue>,
 }
 
 impl Column {
-    /// Returns the column, or an error if a value is not finite.
+    /// Returns the column of a rational variable, or an error if a value
+    /// is not finite.
     fn new(name: String, floats: Vec<f64>) -> Result<Self, BatchError> {
         match floats
             .iter()
@@ -53,10 +77,51 @@ impl Column {
         {
             Ok(values) => Ok(Self {
                 name,
-                floats,
+                data: Data::Real(floats),
                 values,
             }),
             Err(source) => Err(BatchError::NonFinite { name, source }),
+        }
+    }
+
+    /// Returns the column of a variable that selects the entry of an
+    /// embedding, or an error if a variant is not of the type.
+    fn categories(name: String, ty: EnumTy, variants: Vec<Variant>) -> Result<Self, BatchError> {
+        match variants.iter().find(|variant| variant.ty() != &ty) {
+            Some(found) => Err(BatchError::WrongEnum {
+                name,
+                expected: ty,
+                found: found.clone(),
+            }),
+            None => Ok(Self {
+                name,
+                data: Data::Category(
+                    ty,
+                    variants
+                        .iter()
+                        .map(|variant| {
+                            u32::try_from(variant.index())
+                                .expect("an enumeration type has fewer than 2^32 variants")
+                        })
+                        .collect(),
+                ),
+                values: variants.into_iter().map(TyValue::from).collect(),
+            }),
+        }
+    }
+
+    /// Returns the column with the values at the given rows, in that
+    /// order.
+    fn select(&self, rows: &[usize]) -> Self {
+        Self {
+            name: self.name.clone(),
+            data: match &self.data {
+                Data::Real(floats) => Data::Real(rows.iter().map(|row| floats[*row]).collect()),
+                Data::Category(ty, positions) => {
+                    Data::Category(ty.clone(), rows.iter().map(|row| positions[*row]).collect())
+                }
+            },
+            values: rows.iter().map(|row| self.values[*row].clone()).collect(),
         }
     }
 }
@@ -64,7 +129,9 @@ impl Column {
 /// A batch of samples. Each sample has a value for each variable and,
 /// optionally, a target value for the expression.
 ///
-/// Variables are rational. The batch has no boolean variables.
+/// A variable is rational, or it selects the entry of an embedding and has
+/// a variant of an enumeration type for each sample. The batch has no
+/// boolean variables.
 ///
 /// ```
 /// # use minicas_stats::Batch;
@@ -75,6 +142,25 @@ impl Column {
 /// assert_eq!(batch.sample_count(), 3);
 /// assert_eq!(batch.column("x"), Some(&[1.0, 2.0, 3.0][..]));
 /// assert_eq!(batch.targets(), Some(&[2.0, 4.0, 6.0][..]));
+/// ```
+///
+/// A batch for an expression with an embedding:
+///
+/// ```
+/// # use minicas_core::{EnumTy, ast::Node};
+/// # use minicas_stats::{Batch, FitOptions, fit_constants};
+/// let n: Node = "a[Yes: 0, No: 0] * x".parse().unwrap();
+/// let answer = EnumTy::new(["Yes", "No"]).unwrap();
+/// let (yes, no) = (answer.variant("Yes").unwrap(), answer.variant("No").unwrap());
+/// let batch = Batch::new([("x", vec![1.0, 2.0, 3.0, 4.0])])
+///     .unwrap()
+///     .with_categories("a", answer.clone(), [yes.clone(), no.clone(), yes, no])
+///     .unwrap()
+///     .with_targets(vec![2.0, 6.0, 6.0, 12.0])
+///     .unwrap();
+/// // The fit learns one entry for each variant.
+/// let report = fit_constants(&n, &batch, &FitOptions::default()).unwrap();
+/// assert_eq!(report.expr, "a[Yes: 2, No: 3] * x".parse().unwrap());
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct Batch {
@@ -100,12 +186,12 @@ impl Batch {
             .into_iter()
             .map(|(name, floats)| Column::new(name.into(), floats))
             .collect::<Result<Vec<_>, _>>()?;
-        let sample_count = columns.first().map_or(0, |column| column.floats.len());
-        if let Some(column) = columns.iter().find(|c| c.floats.len() != sample_count) {
+        let sample_count = columns.first().map_or(0, |column| column.values.len());
+        if let Some(column) = columns.iter().find(|c| c.values.len() != sample_count) {
             return Err(BatchError::LengthMismatch {
                 name: column.name.clone(),
                 expected: sample_count,
-                found: column.floats.len(),
+                found: column.values.len(),
             });
         }
         let duplicate = columns.iter().enumerate().find_map(|(i, column)| {
@@ -123,6 +209,55 @@ impl Batch {
                 sample_count,
             }),
         }
+    }
+
+    /// Returns the batch with one more column, for a variable that selects
+    /// the entry of an embedding. `variants` has the variant of the
+    /// variable for each sample. If the batch has no columns and no
+    /// targets, the column gives the number of samples.
+    ///
+    /// # Errors
+    ///
+    /// Returns [BatchError::WrongEnum] if a variant is not a variant of
+    /// `ty`, [BatchError::LengthMismatch] if `variants` does not have one
+    /// value for each sample, and [BatchError::DuplicateColumn] if the
+    /// batch has a column with the name.
+    ///
+    /// ```
+    /// # use minicas_core::EnumTy;
+    /// # use minicas_stats::Batch;
+    /// let answer = EnumTy::new(["Yes", "No"]).unwrap();
+    /// let batch = Batch::new([("x", vec![1.0, 2.0])])
+    ///     .unwrap()
+    ///     .with_categories("a", answer.clone(), answer.variants())
+    ///     .unwrap();
+    /// assert_eq!(batch.names().collect::<Vec<_>>(), vec!["x", "a"]);
+    /// let names: Vec<_> = batch.categories("a").unwrap().map(|v| v.to_string()).collect();
+    /// assert_eq!(names, vec!["Yes", "No"]);
+    /// assert_eq!(batch.column("a"), None);
+    /// ```
+    pub fn with_categories<S: Into<String>>(
+        mut self,
+        name: S,
+        ty: EnumTy,
+        variants: impl IntoIterator<Item = Variant>,
+    ) -> Result<Self, BatchError> {
+        let column = Column::categories(name.into(), ty, variants.into_iter().collect())?;
+        if self.columns.is_empty() && self.targets.is_none() {
+            self.sample_count = column.values.len();
+        }
+        if column.values.len() != self.sample_count {
+            return Err(BatchError::LengthMismatch {
+                name: column.name,
+                expected: self.sample_count,
+                found: column.values.len(),
+            });
+        }
+        if self.columns.iter().any(|known| known.name == column.name) {
+            return Err(BatchError::DuplicateColumn(column.name));
+        }
+        self.columns.push(column);
+        Ok(self)
     }
 
     /// Returns the batch with a target value for each sample.
@@ -163,13 +298,49 @@ impl Batch {
         self.columns.iter().map(|column| column.name.as_str())
     }
 
-    /// Returns the value of the variable for each sample, or `None` if the
-    /// batch does not have the variable.
+    /// Returns the value of the rational variable for each sample, or
+    /// `None` if the batch has no column of rational values with the name.
     pub fn column(&self, name: &str) -> Option<&[f64]> {
         self.columns
             .iter()
             .find(|column| column.name == name)
-            .map(|column| column.floats.as_slice())
+            .and_then(|column| match &column.data {
+                Data::Real(floats) => Some(floats.as_slice()),
+                Data::Category(..) => None,
+            })
+    }
+
+    /// Returns the variant of the variable for each sample, or `None` if
+    /// the batch has no column of variants with the name. See
+    /// [Batch::with_categories].
+    pub fn categories(&self, name: &str) -> Option<impl ExactSizeIterator<Item = Variant> + '_> {
+        self.columns
+            .iter()
+            .find(|column| column.name == name && matches!(column.data, Data::Category(..)))
+            .map(|column| {
+                column.values.iter().map(|value| match value {
+                    TyValue::Variant(variant) => variant.clone(),
+                    _ => unreachable!("a column of variants holds only variants"),
+                })
+            })
+    }
+
+    /// Returns the enumeration type of the column of variants with the
+    /// name, and the position of the variant for each sample. Each
+    /// position is less than the number of variants of the type.
+    pub(crate) fn category_positions(&self, name: &str) -> Option<(&EnumTy, &[u32])> {
+        self.columns
+            .iter()
+            .find(|column| column.name == name)
+            .and_then(|column| match &column.data {
+                Data::Category(ty, positions) => Some((ty, positions.as_slice())),
+                Data::Real(_) => None,
+            })
+    }
+
+    /// Returns true if the batch has a column with the name.
+    pub(crate) fn has_column(&self, name: &str) -> bool {
+        self.columns.iter().any(|column| column.name == name)
     }
 
     /// Returns the target value for each sample, or `None` if the batch
@@ -191,11 +362,7 @@ impl Batch {
             columns: self
                 .columns
                 .iter()
-                .map(|column| Column {
-                    name: column.name.clone(),
-                    floats: pick(&column.floats),
-                    values: rows.iter().map(|row| column.values[*row].clone()).collect(),
-                })
+                .map(|column| column.select(rows))
                 .collect(),
             targets: self.targets.as_deref().map(pick),
             sample_count: rows.len(),
