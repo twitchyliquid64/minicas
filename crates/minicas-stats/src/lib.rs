@@ -100,6 +100,8 @@ pub use fit::{
     FitError, FitOptions, FitReport, Method, Parameter, Parameters, Precision, Scale,
     fit_constants, fittable_constants,
 };
+mod redundancy;
+pub use redundancy::{RedundancyOptions, RedundantDirection, redundant_directions};
 mod strategy;
 pub use strategy::{
     Blame, FormScore, HealthLimits, Proposal, ProposalKind, ResidualSplit, StrategyError, Warning,

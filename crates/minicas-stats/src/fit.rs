@@ -252,8 +252,8 @@ pub fn fittable_constants(expr: &Node) -> Vec<NodeId> {
 
 /// One constant that the fit changes.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Slot {
-    id: NodeId,
+pub(crate) struct Slot {
+    pub(crate) id: NodeId,
     /// The position of the constant in the constants of the program.
     position: usize,
     scale: Scale,
@@ -261,14 +261,14 @@ struct Slot {
 
 /// The sums of one evaluation of the batch.
 #[derive(Debug, Clone, PartialEq)]
-struct Evaluation {
-    /// The number of samples with a residual.
-    count: usize,
+pub(crate) struct Evaluation {
+    /// The number of samples for which the expression has a real value.
+    pub(crate) count: usize,
     /// The sum of the squares of the residuals.
     sum_of_squares: f64,
     /// The matrix `J^T J`, where the row of `J` for a sample holds the
     /// derivative of the root with respect to each parameter.
-    jtj: Vec<Vec<f64>>,
+    pub(crate) jtj: Vec<Vec<f64>>,
     /// The vector `J^T r`, where `r` holds the residuals.
     jtr: Vec<f64>,
 }
@@ -281,20 +281,54 @@ impl Evaluation {
 }
 
 /// The evaluator of the expression and the parameters of the fit.
-struct Model<'a, F> {
+pub(crate) struct Model<'a, F> {
     evaluator: Evaluator<'a, F>,
-    slots: Vec<Slot>,
+    pub(crate) slots: Vec<Slot>,
     /// For each node of the program, the position of its parameter in
     /// `slots`, or `None` if the node is not a parameter.
     slot_of_node: Vec<Option<usize>>,
 }
 
-impl<F: Float> Model<'_, F> {
-    /// Evaluates the expression for each sample. `constants` holds the
-    /// value of each constant of the program. The sums are `f64` for each
-    /// float type, so the rounding error of a sum does not grow with the
-    /// number of samples.
-    fn evaluate(&mut self, constants: &[f64]) -> Evaluation {
+impl<'a, F: Float> Model<'a, F> {
+    /// Returns the model of the expression for the batch and the
+    /// parameters. `program` is the program of `expr`, and `constants`
+    /// holds the value of each constant of the program.
+    ///
+    /// # Errors
+    ///
+    /// Returns [FitError::NoParameters] if there is no parameter, and the
+    /// errors of a parameter that [fit_constants] lists.
+    pub(crate) fn new(
+        expr: &Node,
+        program: &'a Program,
+        batch: &Batch,
+        constants: &[f64],
+        parameters: &Parameters,
+    ) -> Result<Self, FitError> {
+        let slots = slots(expr, program, constants, parameters)?;
+        if slots.is_empty() {
+            return Err(FitError::NoParameters);
+        }
+        let slot_of_node = slots.iter().enumerate().fold(
+            vec![None; program.index().node_count()],
+            |mut slot_of_node, (position, slot)| {
+                slot_of_node[slot.id.index()] = Some(position);
+                slot_of_node
+            },
+        );
+        Ok(Self {
+            evaluator: program.evaluator::<F>(batch),
+            slots,
+            slot_of_node,
+        })
+    }
+
+    /// Evaluates the expression for each sample for which it has a real
+    /// value. `constants` holds the value of each constant of the program.
+    /// The residual of a sample is zero if the batch has no targets. The
+    /// sums are `f64` for each float type, so the rounding error of a sum
+    /// does not grow with the number of samples.
+    pub(crate) fn evaluate(&mut self, constants: &[f64]) -> Evaluation {
         let Self {
             evaluator,
             slots,
@@ -317,9 +351,10 @@ impl<F: Float> Model<'_, F> {
             let Some(forward) = evaluator.forward(sample, &floats) else {
                 return sums;
             };
-            let Some(r) = forward.residual().map(F::to_f64) else {
+            if forward.root().real().is_none() {
                 return sums;
-            };
+            }
+            let r = forward.residual().map_or(0.0, F::to_f64);
             let backward = forward.backward();
             // A constant in a part that the sample does not reach has no
             // effect, so only the reached nodes can add to the row. For a
@@ -561,22 +596,7 @@ fn fit<F: Float>(expr: &Node, batch: &Batch, options: &FitOptions) -> Result<Fit
     let constants: Vec<f64> = program
         .constants(expr)
         .expect("the program is the program of the expression");
-    let slots = slots(expr, &program, &constants, &options.parameters)?;
-    if slots.is_empty() {
-        return Err(FitError::NoParameters);
-    }
-    let slot_of_node = slots.iter().enumerate().fold(
-        vec![None; program.index().node_count()],
-        |mut slot_of_node, (position, slot)| {
-            slot_of_node[slot.id.index()] = Some(position);
-            slot_of_node
-        },
-    );
-    let mut model = Model {
-        evaluator: program.evaluator::<F>(batch),
-        slots,
-        slot_of_node,
-    };
+    let mut model = Model::<F>::new(expr, &program, batch, &constants, &options.parameters)?;
 
     let initial = model.evaluate(&constants);
     if initial.count == 0 {
