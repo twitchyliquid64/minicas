@@ -454,7 +454,7 @@ fn log_space_candidates_improve_the_fit_of_a_scale() {
         parameters: Parameters::with_log_scale(&n, &log_space_candidates(&n, &stats).unwrap()),
         ..FitOptions::default()
     };
-    let report = fit_constants(&n, &batch, &options).unwrap();
+    let report = fit_constants(&BatchTrace::collect(&n, &batch), &options).unwrap();
     assert!(report.final_loss < 1e-12 * report.initial_loss);
 }
 
@@ -530,7 +530,7 @@ fn statistics_drive_an_expression_to_the_target() {
     assert_eq!(n, parse("{1 * x + 0 if x < 0; otherwise 1 * x + 0}"));
 
     // Fit the constants, move the threshold, and fit again.
-    let n = fit_constants(&n, &batch, &FitOptions::default())
+    let n = fit_constants(&BatchTrace::collect(&n, &batch), &FitOptions::default())
         .unwrap()
         .expr;
     let fitted_loss = mean_loss(&n, &batch);
@@ -541,7 +541,7 @@ fn statistics_drive_an_expression_to_the_target() {
             .first()
             .and_then(|proposal| proposal.apply(&n))
             .unwrap_or(n);
-        fit_constants(&moved, &batch, &FitOptions::default())
+        fit_constants(&BatchTrace::collect(&moved, &batch), &FitOptions::default())
             .unwrap()
             .expr
     });

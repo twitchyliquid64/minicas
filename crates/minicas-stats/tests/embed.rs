@@ -4,7 +4,7 @@
 use minicas_core::EnumTy;
 use minicas_core::ast::{Node, NodeId, NodeIndex};
 use minicas_stats::{
-    Batch, ErrorKind, ExprStats, FitOptions, Loss, Method, NodeValue, Precision, Program,
+    Batch, BatchTrace, ErrorKind, ExprStats, FitOptions, Loss, Method, NodeValue, Program,
     fit_constants, fittable_constants, prune,
 };
 
@@ -61,7 +61,11 @@ fn fit_learns_one_entry_for_each_variant() {
             }
         })
         .collect();
-    let report = fit_constants(&n, &batch(&samples), &FitOptions::default()).unwrap();
+    let report = fit_constants(
+        &BatchTrace::collect(&n, &batch(&samples)),
+        &FitOptions::default(),
+    )
+    .unwrap();
     assert!(report.final_loss < 1e-18, "{}", report.final_loss);
     // The fitted constants are floats, so compare with a tolerance.
     let program = Program::new(&report.expr);
@@ -77,7 +81,11 @@ fn fit_learns_one_entry_for_each_variant() {
 fn entry_for_a_variant_with_no_sample_stays_unchanged() {
     let n = parse("a[Yes: 0, No: 0, Maybe: 7] * x");
     let samples = [(1.0, "Yes", 2.0), (2.0, "No", 6.0), (3.0, "Yes", 6.0)];
-    let report = fit_constants(&n, &batch(&samples), &FitOptions::default()).unwrap();
+    let report = fit_constants(
+        &BatchTrace::collect(&n, &batch(&samples)),
+        &FitOptions::default(),
+    )
+    .unwrap();
     assert_eq!(report.expr, parse("a[Yes: 2, No: 3, Maybe: 7] * x"));
     assert_eq!(report.unidentified, vec![id_at(&n, &[0, 2])]);
 }
@@ -91,12 +99,15 @@ fn each_method_and_precision_fits_the_entries() {
         (3.0, "Maybe", 2.0),
         (4.0, "Yes", 5.0),
     ];
+    let batch = batch(&samples);
+    let single = fit_constants(
+        &BatchTrace::<f32>::collect_as(&n, &batch),
+        &FitOptions::default(),
+    )
+    .unwrap();
+    assert!(single.final_loss < 1e-10, "{}", single.final_loss);
     let options = [
         FitOptions::default(),
-        FitOptions {
-            precision: Precision::Single,
-            ..FitOptions::default()
-        },
         FitOptions {
             method: Method::GradientDescent { rate: 1.0 },
             max_iterations: 500,
@@ -104,7 +115,7 @@ fn each_method_and_precision_fits_the_entries() {
         },
     ];
     for options in options {
-        let report = fit_constants(&n, &batch(&samples), &options).unwrap();
+        let report = fit_constants(&BatchTrace::collect(&n, &batch), &options).unwrap();
         assert!(
             report.final_loss < 1e-10,
             "{options:?}: {}",
@@ -119,7 +130,11 @@ fn fit_converges_with_a_redundant_offset() {
     // the same values, so the constants are not unique.
     let n = parse("a[Yes: 0, No: 0, Maybe: 0] + 0");
     let samples = [(0.0, "Yes", 1.0), (0.0, "No", 2.0), (0.0, "Maybe", 4.0)];
-    let report = fit_constants(&n, &batch(&samples), &FitOptions::default()).unwrap();
+    let report = fit_constants(
+        &BatchTrace::collect(&n, &batch(&samples)),
+        &FitOptions::default(),
+    )
+    .unwrap();
     assert!(report.final_loss < 1e-12, "{}", report.final_loss);
 }
 

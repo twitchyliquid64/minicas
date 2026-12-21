@@ -24,6 +24,7 @@ mod sealed {
 /// assert_eq!(half(3.0f32), 1.5);
 /// assert_eq!(half(3.0f64), 1.5);
 /// assert_eq!(f32::from_f64(0.1).to_f64(), f64::from(0.1f32));
+/// assert!(<f32 as Float>::EPSILON > <f64 as Float>::EPSILON);
 /// ```
 pub trait Float:
     sealed::Sealed
@@ -43,6 +44,8 @@ pub trait Float:
     const ZERO: Self;
     /// The number 1.
     const ONE: Self;
+    /// The relative rounding error of one operation with this type.
+    const EPSILON: f64;
 
     /// Returns the nearest value of this type. The result is infinite if
     /// the magnitude of `x` is too large for this type.
@@ -74,6 +77,8 @@ macro_rules! impl_float {
         impl Float for $ty {
             const ZERO: Self = 0.0;
             const ONE: Self = 1.0;
+            // The conversion of the epsilon of `f32` to `f64` is exact.
+            const EPSILON: f64 = <$ty>::EPSILON as f64;
 
             fn from_f64(x: f64) -> Self {
                 $from_f64(x)

@@ -2,6 +2,7 @@
 //! changes of the constants that do not change the value of the expression
 //! for any sample.
 use crate::fit::{FitError, Parameters, evaluation_of, slots, solve};
+use crate::float::Float;
 use crate::trace::BatchTrace;
 use minicas_core::ast::NodeId;
 
@@ -20,6 +21,8 @@ pub struct RedundancyOptions {
     pub parameters: Parameters,
     /// A direction is redundant if its curvature is not larger than this
     /// value. See [RedundantDirection::curvature]. The default is 1e-9.
+    /// A trace with `f32` floats has a larger rounding error, and needs a
+    /// larger value, such as 1e-5.
     pub tolerance: f64,
 }
 
@@ -354,8 +357,8 @@ pub(crate) fn minimum_norm_step(
 /// let trace = BatchTrace::collect(&n, &batch);
 /// assert_eq!(redundant_directions(&trace, &RedundancyOptions::default()), Ok(vec![]));
 /// ```
-pub fn redundant_directions(
-    trace: &BatchTrace<'_>,
+pub fn redundant_directions<F: Float>(
+    trace: &BatchTrace<'_, F>,
     options: &RedundancyOptions,
 ) -> Result<Vec<RedundantDirection>, FitError> {
     let slots = slots(trace.program(), trace.constants(), &options.parameters)?;

@@ -5,8 +5,7 @@ use minicas_core::EnumTy;
 use minicas_core::ast::{Node, NodeId, NodeIndex};
 use minicas_stats::{
     Batch, BatchTrace, FitError, FitOptions, FitReport, Gauge, Method, Parameter, Parameters,
-    Precision, Program, RedundancyOptions, RedundantDirection, Scale, fit_constants,
-    redundant_directions,
+    Program, RedundancyOptions, RedundantDirection, Scale, fit_constants, redundant_directions,
 };
 
 fn parse(text: &str) -> Node {
@@ -272,7 +271,7 @@ fn assert_constants(report: &FitReport, expected: &[f64], tolerance: f64) {
 fn minimum_norm_gives_the_entries_a_mean_of_zero() {
     let batch = batch_with_targets_of("a[Yes: 1, No: 2, Maybe: 6] + 10");
     let n = parse("a[Yes: 0, No: 0, Maybe: 0] + 0");
-    let report = fit_constants(&n, &batch, &minimum_norm()).unwrap();
+    let report = fit_constants(&BatchTrace::collect(&n, &batch), &minimum_norm()).unwrap();
     assert!(report.final_loss < 1e-20, "{}", report.final_loss);
     assert_constants(&report, &[-2.0, -1.0, 3.0, 13.0], 1e-9);
     assert_eq!(report.redundant.len(), 1);
@@ -287,7 +286,13 @@ fn minimum_norm_does_not_depend_on_the_start() {
         "a[Yes: 50, No: 3, Maybe: 8] + 100",
     ];
     let fit = |options: &FitOptions| {
-        starts.map(|start| constants(&fit_constants(&parse(start), &batch, options).unwrap().expr))
+        starts.map(|start| {
+            constants(
+                &fit_constants(&BatchTrace::collect(&parse(start), &batch), options)
+                    .unwrap()
+                    .expr,
+            )
+        })
     };
     let [first, second] = fit(&minimum_norm());
     first
@@ -306,7 +311,7 @@ fn minimum_norm_does_not_depend_on_the_start() {
 fn free_gauge_does_not_look_for_directions() {
     let batch = batch_with_targets_of("a[Yes: 1, No: 2, Maybe: 6] + 10");
     let n = parse("a[Yes: 0, No: 0, Maybe: 0] + 0");
-    let report = fit_constants(&n, &batch, &FitOptions::default()).unwrap();
+    let report = fit_constants(&BatchTrace::collect(&n, &batch), &FitOptions::default()).unwrap();
     assert_eq!(report.redundant, vec![]);
 }
 
@@ -314,8 +319,8 @@ fn free_gauge_does_not_look_for_directions() {
 fn minimum_norm_changes_nothing_with_one_set_of_constants() {
     let batch = batch_with_targets_of("a[Yes: 1, No: 2, Maybe: 6] * x + 10");
     let n = parse("a[Yes: 0, No: 0, Maybe: 0] * x + 0");
-    let free = fit_constants(&n, &batch, &FitOptions::default()).unwrap();
-    let selected = fit_constants(&n, &batch, &minimum_norm()).unwrap();
+    let free = fit_constants(&BatchTrace::collect(&n, &batch), &FitOptions::default()).unwrap();
+    let selected = fit_constants(&BatchTrace::collect(&n, &batch), &minimum_norm()).unwrap();
     assert_eq!(selected.expr, free.expr);
     assert_eq!(selected.iterations, free.iterations);
     assert_eq!(selected.redundant, vec![]);
@@ -326,7 +331,7 @@ fn minimum_norm_moves_a_converged_expression() {
     // The start has the values of the targets, so the fit has no step.
     let batch = batch_with_targets_of("a[Yes: 1, No: 2, Maybe: 6] + 10");
     let n = parse("a[Yes: 1, No: 2, Maybe: 6] + 10");
-    let report = fit_constants(&n, &batch, &minimum_norm()).unwrap();
+    let report = fit_constants(&BatchTrace::collect(&n, &batch), &minimum_norm()).unwrap();
     assert_constants(&report, &[-2.0, -1.0, 3.0, 13.0], 1e-9);
     assert!(report.final_loss < 1e-20, "{}", report.final_loss);
     assert!(report.iterations > 0);
@@ -336,7 +341,7 @@ fn minimum_norm_moves_a_converged_expression() {
 fn minimum_norm_selects_the_offsets_of_two_embeddings() {
     let batch = batch_with_targets_of("a[Yes: 1, No: 2, Maybe: 6] + b[On: 4, Off: 8] + 1");
     let n = parse("a[Yes: 0, No: 0, Maybe: 0] + b[On: 0, Off: 0] + 0");
-    let report = fit_constants(&n, &batch, &minimum_norm()).unwrap();
+    let report = fit_constants(&BatchTrace::collect(&n, &batch), &minimum_norm()).unwrap();
     assert!(report.final_loss < 1e-20, "{}", report.final_loss);
     // Each embedding has a mean of zero, and the constant has the rest.
     assert_constants(&report, &[-2.0, -1.0, 3.0, -2.0, 2.0, 10.0], 1e-9);
@@ -353,7 +358,7 @@ fn minimum_norm_keeps_an_entry_with_no_sample() {
         .collect();
     let batch = batch(&samples).with_targets(targets).unwrap();
     let n = parse("a[Yes: 0, No: 0, Maybe: 77] + 0");
-    let report = fit_constants(&n, &batch, &minimum_norm()).unwrap();
+    let report = fit_constants(&BatchTrace::collect(&n, &batch), &minimum_norm()).unwrap();
     // The two entries with samples have a mean of zero.
     assert_constants(&report, &[-2.0, 2.0, 77.0, 13.0], 1e-9);
     assert_eq!(report.unidentified, vec![id_at(&n, &[0, 2])]);
@@ -365,7 +370,7 @@ fn minimum_norm_balances_a_product_of_two_constants() {
     // followed by steps of the fit.
     let batch = batch_with_targets_of("12 * x");
     let n = parse("1 * (2 * x)");
-    let report = fit_constants(&n, &batch, &minimum_norm()).unwrap();
+    let report = fit_constants(&BatchTrace::collect(&n, &batch), &minimum_norm()).unwrap();
     assert!(report.final_loss < 1e-16, "{}", report.final_loss);
     let got = constants(&report.expr);
     assert!((got[0] * got[1] - 12.0).abs() < 1e-7, "{got:?}");
@@ -376,11 +381,8 @@ fn minimum_norm_balances_a_product_of_two_constants() {
 fn minimum_norm_works_with_each_method_precision_and_scale() {
     let batch = batch_with_targets_of("a[Yes: 1, No: 2, Maybe: 6] + 10");
     let n = parse("a[Yes: 0, No: 0, Maybe: 0] + 1");
-    let single = FitOptions {
-        precision: Precision::Single,
-        ..minimum_norm()
-    };
-    let report = fit_constants(&n, &batch, &single).unwrap();
+    let single = BatchTrace::<f32>::collect_as(&n, &batch);
+    let report = fit_constants(&single, &minimum_norm()).unwrap();
     assert_constants(&report, &[-2.0, -1.0, 3.0, 13.0], 1e-3);
 
     let descent = FitOptions {
@@ -388,7 +390,7 @@ fn minimum_norm_works_with_each_method_precision_and_scale() {
         max_iterations: 2000,
         ..minimum_norm()
     };
-    let report = fit_constants(&n, &batch, &descent).unwrap();
+    let report = fit_constants(&BatchTrace::collect(&n, &batch), &descent).unwrap();
     assert_constants(&report, &[-2.0, -1.0, 3.0, 13.0], 1e-4);
 
     // The offset is a logarithmic parameter. The entries still get a mean
@@ -406,7 +408,7 @@ fn minimum_norm_works_with_each_method_precision_and_scale() {
         ),
         ..minimum_norm()
     };
-    let report = fit_constants(&n, &batch, &log).unwrap();
+    let report = fit_constants(&BatchTrace::collect(&n, &batch), &log).unwrap();
     assert!(report.final_loss < 1e-12, "{}", report.final_loss);
     assert_constants(&report, &[-2.0, -1.0, 3.0, 13.0], 1e-4);
 }
@@ -420,8 +422,8 @@ fn minimum_norm_does_not_increase_the_loss_of_a_fit_with_residuals() {
         .collect();
     let batch = batch.with_targets(targets).unwrap();
     let n = parse("a[Yes: 0, No: 0, Maybe: 0] + b[On: 0, Off: 0] * x + 0");
-    let free = fit_constants(&n, &batch, &FitOptions::default()).unwrap();
-    let selected = fit_constants(&n, &batch, &minimum_norm()).unwrap();
+    let free = fit_constants(&BatchTrace::collect(&n, &batch), &FitOptions::default()).unwrap();
+    let selected = fit_constants(&BatchTrace::collect(&n, &batch), &minimum_norm()).unwrap();
     assert!(selected.final_loss <= free.final_loss * (1.0 + 1e-9));
     let got = constants(&selected.expr);
     // The last steps of the fit change the entries by a small amount.
@@ -433,7 +435,7 @@ fn negative_entry_in_the_text_is_an_entry() {
     // The text `-3` is the negation of the constant 3.
     let batch = batch_with_targets_of("a[Yes: 1, No: 2, Maybe: 6] + 10");
     let n = parse("a[Yes: 50, No: -3, Maybe: 8] + 100");
-    let report = fit_constants(&n, &batch, &minimum_norm()).unwrap();
+    let report = fit_constants(&BatchTrace::collect(&n, &batch), &minimum_norm()).unwrap();
     // The second constant is the operand of the negation, so the entry
     // for `No` is -1.
     assert_constants(&report, &[-2.0, 1.0, 3.0, 13.0], 1e-9);

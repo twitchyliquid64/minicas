@@ -2,7 +2,7 @@
 use minicas_core::ast::Node;
 use minicas_stats::{
     Batch, BatchTrace, ExprStats, FitOptions, Gauge, Loss, RedundancyOptions, fit_constants,
-    redundant_directions,
+    redundant_directions, resample_weights, tune_thresholds,
 };
 
 fn parse(s: &str) -> Node {
@@ -55,11 +55,33 @@ fn directions_of_the_trace_are_the_directions_of_the_fit() {
         gauge: Gauge::MinimumNorm,
         ..FitOptions::default()
     };
-    let report = fit_constants(&n, &batch, &options).unwrap();
+    let report = fit_constants(&BatchTrace::collect(&n, &batch), &options).unwrap();
     assert_eq!(report.expr, n);
     let trace = BatchTrace::collect(&n, &batch);
     assert_eq!(
         redundant_directions(&trace, &RedundancyOptions::default()),
         Ok(report.redundant)
     );
+}
+
+#[test]
+fn single_precision_trace_serves_each_function() {
+    let n = parse("{2 * x + 0 if x < 0; otherwise 10}");
+    let batch = xs(&[-2.0, -1.0, 1.0, 2.0])
+        .with_targets(vec![-6.0, -3.0, -3.0, 10.0])
+        .unwrap();
+    let trace = BatchTrace::<f32>::collect_as(&n, &batch);
+    assert_eq!(trace.residuals().nth(2), Some(Some(-13.0f32)));
+    assert_eq!(resample_weights(&trace, 0.0), vec![0.5, 0.25, 3.25, 0.0]);
+    assert_eq!(
+        redundant_directions(&trace, &RedundancyOptions::default()),
+        Ok(vec![])
+    );
+    let tuned = tune_thresholds(&trace, Loss::SquaredError).unwrap();
+    assert_eq!(
+        tuned[0].apply(&n),
+        Some(parse("{2 * x + 0 if x < 1.5; otherwise 10}"))
+    );
+    let report = fit_constants(&trace, &FitOptions::default()).unwrap();
+    assert!(report.final_loss < report.initial_loss);
 }

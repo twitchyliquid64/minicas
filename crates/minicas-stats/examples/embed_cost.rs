@@ -9,7 +9,7 @@
 
 use minicas_core::EnumTy;
 use minicas_core::ast::Node;
-use minicas_stats::{Batch, FitOptions, Program, fit_constants};
+use minicas_stats::{Batch, BatchTrace, FitOptions, Program, fit_constants};
 use std::time::Instant;
 
 /// The number of samples in the batch.
@@ -95,8 +95,11 @@ fn main() {
         .expect("the columns have one value for each sample");
 
         let start = Instant::now();
-        let report = fit_constants(&embedding, &embedding_batch, &FitOptions::default())
-            .expect("the batch has targets and the expression has constants");
+        let report = fit_constants(
+            &BatchTrace::collect(&embedding, &embedding_batch),
+            &FitOptions::default(),
+        )
+        .expect("the batch has targets and the expression has constants");
         let fit_ms = start.elapsed().as_secs_f64() * 1e3;
         assert!(report.final_loss < 1e-12);
 

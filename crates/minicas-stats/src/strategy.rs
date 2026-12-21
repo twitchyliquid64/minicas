@@ -2,6 +2,7 @@
 use crate::batch::Batch;
 use crate::eval::Evaluator;
 use crate::fit::fittable;
+use crate::float::Float;
 use crate::moments::Moments;
 use crate::program::{ErrorKind, Op, Program};
 use crate::stats::{Distinct, ExprStats, Loss, NodeStats};
@@ -349,12 +350,16 @@ pub fn prune(expr: &Node, stats: &ExprStats) -> Result<Vec<Proposal>, StrategyEr
 /// Returns the mean loss of the program over the samples of the evaluator,
 /// and the number of samples that have a residual. The mean is infinite
 /// if no sample has a residual.
-fn mean_loss(evaluator: &mut Evaluator<'_, f64>, constants: &[f64], loss: Loss) -> (f64, usize) {
+fn mean_loss<F: Float>(
+    evaluator: &mut Evaluator<'_, F>,
+    constants: &[F],
+    loss: Loss,
+) -> (f64, usize) {
     let losses: Moments = (0..evaluator.sample_count())
         // A sample for which the expression has no real value has no
         // residual. The caller compares the count of residuals.
         .filter_map(|row| evaluator.forward(row, constants)?.residual())
-        .map(|residual| loss.value(residual))
+        .map(|residual| loss.value(residual.to_f64()))
         .collect();
     (
         losses.mean().unwrap_or(f64::INFINITY),
@@ -366,26 +371,26 @@ fn mean_loss(evaluator: &mut Evaluator<'_, f64>, constants: &[f64], loss: Loss) 
 /// comparison.
 const THRESHOLD_CANDIDATES: usize = 32;
 
-/// Returns the shift of the constant at `position` with the smallest mean
-/// loss, and the decrease of the mean loss. Returns `None` if no shift
+/// Returns the shift of one constant with the smallest mean loss, and the decrease of the mean loss. Returns `None` if no shift
 /// decreases the loss and keeps the number of residuals.
 ///
 /// `constants` holds the value of each constant of the program of the
-/// evaluator. `base` is the mean loss and the number of residuals with no
-/// shift.
-fn best_shift(
-    evaluator: &mut Evaluator<'_, f64>,
-    mut constants: Vec<f64>,
-    position: usize,
+/// evaluator. `constant` is the position of the constant that changes, and
+/// its value with no shift. `base` is the mean loss and the number of
+/// residuals with no shift.
+fn best_shift<F: Float>(
+    evaluator: &mut Evaluator<'_, F>,
+    mut constants: Vec<F>,
+    constant: (usize, f64),
     loss: Loss,
     shifts: impl IntoIterator<Item = f64>,
     base: (f64, usize),
 ) -> Option<(f64, f64)> {
-    let value = constants[position];
+    let (position, value) = constant;
     shifts
         .into_iter()
         .filter_map(|shift| {
-            constants[position] = value + shift;
+            constants[position] = F::from_f64(value + shift);
             let (candidate_loss, count) = mean_loss(evaluator, &constants, loss);
             (count == base.1 && candidate_loss < base.0).then_some((shift, base.0 - candidate_loss))
         })
@@ -405,9 +410,9 @@ fn constant_position(program: &Program, id: NodeId) -> Option<usize> {
 /// comparisons of the trace. `evaluator` is an evaluator of the program of
 /// the trace for the batch of the trace. `base` is the mean loss of the
 /// expression and the number of residuals.
-fn tune_threshold(
-    trace: &BatchTrace<'_>,
-    evaluator: &mut Evaluator<'_, f64>,
+fn tune_threshold<F: Float>(
+    trace: &BatchTrace<'_, F>,
+    evaluator: &mut Evaluator<'_, F>,
     loss: Loss,
     column: usize,
     base: (f64, usize),
@@ -418,7 +423,10 @@ fn tune_threshold(
     let rhs = index.node(expr, rhs_id)?;
     let path = index.path(rhs_id)?;
     // The margin of each sample that evaluates the comparison.
-    let mut margins: Vec<f64> = trace.rows().filter_map(|row| row.margins[column]).collect();
+    let mut margins: Vec<f64> = trace
+        .rows()
+        .filter_map(|row| row.margins[column].map(F::to_f64))
+        .collect();
     margins.sort_by(f64::total_cmp);
     margins.dedup();
     // A shift between two adjacent margins changes the result of the
@@ -445,8 +453,8 @@ fn tune_threshold(
     let (shift, gain) = match constant_position(program, rhs_id) {
         Some(position) => best_shift(
             evaluator,
-            trace.constants().to_vec(),
-            position,
+            trace.constants().iter().map(|c| F::from_f64(*c)).collect(),
+            (position, trace.constants()[position]),
             loss,
             shifts,
             base,
@@ -458,9 +466,10 @@ fn tune_threshold(
             let position =
                 constant_position(&program, program.index().id_at(path.iter().chain([1]))?)?;
             best_shift(
-                &mut program.evaluator(trace.batch()),
+                &mut program.evaluator::<F>(trace.batch()),
                 program.constants(&with_sum).ok()?,
-                position,
+                // The new constant is zero.
+                (position, 0.0),
                 loss,
                 shifts,
                 base,
@@ -492,8 +501,8 @@ fn tune_threshold(
 /// and evaluates the expression over the batch for each. It tries at most
 /// 32 shifts for one comparison. The margins and the loss with no shift
 /// come from the trace. The gain of a proposal is the measured
-/// decrease of the mean loss, not a prediction. The evaluation uses `f64`
-/// floats, not exact arithmetic.
+/// decrease of the mean loss, not a prediction. The evaluation uses the
+/// float type of the trace, not exact arithmetic.
 ///
 /// The proposals are alternatives. Each gain is for that proposal alone.
 ///
@@ -517,7 +526,10 @@ fn tune_threshold(
 ///     Some("{0 if x < 2.5; otherwise 10}".parse().unwrap())
 /// );
 /// ```
-pub fn tune_thresholds(trace: &BatchTrace<'_>, loss: Loss) -> Result<Vec<Proposal>, StrategyError> {
+pub fn tune_thresholds<F: Float>(
+    trace: &BatchTrace<'_, F>,
+    loss: Loss,
+) -> Result<Vec<Proposal>, StrategyError> {
     if trace.batch().targets().is_none() {
         return Err(StrategyError::NoTargets);
     }
@@ -526,7 +538,7 @@ pub fn tune_thresholds(trace: &BatchTrace<'_>, loss: Loss) -> Result<Vec<Proposa
         trace.mean_loss(loss).unwrap_or(f64::INFINITY),
         trace.residual_count(),
     );
-    let mut evaluator = program.evaluator::<f64>(trace.batch());
+    let mut evaluator = program.evaluator::<F>(trace.batch());
     let mut proposals: Vec<Proposal> = trace
         .comparisons()
         .iter()
@@ -892,7 +904,7 @@ pub fn log_space_candidates(expr: &Node, stats: &ExprStats) -> Result<Vec<NodeId
 /// let trace = BatchTrace::collect(&n, &batch);
 /// assert_eq!(resample_weights(&trace, 1.0), vec![0.0, 0.0, 3.0]);
 /// ```
-pub fn resample_weights(trace: &BatchTrace<'_>, boundary_weight: f64) -> Vec<f64> {
+pub fn resample_weights<F: Float>(trace: &BatchTrace<'_, F>, boundary_weight: f64) -> Vec<f64> {
     // The absolute residual and the smallest absolute margin of each
     // sample.
     let samples: Vec<(Option<f64>, Option<f64>)> = trace
@@ -902,9 +914,9 @@ pub fn resample_weights(trace: &BatchTrace<'_>, boundary_weight: f64) -> Vec<f64
                 .margins
                 .iter()
                 .flatten()
-                .map(|margin| margin.abs())
+                .map(|margin| margin.to_f64().abs())
                 .min_by(f64::total_cmp);
-            (row.residual.map(f64::abs), margin)
+            (row.residual.map(|residual| residual.to_f64().abs()), margin)
         })
         .collect();
     let mean = |values: Moments| values.mean().filter(|m| *m > 0.0);

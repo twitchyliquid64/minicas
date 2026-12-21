@@ -64,14 +64,14 @@
 //!
 //! ```
 //! use minicas::prelude::*;
-//! use minicas::stats::{Batch, FitOptions, fit_constants};
+//! use minicas::stats::{BatchTrace, Batch, FitOptions, fit_constants};
 //!
 //! let n: Node = "1 * x + 0".parse().unwrap();
 //! let batch = Batch::new([("x", vec![0.0, 1.0, 2.0, 3.0])])
 //!     .unwrap()
 //!     .with_targets(vec![1.0, 3.0, 5.0, 7.0])
 //!     .unwrap();
-//! let report = fit_constants(&n, &batch, &FitOptions::default()).unwrap();
+//! let report = fit_constants(&BatchTrace::collect(&n, &batch), &FitOptions::default()).unwrap();
 //! assert_eq!(report.expr, "2 * x + 1".parse().unwrap());
 //! ```
 

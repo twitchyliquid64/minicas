@@ -229,16 +229,18 @@ errors, the selected branches and the gradient of the loss against the
 targets. The functions of `minicas::stats` use the statistics to change the
 expression. `PLAN_STATS.md` describes the design.
 
-`ExprStats::collect` uses exact arithmetic. `fit_constants` and
-`tune_thresholds` evaluate the batch many times, so they use floats. A
+`ExprStats::collect` uses exact arithmetic. `fit_constants`,
+`tune_thresholds`, `resample_weights` and `redundant_directions` use
+floats. Each of them reads a `BatchTrace`: one evaluation of the batch,
+which the functions share. `BatchTrace::collect` evaluates with `f64`, and
+`BatchTrace::collect_as` with `f64` or `f32`.
+
+`fit_constants` and `tune_thresholds` also evaluate the batch many times
+with different constants. A
 `Program` holds the structure of an expression without the values of its
 constants, and its `Evaluator` evaluates each sample with `f64` or `f32`
 floats. Use these types for a loop of your own that changes only the
 constants.
-
-`BatchTrace::collect` evaluates the batch one time with floats.
-`tune_thresholds`, `resample_weights` and `redundant_directions` read the
-trace, so they share that evaluation.
 
 ```rust
 use minicas::prelude::*;
@@ -261,17 +263,17 @@ let n = prune(&n, &stats).unwrap()[0].apply(&n).unwrap();
 assert_eq!(n, "{1 * x + 0 if x < 0; otherwise 1 * x + 0}".parse().unwrap());
 
 // Fit the constants with the gradients.
-let fitted = fit_constants(&n, &batch, &FitOptions::default()).unwrap();
+let fitted = fit_constants(&BatchTrace::collect(&n, &batch), &FitOptions::default()).unwrap();
 assert!(fitted.final_loss < fitted.initial_loss);
 
 // A comparison has no gradient. Move the threshold with a search over the
-// batch, and fit the constants again.
+// batch, and fit the constants again. The weights for the next batch come
+// from the same trace.
 let n = fitted.expr;
 let trace = BatchTrace::collect(&n, &batch);
-// The weights for the next batch come from the same trace.
 assert_eq!(resample_weights(&trace, 1.0).len(), 21);
 let n = tune_thresholds(&trace, Loss::SquaredError).unwrap()[0].apply(&n).unwrap();
-let refitted = fit_constants(&n, &batch, &FitOptions::default()).unwrap();
+let refitted = fit_constants(&BatchTrace::collect(&n, &batch), &FitOptions::default()).unwrap();
 assert!(refitted.final_loss < fitted.final_loss);
 ```
 
@@ -282,7 +284,7 @@ selector:
 ```rust
 use minicas::core::EnumTy;
 use minicas::prelude::*;
-use minicas::stats::{Batch, FitOptions, fit_constants};
+use minicas::stats::{BatchTrace, Batch, FitOptions, fit_constants};
 
 let n: Node = "a[Yes: 0, No: 0] * x".parse().unwrap();
 let answer = EnumTy::new(["Yes", "No"]).unwrap();
@@ -293,7 +295,7 @@ let batch = Batch::new([("x", vec![1.0, 2.0, 3.0, 4.0])])
     .unwrap()
     .with_targets(vec![2.0, 6.0, 6.0, 12.0])
     .unwrap();
-let fitted = fit_constants(&n, &batch, &FitOptions::default()).unwrap();
+let fitted = fit_constants(&BatchTrace::collect(&n, &batch), &FitOptions::default()).unwrap();
 assert_eq!(fitted.expr, "a[Yes: 2, No: 3] * x".parse().unwrap());
 ```
 
@@ -307,7 +309,7 @@ constants: the entries of an embedding plus a constant have a mean of zero.
 ```rust
 use minicas::core::EnumTy;
 use minicas::prelude::*;
-use minicas::stats::{Batch, FitOptions, Gauge, Program, fit_constants};
+use minicas::stats::{BatchTrace, Batch, FitOptions, Gauge, Program, fit_constants};
 
 let n: Node = "a[Yes: 0, No: 0] + 0".parse().unwrap();
 let answer = EnumTy::new(["Yes", "No"]).unwrap();
@@ -318,7 +320,7 @@ let batch = Batch::new([("x", vec![0.0, 0.0])])
     .with_targets(vec![11.0, 12.0])
     .unwrap();
 let options = FitOptions { gauge: Gauge::MinimumNorm, ..FitOptions::default() };
-let fitted = fit_constants(&n, &batch, &options).unwrap();
+let fitted = fit_constants(&BatchTrace::collect(&n, &batch), &options).unwrap();
 // The fitted constants are floats: the entries -0.5 and 0.5, and 11.5.
 let constants: Vec<f64> = Program::new(&fitted.expr).constants(&fitted.expr).unwrap();
 let expected = [-0.5, 0.5, 11.5];

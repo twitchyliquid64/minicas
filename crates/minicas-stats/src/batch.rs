@@ -148,7 +148,7 @@ impl Column {
 ///
 /// ```
 /// # use minicas_core::{EnumTy, ast::Node};
-/// # use minicas_stats::{Batch, FitOptions, fit_constants};
+/// # use minicas_stats::{BatchTrace, Batch, FitOptions, fit_constants};
 /// let n: Node = "a[Yes: 0, No: 0] * x".parse().unwrap();
 /// let answer = EnumTy::new(["Yes", "No"]).unwrap();
 /// let (yes, no) = (answer.variant("Yes").unwrap(), answer.variant("No").unwrap());
@@ -159,7 +159,7 @@ impl Column {
 ///     .with_targets(vec![2.0, 6.0, 6.0, 12.0])
 ///     .unwrap();
 /// // The fit learns one entry for each variant.
-/// let report = fit_constants(&n, &batch, &FitOptions::default()).unwrap();
+/// let report = fit_constants(&BatchTrace::collect(&n, &batch), &FitOptions::default()).unwrap();
 /// assert_eq!(report.expr, "a[Yes: 2, No: 3] * x".parse().unwrap());
 /// ```
 #[derive(Debug, Clone, PartialEq)]

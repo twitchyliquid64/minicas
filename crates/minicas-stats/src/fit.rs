@@ -119,28 +119,6 @@ impl Parameters {
     }
 }
 
-/// The float type that [fit_constants] evaluates the expression with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum Precision {
-    /// `f64`. It gives the smallest rounding error.
-    #[default]
-    Double,
-    /// `f32`. The fit stops at a larger loss, because a step that is
-    /// smaller than the rounding error does not change the loss.
-    Single,
-}
-
-impl Precision {
-    /// Returns the relative rounding error of one operation with the float
-    /// type.
-    fn epsilon(self) -> f64 {
-        match self {
-            Self::Double => f64::EPSILON,
-            Self::Single => f64::from(f32::EPSILON),
-        }
-    }
-}
-
 /// What [fit_constants] does if more than one set of constants gives the
 /// same values. See [redundant_directions](crate::redundant_directions).
 ///
@@ -150,7 +128,7 @@ impl Precision {
 ///
 /// ```
 /// # use minicas_core::{EnumTy, ast::Node};
-/// # use minicas_stats::{Batch, FitOptions, Gauge, Program, fit_constants};
+/// # use minicas_stats::{BatchTrace, Batch, FitOptions, Gauge, Program, fit_constants};
 /// let answer = EnumTy::new(["Yes", "No"]).unwrap();
 /// let batch = Batch::new([("x", vec![0.0, 0.0])])
 ///     .unwrap()
@@ -164,7 +142,7 @@ impl Precision {
 /// // the constant 11.5.
 /// for start in ["a[Yes: 0, No: 0] + 0", "a[Yes: 7, No: 5] + 3"] {
 ///     let start: Node = start.parse().unwrap();
-///     let report = fit_constants(&start, &batch, &options).unwrap();
+///     let report = fit_constants(&BatchTrace::collect(&start, &batch), &options).unwrap();
 ///     let constants: Vec<f64> = Program::new(&report.expr).constants(&report.expr).unwrap();
 ///     let expected = [-0.5, 0.5, 11.5];
 ///     assert!(constants.iter().zip(expected).all(|(c, e)| (c - e).abs() < 1e-9));
@@ -196,13 +174,13 @@ pub enum Gauge {
 /// The settings of [fit_constants].
 ///
 /// ```
-/// # use minicas_stats::{FitOptions, Method, Precision};
+/// # use minicas_stats::{FitOptions, Gauge, Method};
 /// let options = FitOptions {
 ///     method: Method::GradientDescent { rate: 0.1 },
 ///     max_iterations: 200,
 ///     ..FitOptions::default()
 /// };
-/// assert_eq!(options.precision, Precision::Double);
+/// assert_eq!(options.gauge, Gauge::Free);
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct FitOptions {
@@ -210,9 +188,6 @@ pub struct FitOptions {
     pub method: Method,
     /// The constants that the fit can change.
     pub parameters: Parameters,
-    /// The float type of the evaluation. The default is
-    /// [Precision::Double].
-    pub precision: Precision,
     /// The largest number of iterations. The default is 50.
     pub max_iterations: usize,
     /// The fit stops when an iteration decreases the loss by less than
@@ -228,7 +203,6 @@ impl Default for FitOptions {
         Self {
             method: Method::LevenbergMarquardt,
             parameters: Parameters::Constants,
-            precision: Precision::Double,
             max_iterations: 50,
             tolerance: 1e-12,
             gauge: Gauge::Free,
@@ -679,9 +653,9 @@ pub(crate) fn slots(
 
 /// Returns the sums of the trace for the parameters in `slots`, which
 /// [slots] returns for the program of the trace. The sums are equal to
-/// the sums of [Model::evaluate] with `f64` floats and the constants of
-/// the expression of the trace.
-pub(crate) fn evaluation_of(trace: &BatchTrace<'_>, slots: &[Slot]) -> Evaluation {
+/// the sums of [Model::evaluate] with the float type of the trace and the
+/// constants of the expression of the trace.
+pub(crate) fn evaluation_of<F: Float>(trace: &BatchTrace<'_, F>, slots: &[Slot]) -> Evaluation {
     let constants = trace.constants();
     // For each constant of the program, the position of its parameter in
     // `slots`, or `None` if the constant is not a parameter.
@@ -697,7 +671,7 @@ pub(crate) fn evaluation_of(trace: &BatchTrace<'_>, slots: &[Slot]) -> Evaluatio
     trace
         .rows()
         .fold(Evaluation::empty(slots.len()), |mut sums, sample| {
-            let Some(root) = sample.root else {
+            let Some(root) = sample.root.map(F::to_f64) else {
                 return sums;
             };
             // For a logarithmic parameter p with c = e^p, the derivative
@@ -707,27 +681,28 @@ pub(crate) fn evaluation_of(trace: &BatchTrace<'_>, slots: &[Slot]) -> Evaluatio
             row.extend(sample.derivatives.iter().filter_map(|(constant, s)| {
                 let position = slot_of_constant[*constant]?;
                 let derivative = match slots[position].scale {
-                    Scale::Linear => *s,
-                    Scale::Log => s * constants[*constant],
+                    Scale::Linear => s.to_f64(),
+                    Scale::Log => s.to_f64() * constants[*constant],
                 };
                 (derivative != 0.0).then_some((position, derivative))
             }));
-            sums.add(root, sample.residual.unwrap_or(0.0), &row);
+            sums.add(root, sample.residual.map_or(0.0, F::to_f64), &row);
             sums
         })
 }
 
-/// Changes the constants of the expression to decrease the mean squared
-/// error between the expression and the targets of the batch.
+/// Changes the constants of the expression of the trace to decrease the
+/// mean squared error between the expression and the targets of the batch.
 ///
 /// The loss is the mean of half of the square of the residual, over the
 /// samples for which the expression has a real value. The fit does not
 /// accept constants that give a value to fewer samples.
 ///
-/// The fit evaluates the expression with floats of the type that
-/// [FitOptions::precision] selects, not with exact arithmetic. It builds
-/// one [Program] and evaluates it with different constants in each
-/// iteration. The new constants are the exact rational values of floats.
+/// The fit evaluates the expression with the float type of the trace, not
+/// with exact arithmetic. With `f32`, the fit stops at a larger loss,
+/// because a step that is smaller than the rounding error does not change
+/// the loss. The first evaluation comes from the trace. Each iteration
+/// evaluates the program of the trace with different constants. The new constants are the exact rational values of floats.
 /// A constant that is not a parameter keeps its exact value.
 ///
 /// The entries of an embedding are constants, so the fit learns one value
@@ -748,39 +723,28 @@ pub(crate) fn evaluation_of(trace: &BatchTrace<'_>, slots: &[Slot]) -> Evaluatio
 ///
 /// ```
 /// # use minicas_core::ast::Node;
-/// # use minicas_stats::{Batch, FitOptions, fit_constants};
+/// # use minicas_stats::{BatchTrace, Batch, FitOptions, fit_constants};
 /// let n: Node = "1 * x + 0".parse().unwrap();
 /// let batch = Batch::new([("x", vec![0.0, 1.0, 2.0, 3.0])])
 ///     .unwrap()
 ///     .with_targets(vec![1.0, 3.0, 5.0, 7.0])
 ///     .unwrap();
-/// let report = fit_constants(&n, &batch, &FitOptions::default()).unwrap();
+/// let report = fit_constants(&BatchTrace::collect(&n, &batch), &FitOptions::default()).unwrap();
 /// assert!(report.final_loss < 1e-20);
 /// assert_eq!(report.expr, "2 * x + 1".parse().unwrap());
 /// ```
-pub fn fit_constants(
-    expr: &Node,
-    batch: &Batch,
+pub fn fit_constants<F: Float>(
+    trace: &BatchTrace<'_, F>,
     options: &FitOptions,
 ) -> Result<FitReport, FitError> {
-    match options.precision {
-        Precision::Double => fit::<f64>(expr, batch, options),
-        Precision::Single => fit::<f32>(expr, batch, options),
-    }
-}
-
-/// Fits the constants with floats of the type `F`. See [fit_constants].
-fn fit<F: Float>(expr: &Node, batch: &Batch, options: &FitOptions) -> Result<FitReport, FitError> {
+    let (expr, batch, program) = (trace.expr(), trace.batch(), trace.program());
     if batch.targets().is_none() {
         return Err(FitError::NoTargets);
     }
-    let program = Program::new(expr);
-    let constants: Vec<f64> = program
-        .constants(expr)
-        .expect("the program is the program of the expression");
-    let mut model = Model::<F>::new(&program, batch, &constants, &options.parameters)?;
+    let constants = trace.constants().to_vec();
+    let mut model = Model::<F>::new(program, batch, &constants, &options.parameters)?;
 
-    let initial = model.evaluate(&constants);
+    let initial = evaluation_of(trace, &model.slots);
     if initial.count == 0 {
         return Err(FitError::NoResiduals);
     }
@@ -792,7 +756,7 @@ fn fit<F: Float>(expr: &Node, batch: &Batch, options: &FitOptions) -> Result<Fit
         Gauge::MinimumNorm => {
             let (next, moved) = select_minimum_norm(&mut model, options, current);
             current = next;
-            let directions = null_directions(&current.1.jtj, redundancy_tolerance(options));
+            let directions = null_directions(&current.1.jtj, redundancy_tolerance::<F>());
             let ids = || model.slots.iter().map(|slot| slot.id);
             (moved, directions.iter().map(|d| d.report(ids())).collect())
         }
@@ -815,7 +779,7 @@ fn fit<F: Float>(expr: &Node, batch: &Batch, options: &FitOptions) -> Result<Fit
         expr: if iterations == 0 {
             expr.clone()
         } else {
-            model.write(&program, expr, &constants)
+            model.write(program, expr, &constants)
         },
         initial_loss,
         final_loss: evaluation.loss(),
@@ -839,10 +803,11 @@ const GAUGE_HALVINGS: i32 = 4;
 
 /// Returns the largest curvature of a redundant direction for the fit. An
 /// evaluation with `f32` floats has a larger rounding error in `J^T J`.
-fn redundancy_tolerance(options: &FitOptions) -> f64 {
-    match options.precision {
-        Precision::Double => 1e-9,
-        Precision::Single => 1e-5,
+fn redundancy_tolerance<F: Float>() -> f64 {
+    if F::EPSILON > f64::EPSILON {
+        1e-5
+    } else {
+        1e-9
     }
 }
 
@@ -863,7 +828,7 @@ fn select_minimum_norm<F: Float>(
     let mut changes = 0;
     for _ in 0..GAUGE_ROUNDS {
         let (constants, evaluation) = &current;
-        let directions = null_directions(&evaluation.jtj, redundancy_tolerance(options));
+        let directions = null_directions(&evaluation.jtj, redundancy_tolerance::<F>());
         let parameters = model.parameters(constants);
         let delta = minimum_norm_step(&directions, &parameters, &model.is_entry);
         let length = |xs: &[f64]| xs.iter().map(|x| x * x).sum::<f64>().sqrt();
@@ -872,8 +837,7 @@ fn select_minimum_norm<F: Float>(
         }
         // The rounding error of the mean loss: each residual has an error
         // of some units in the last place of its target.
-        let rounding = (16.0 * options.precision.epsilon()).powi(2)
-            * evaluation.sum_of_squared_targets
+        let rounding = (16.0 * F::EPSILON).powi(2) * evaluation.sum_of_squared_targets
             / evaluation.count as f64;
         let limit = evaluation.loss() * (1.0 + 1e-9) + rounding;
         let size = model.sizes(constants);
@@ -1001,8 +965,11 @@ mod tests {
     #[test]
     fn levenberg_marquardt_fits_a_linear_model_exactly() {
         let n: Node = "1 * x + 0".parse().unwrap();
-        let report =
-            fit_constants(&n, &batch(&XS, |x| -3.0 * x + 0.5), &FitOptions::default()).unwrap();
+        let report = fit_constants(
+            &BatchTrace::collect(&n, &batch(&XS, |x| -3.0 * x + 0.5)),
+            &FitOptions::default(),
+        )
+        .unwrap();
         assert!(report.final_loss < 1e-20);
         assert!(close(constant_at(&report.expr, &[0, 0]), -3.0));
         assert!(close(constant_at(&report.expr, &[1]), 0.5));
@@ -1013,8 +980,11 @@ mod tests {
     fn levenberg_marquardt_fits_a_non_linear_model() {
         // The target is 4 / (x + 5).
         let n: Node = "1 / (x + 4)".parse().unwrap();
-        let report =
-            fit_constants(&n, &batch(&XS, |x| 4.0 / (x + 5.0)), &FitOptions::default()).unwrap();
+        let report = fit_constants(
+            &BatchTrace::collect(&n, &batch(&XS, |x| 4.0 / (x + 5.0))),
+            &FitOptions::default(),
+        )
+        .unwrap();
         assert!(report.final_loss < 1e-12, "{}", report.final_loss);
         assert!(close(constant_at(&report.expr, &[0]), 4.0));
         assert!(close(constant_at(&report.expr, &[1, 1]), 5.0));
@@ -1028,7 +998,11 @@ mod tests {
             max_iterations: 300,
             ..FitOptions::default()
         };
-        let report = fit_constants(&n, &batch(&XS, |x| 2.0 * x + 1.0), &options).unwrap();
+        let report = fit_constants(
+            &BatchTrace::collect(&n, &batch(&XS, |x| 2.0 * x + 1.0)),
+            &options,
+        )
+        .unwrap();
         assert!(report.final_loss < 1e-6 * report.initial_loss);
         assert!(close(constant_at(&report.expr, &[0, 0]), 2.0));
         assert!(report.iterations > 1);
@@ -1041,7 +1015,11 @@ mod tests {
             method: Method::GradientDescent { rate: 100.0 },
             ..FitOptions::default()
         };
-        let report = fit_constants(&n, &batch(&XS, |x| 2.0 * x + 1.0), &options).unwrap();
+        let report = fit_constants(
+            &BatchTrace::collect(&n, &batch(&XS, |x| 2.0 * x + 1.0)),
+            &options,
+        )
+        .unwrap();
         assert_eq!(report.expr, n);
         assert_eq!(report.iterations, 0);
         assert_eq!(report.final_loss, report.initial_loss);
@@ -1050,8 +1028,11 @@ mod tests {
     #[test]
     fn exponents_are_not_parameters() {
         let n: Node = "1 * pow(x, 2)".parse().unwrap();
-        let report =
-            fit_constants(&n, &batch(&XS, |x| 5.0 * x * x), &FitOptions::default()).unwrap();
+        let report = fit_constants(
+            &BatchTrace::collect(&n, &batch(&XS, |x| 5.0 * x * x)),
+            &FitOptions::default(),
+        )
+        .unwrap();
         assert_eq!(report.expr, "5 * pow(x, 2)".parse().unwrap());
     }
 
@@ -1063,7 +1044,8 @@ mod tests {
             parameters: Parameters::Only(vec![Parameter::linear(index.id_at([1]).unwrap())]),
             ..FitOptions::default()
         };
-        let report = fit_constants(&n, &batch(&XS, |x| x + 7.0), &options).unwrap();
+        let report =
+            fit_constants(&BatchTrace::collect(&n, &batch(&XS, |x| x + 7.0)), &options).unwrap();
         assert_eq!(report.expr, "1 * x + 7".parse().unwrap());
     }
 
@@ -1077,7 +1059,8 @@ mod tests {
             parameters: Parameters::Only(vec![Parameter::log(index.id_at([0]).unwrap())]),
             ..FitOptions::default()
         };
-        let report = fit_constants(&n, &batch(&XS, |x| -x), &options).unwrap();
+        let report =
+            fit_constants(&BatchTrace::collect(&n, &batch(&XS, |x| -x)), &options).unwrap();
         assert!(constant_at(&report.expr, &[0]) > 0.0);
         assert!(report.final_loss < report.initial_loss);
     }
@@ -1090,7 +1073,11 @@ mod tests {
             parameters: Parameters::Only(vec![Parameter::log(index.id_at([0]).unwrap())]),
             ..FitOptions::default()
         };
-        let report = fit_constants(&n, &batch(&XS, |x| 1000.0 * x), &options).unwrap();
+        let report = fit_constants(
+            &BatchTrace::collect(&n, &batch(&XS, |x| 1000.0 * x)),
+            &options,
+        )
+        .unwrap();
         assert!(close(constant_at(&report.expr, &[0]), 1000.0));
     }
 
@@ -1098,7 +1085,11 @@ mod tests {
     fn constant_in_a_branch_uses_only_the_samples_of_the_branch() {
         let n: Node = "{0 if x < 0; otherwise 0 * x}".parse().unwrap();
         let target = |x: f64| if x < 0.0 { -4.0 } else { 3.0 * x };
-        let report = fit_constants(&n, &batch(&XS, target), &FitOptions::default()).unwrap();
+        let report = fit_constants(
+            &BatchTrace::collect(&n, &batch(&XS, target)),
+            &FitOptions::default(),
+        )
+        .unwrap();
         assert!(close(constant_at(&report.expr, &[0]), -4.0));
         assert!(close(constant_at(&report.expr, &[2, 0]), 3.0));
     }
@@ -1115,7 +1106,8 @@ mod tests {
             ]),
             ..FitOptions::default()
         };
-        let report = fit_constants(&n, &batch(&XS, |x| 6.0 * x), &options).unwrap();
+        let report =
+            fit_constants(&BatchTrace::collect(&n, &batch(&XS, |x| 6.0 * x)), &options).unwrap();
         assert!(close(constant_at(&report.expr, &[0, 0]), 6.0));
         assert_eq!(constant_at(&report.expr, &[1, 1]), 100.0);
     }
@@ -1125,14 +1117,20 @@ mod tests {
         let n: Node = "1 * x".parse().unwrap();
         let no_targets = Batch::new([("x", vec![1.0])]).unwrap();
         assert_eq!(
-            fit_constants(&n, &no_targets, &FitOptions::default()),
+            fit_constants(
+                &BatchTrace::collect(&n, &no_targets),
+                &FitOptions::default()
+            ),
             Err(FitError::NoTargets)
         );
 
         let with_targets = batch(&XS, |x| x);
         let no_constants: Node = "x + x".parse().unwrap();
         assert_eq!(
-            fit_constants(&no_constants, &with_targets, &FitOptions::default()),
+            fit_constants(
+                &BatchTrace::collect(&no_constants, &with_targets),
+                &FitOptions::default()
+            ),
             Err(FitError::NoParameters)
         );
 
@@ -1143,7 +1141,7 @@ mod tests {
             ..FitOptions::default()
         };
         assert_eq!(
-            fit_constants(&n, &with_targets, &options),
+            fit_constants(&BatchTrace::collect(&n, &with_targets), &options),
             Err(FitError::NotAConstant(x))
         );
 
@@ -1153,7 +1151,7 @@ mod tests {
             ..FitOptions::default()
         };
         assert_eq!(
-            fit_constants(&n, &with_targets, &twice),
+            fit_constants(&BatchTrace::collect(&n, &with_targets), &twice),
             Err(FitError::DuplicateParameter(one))
         );
 
@@ -1164,13 +1162,16 @@ mod tests {
             ..FitOptions::default()
         };
         assert_eq!(
-            fit_constants(&negative, &with_targets, &log),
+            fit_constants(&BatchTrace::collect(&negative, &with_targets), &log),
             Err(FitError::NotPositive(constant))
         );
 
         let unknown: Node = "1 * z".parse().unwrap();
         assert_eq!(
-            fit_constants(&unknown, &with_targets, &FitOptions::default()),
+            fit_constants(
+                &BatchTrace::collect(&unknown, &with_targets),
+                &FitOptions::default()
+            ),
             Err(FitError::NoResiduals)
         );
     }
@@ -1191,18 +1192,20 @@ mod tests {
             parameters: Parameters::Only(vec![Parameter::linear(index.id_at([0, 0]).unwrap())]),
             ..FitOptions::default()
         };
-        let report = fit_constants(&n, &batch(&XS, |x| 2.0 * x + 1.0 / 3.0), &options).unwrap();
+        let report = fit_constants(
+            &BatchTrace::collect(&n, &batch(&XS, |x| 2.0 * x + 1.0 / 3.0)),
+            &options,
+        )
+        .unwrap();
         assert_eq!(report.expr, folded("2 * x + 1 / 3"));
     }
 
     #[test]
     fn single_precision_fits_to_the_rounding_error_of_f32() {
         let n: Node = "1 / (x + 4)".parse().unwrap();
-        let options = FitOptions {
-            precision: Precision::Single,
-            ..FitOptions::default()
-        };
-        let report = fit_constants(&n, &batch(&XS, |x| 4.0 / (x + 5.0)), &options).unwrap();
+        let batch = batch(&XS, |x| 4.0 / (x + 5.0));
+        let trace = BatchTrace::<f32>::collect_as(&n, &batch);
+        let report = fit_constants(&trace, &FitOptions::default()).unwrap();
         assert!(report.final_loss < 1e-9, "{}", report.final_loss);
         assert!((constant_at(&report.expr, &[0]) - 4.0).abs() < 1e-3);
         assert!((constant_at(&report.expr, &[1, 1]) - 5.0).abs() < 1e-3);
@@ -1212,7 +1215,11 @@ mod tests {
     fn fit_does_not_accept_constants_that_lose_samples() {
         // A step to a constant of zero gives a division by zero.
         let n: Node = "x / 1".parse().unwrap();
-        let report = fit_constants(&n, &batch(&XS, |x| x / 2.0), &FitOptions::default()).unwrap();
+        let report = fit_constants(
+            &BatchTrace::collect(&n, &batch(&XS, |x| x / 2.0)),
+            &FitOptions::default(),
+        )
+        .unwrap();
         assert!(close(constant_at(&report.expr, &[1]), 2.0));
     }
 }

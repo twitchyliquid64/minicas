@@ -47,11 +47,12 @@
 //! statistics are floats.
 //!
 //! [fit_constants], [tune_thresholds], [resample_weights] and
-//! [redundant_directions] evaluate with floats. [BatchTrace::collect]
-//! evaluates the batch one time with floats, and [tune_thresholds],
-//! [resample_weights] and [redundant_directions] read that trace, so they
-//! share one evaluation. [fit_constants] and [tune_thresholds] evaluate
-//! the batch many times with different constants. They use a
+//! [redundant_directions] use floats. Each of them reads a [BatchTrace]:
+//! one evaluation of the batch with floats, which the functions share.
+//! [BatchTrace::collect] evaluates with `f64`, and
+//! [BatchTrace::collect_as] with the float type that the caller selects.
+//! [fit_constants] and [tune_thresholds] also evaluate the batch many
+//! times with different constants. They use a
 //! [Program]: the structure of an expression without the values of its
 //! constants. A [Program] is built one time, and its [Evaluator] evaluates
 //! each sample with the constants that the caller gives. The same types
@@ -103,8 +104,8 @@ mod trace;
 pub use trace::BatchTrace;
 mod fit;
 pub use fit::{
-    FitError, FitOptions, FitReport, Gauge, Method, Parameter, Parameters, Precision, Scale,
-    fit_constants, fittable_constants,
+    FitError, FitOptions, FitReport, Gauge, Method, Parameter, Parameters, Scale, fit_constants,
+    fittable_constants,
 };
 mod redundancy;
 pub use redundancy::{RedundancyOptions, RedundantDirection, redundant_directions};

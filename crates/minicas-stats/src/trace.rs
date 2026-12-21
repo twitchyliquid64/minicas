@@ -1,5 +1,6 @@
 //! The float evaluation of an expression for each sample of a batch.
 use crate::batch::Batch;
+use crate::float::Float;
 use crate::moments::Moments;
 use crate::program::{Op, Program};
 use crate::stats::Loss;
@@ -7,11 +8,11 @@ use minicas_core::ast::{BinaryOp, Node, NodeId};
 
 /// The results of one sample that a [BatchTrace] keeps.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Sample {
+struct Sample<F> {
     /// The value of the root, or `None` if the root has no real value.
-    root: Option<f64>,
+    root: Option<F>,
     /// The target minus the value of the root.
-    residual: Option<f64>,
+    residual: Option<F>,
     /// The end of the derivatives of the sample in
     /// [BatchTrace::derivatives]. They start at the end of the sample
     /// before.
@@ -20,30 +21,33 @@ struct Sample {
 
 /// The results of one sample of a [BatchTrace].
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Row<'a> {
+pub(crate) struct Row<'a, F> {
     /// The value of the root, or `None` if the root has no real value.
-    pub(crate) root: Option<f64>,
+    pub(crate) root: Option<F>,
     /// The target minus the value of the root.
-    pub(crate) residual: Option<f64>,
+    pub(crate) residual: Option<F>,
     /// The margin of each comparison in [BatchTrace::comparisons]: the
     /// left operand minus the right operand. `None` for a comparison that
     /// the sample does not evaluate.
-    pub(crate) margins: &'a [Option<f64>],
+    pub(crate) margins: &'a [Option<F>],
     /// The position of each constant that has an effect on the sample in
     /// the constants of the program, and the derivative of the root with
     /// respect to it.
-    pub(crate) derivatives: &'a [(usize, f64)],
+    pub(crate) derivatives: &'a [(usize, F)],
 }
 
 /// The float evaluation of an expression for each sample of a batch: the
 /// residual, the margin of each comparison, and the derivative of the root
 /// with respect to each constant.
 ///
-/// [BatchTrace::collect] evaluates the batch one time with `f64` floats.
+/// [BatchTrace::collect] evaluates the batch one time with `f64` floats,
+/// and [BatchTrace::collect_as] with the float type `F`.
+/// [fit_constants](crate::fit_constants),
 /// [resample_weights](crate::resample_weights),
 /// [tune_thresholds](crate::tune_thresholds) and
 /// [redundant_directions](crate::redundant_directions) read the trace, so
-/// they share that evaluation. The trace is for the constants of the
+/// they share that evaluation. A function that evaluates the batch again
+/// uses the float type of the trace. The trace is for the constants of the
 /// expression. Collect a new trace after the expression changes.
 ///
 /// The trace is the float counterpart of
@@ -53,8 +57,8 @@ pub(crate) struct Row<'a> {
 /// ```
 /// # use minicas_core::ast::Node;
 /// # use minicas_stats::{
-/// #     BatchTrace, Loss, Batch, RedundancyOptions, redundant_directions, resample_weights,
-/// #     tune_thresholds,
+/// #     Batch, BatchTrace, FitOptions, Loss, RedundancyOptions, fit_constants,
+/// #     redundant_directions, resample_weights, tune_thresholds,
 /// # };
 /// let n: Node = "{2 * (3 * x) if x < 0; otherwise 10}".parse().unwrap();
 /// let batch = Batch::new([("x", vec![-2.0, -1.0, 1.0, 2.0])])
@@ -72,15 +76,23 @@ pub(crate) struct Row<'a> {
 /// let directions = redundant_directions(&trace, &RedundancyOptions::default()).unwrap();
 /// assert_eq!(directions.len(), 1);
 ///
-/// // This function evaluates only the candidates for a threshold.
+/// // These functions evaluate only their candidates: the thresholds, and
+/// // the constants of each step of the fit.
 /// let proposals = tune_thresholds(&trace, Loss::SquaredError).unwrap();
 /// assert_eq!(
 ///     proposals[0].apply(&n),
 ///     Some("{2 * (3 * x) if x < 1.5; otherwise 10}".parse().unwrap())
 /// );
+/// let report = fit_constants(&trace, &FitOptions::default()).unwrap();
+/// assert_eq!(report.initial_loss, 32.0);
+/// assert!(report.final_loss < report.initial_loss);
+///
+/// // A trace with `f32` floats uses half of the memory for each value.
+/// let single = BatchTrace::<f32>::collect_as(&n, &batch);
+/// assert_eq!(single.residuals().nth(2), Some(Some(-16.0f32)));
 /// ```
 #[derive(Debug, Clone)]
-pub struct BatchTrace<'a> {
+pub struct BatchTrace<'a, F> {
     expr: &'a Node,
     batch: &'a Batch,
     program: Program,
@@ -88,23 +100,31 @@ pub struct BatchTrace<'a> {
     constants: Vec<f64>,
     /// The identifier of each comparison, in pre-order.
     comparisons: Vec<NodeId>,
-    samples: Vec<Sample>,
+    samples: Vec<Sample<F>>,
     /// The margin of each comparison for each sample. The margins of one
     /// sample are adjacent, in the order of `comparisons`.
-    margins: Vec<Option<f64>>,
+    margins: Vec<Option<F>>,
     /// The derivatives of each sample. See [Row::derivatives]. The
     /// derivatives of one sample are adjacent.
-    derivatives: Vec<(usize, f64)>,
+    derivatives: Vec<(usize, F)>,
 }
 
-impl<'a> BatchTrace<'a> {
+impl<'a> BatchTrace<'a, f64> {
     /// Evaluates the expression for each sample of the batch with `f64`
-    /// floats, and returns the results.
+    /// floats, and returns the results. See [BatchTrace::collect_as].
+    pub fn collect(expr: &'a Node, batch: &'a Batch) -> Self {
+        Self::collect_as(expr, batch)
+    }
+}
+
+impl<'a, F: Float> BatchTrace<'a, F> {
+    /// Evaluates the expression for each sample of the batch with floats
+    /// of the type `F`, and returns the results.
     ///
     /// A sample for which the expression has no real value has no
     /// residual and no derivatives. If the batch has no targets, no sample
     /// has a residual.
-    pub fn collect(expr: &'a Node, batch: &'a Batch) -> Self {
+    pub fn collect_as(expr: &'a Node, batch: &'a Batch) -> Self {
         let program = Program::new(expr);
         let constants: Vec<f64> = program
             .constants(expr)
@@ -119,11 +139,12 @@ impl<'a> BatchTrace<'a> {
         let mut margins = Vec::with_capacity(sample_count * comparisons.len());
         let mut derivatives = Vec::new();
         {
-            let mut evaluator = program.evaluator::<f64>(batch);
+            let floats: Vec<F> = constants.iter().map(|c| F::from_f64(*c)).collect();
+            let mut evaluator = program.evaluator::<F>(batch);
             // The loop writes the results of each sample to three buffers.
             for row in 0..sample_count {
                 let forward = evaluator
-                    .forward(row, &constants)
+                    .forward(row, &floats)
                     .expect("the evaluator has the row and the constants of the program");
                 margins.extend(comparisons.iter().map(|id| forward.margin(*id)));
                 let root = forward.root().real();
@@ -135,7 +156,7 @@ impl<'a> BatchTrace<'a> {
                         return None;
                     };
                     let derivative = backward.sensitivity(id)?;
-                    (derivative != 0.0).then_some((position, derivative))
+                    (derivative != F::ZERO).then_some((position, derivative))
                 }));
                 samples.push(Sample {
                     root,
@@ -180,7 +201,7 @@ impl<'a> BatchTrace<'a> {
     /// minus the value of the expression. The residual is `None` if the
     /// batch has no targets or the expression has no real value for the
     /// sample.
-    pub fn residuals(&self) -> impl ExactSizeIterator<Item = Option<f64>> + '_ {
+    pub fn residuals(&self) -> impl ExactSizeIterator<Item = Option<F>> + '_ {
         self.samples.iter().map(|sample| sample.residual)
     }
 
@@ -194,12 +215,13 @@ impl<'a> BatchTrace<'a> {
     pub fn mean_loss(&self, loss: Loss) -> Option<f64> {
         self.residuals()
             .flatten()
-            .map(|residual| loss.value(residual))
+            .map(|residual| loss.value(residual.to_f64()))
             .collect::<Moments>()
             .mean()
     }
 
-    /// Returns the value of each constant of the program.
+    /// Returns the exact value of each constant of the program, rounded
+    /// to an `f64`. The evaluation rounds each value to the type `F`.
     pub(crate) fn constants(&self) -> &[f64] {
         &self.constants
     }
@@ -210,7 +232,7 @@ impl<'a> BatchTrace<'a> {
     }
 
     /// Returns an iterator over the results of each sample.
-    pub(crate) fn rows(&self) -> impl Iterator<Item = Row<'_>> {
+    pub(crate) fn rows(&self) -> impl Iterator<Item = Row<'_, F>> {
         let width = self.comparisons.len();
         self.samples
             .iter()
