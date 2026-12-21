@@ -1,7 +1,7 @@
 //! Defines the syntax and processing for the rules engine: used by the `minicas_crs` crate.
 
 use crate::TyValue;
-use crate::ast::{Const, Node, Order, ParseError, Unary};
+use crate::ast::{BinaryOp, Const, Node, Order, ParseError, Unary};
 use crate::pred::{Predicate, PredicateOp, UnknownPredicateOp, UnknownValueClass};
 use serde::{Deserialize, Deserializer};
 
@@ -304,7 +304,34 @@ pub struct Rule {
     no_match: Vec<Node>,
 }
 
+/// Returns the number of `±` operators in the expression.
+fn plus_or_minus_count(n: &Node) -> usize {
+    n.iter()
+        .filter(|n| {
+            n.as_binary()
+                .is_some_and(|b| b.op() == BinaryOp::PlusOrMinus)
+        })
+        .count()
+}
+
 impl Rule {
+    /// Applies the action to the node. Returns false and keeps the node if
+    /// the result has more `±` operators than the node.
+    fn apply_action(&self, n: &mut Node) -> Result<bool, ActionError> {
+        // An expression with no `±` cannot get one from a copy.
+        if !n.has_plus_or_minus() {
+            self.action.apply(n)?;
+            return Ok(true);
+        }
+        let mut result = n.clone();
+        self.action.apply(&mut result)?;
+        let copies_plus_or_minus = plus_or_minus_count(&result) > plus_or_minus_count(n);
+        if !copies_plus_or_minus {
+            *n = result;
+        }
+        Ok(!copies_plus_or_minus)
+    }
+
     /// Applies the rule to the specified node. Returns true if the rule
     /// matched and the action was applied.
     ///
@@ -315,10 +342,14 @@ impl Rule {
     /// A commutative rule that does not match the node also tries the node
     /// with its two operands in the other order. If that matches, the
     /// action applies to the node with the operands in the other order.
+    ///
+    /// The rule does not apply if the result has more `±` operators than
+    /// the node. Each `±` chooses its sign independently, so a result with
+    /// two copies of an operand that contains `±` has values that the node
+    /// does not have.
     pub fn eval(&self, n: &mut Node) -> Result<bool, ActionError> {
         if self.pred.matches(n) {
-            self.action.apply(n)?;
-            return Ok(true);
+            return self.apply_action(n);
         }
         let swappable =
             self.meta.commutative && n.as_binary().is_some_and(|b| b.op().commutative());
@@ -331,8 +362,7 @@ impl Rule {
             swap: (vec![0], vec![1]),
         }
         .apply(&mut swapped)?;
-        if self.pred.matches(&swapped) {
-            self.action.apply(&mut swapped)?;
+        if self.pred.matches(&swapped) && self.apply_action(&mut swapped)? {
             *n = swapped;
             Ok(true)
         } else {
@@ -667,6 +697,57 @@ mod tests {
         .unwrap()
         .try_into()
         .unwrap()
+    }
+
+    /// A rule that writes a difference of two squares as a product. The
+    /// result has two copies of each operand.
+    fn difference_of_squares_rule(commutative: bool) -> Rule {
+        de::from_str::<RuleSpec>(&format!(
+            r#"
+            meta.commutative = {commutative}
+            match.op = '{op}'
+            match.lhs = {{op = 'pow', rhs = {{const = '2'}}}}
+            match.rhs = {{op = 'pow', rhs = {{const = '3'}}}}
+            [rewrite]
+            base = "(1 - 1) * (1 + 1)"
+            replace = [[[0, 0], [0, 0]], [[1, 0], [0, 1]], [[0, 0], [1, 0]], [[1, 0], [1, 1]]]
+            "#,
+            op = if commutative { "+" } else { "-" },
+        ))
+        .unwrap()
+        .try_into()
+        .unwrap()
+    }
+
+    #[test]
+    fn rule_does_not_copy_an_operand_with_plus_or_minus() {
+        let rule = difference_of_squares_rule(false);
+        for text in ["pow(a ± b, 2) - pow(c, 3)", "pow(a, 2) - pow(|b ± c|, 3)"] {
+            let mut ast = Node::try_from(text).unwrap();
+            assert_eq!(rule.eval(&mut ast), Ok(false), "{text}");
+            assert_eq!(ast, Node::try_from(text).unwrap());
+        }
+
+        let mut ast = Node::try_from("pow(a, 2) - pow(c, 3)").unwrap();
+        assert_eq!(rule.eval(&mut ast), Ok(true));
+        assert_eq!(ast, Node::try_from("(a - c) * (a + c)").unwrap());
+    }
+
+    #[test]
+    fn commutative_rule_does_not_copy_an_operand_with_plus_or_minus() {
+        let rule = difference_of_squares_rule(true);
+        let text = "pow(c, 3) + pow(a ± b, 2)";
+        let mut ast = Node::try_from(text).unwrap();
+        assert_eq!(rule.eval(&mut ast), Ok(false));
+        assert_eq!(ast, Node::try_from(text).unwrap());
+    }
+
+    #[test]
+    fn rule_that_keeps_the_number_of_plus_or_minus_operators_applies() {
+        // The rule moves the operand that contains `±` and does not copy it.
+        let mut ast = Node::try_from("root(pow(x ± y, 6), 3)").unwrap();
+        assert_eq!(root_of_power_rule().eval(&mut ast), Ok(true));
+        assert_eq!(ast, Node::try_from("pow(x ± y, 2)").unwrap());
     }
 
     #[test]
