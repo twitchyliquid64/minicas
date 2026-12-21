@@ -2,9 +2,9 @@
 //! the flow from statistics to a better expression.
 use minicas_core::ast::Node;
 use minicas_stats::{
-    Batch, ErrorKind, ExprStats, FitOptions, HealthLimits, Loss, ProposalKind, StrategyError,
-    WarningKind, affine_corrections, fit_constants, health, log_space_candidates, prune,
-    rank_blame, resample_weights, residual_splits, select_form, tune_thresholds,
+    Batch, ErrorKind, ExprStats, FitOptions, HealthLimits, Loss, Parameters, ProposalKind,
+    StrategyError, WarningKind, affine_corrections, fit_constants, health, log_space_candidates,
+    prune, rank_blame, resample_weights, residual_splits, select_form, tune_thresholds,
 };
 
 fn parse(s: &str) -> Node {
@@ -42,13 +42,12 @@ fn values(expr: &Node, batch: &Batch) -> Vec<Option<f64>> {
         .collect()
 }
 
-/// Applies each proposal of [prune]. The last proposal in pre-order is
-/// applied first, so the paths of the other proposals stay valid.
+/// Applies each proposal of [prune]. No proposal is inside another, so
+/// the paths of the other proposals stay valid.
 fn pruned(expr: &Node, batch: &Batch) -> Node {
     prune(expr, &collect(expr, batch))
         .unwrap()
         .iter()
-        .rev()
         .try_fold(expr.clone(), |n, proposal| proposal.apply(&n))
         .unwrap()
 }
@@ -108,13 +107,13 @@ fn affine_correction_removes_a_linear_error() {
     let before = mean_loss(&n, &batch);
     let proposals = affine_corrections(&n, &collect(&n, &batch), 1e-12).unwrap();
     let best = &proposals[0];
-    assert_eq!(best.kind, ProposalKind::AffineCorrection);
+    assert!(matches!(best.kind, ProposalKind::AffineCorrection { .. }));
     // The node |x| becomes -1 + 3 * |x|.
     let corrected = Node::constant(-1) + Node::constant(3) * parse("|x|");
     assert_eq!(best.apply(&n), Some(parse("2 * x") + corrected));
     let after = mean_loss(&best.apply(&n).unwrap(), &batch);
     assert!(after < 1e-18);
-    assert!((best.predicted_gain - (before - after)).abs() < 1e-9);
+    assert!((best.gain().unwrap() - (before - after)).abs() < 1e-9);
 }
 
 #[test]
@@ -122,11 +121,14 @@ fn affine_correction_of_a_constant_is_a_new_constant() {
     let n = parse("x + 1");
     let batch = xs_with(&XS, |x| x + 4.0);
     let stats = collect(&n, &batch);
-    let constant = stats.index().id_at([1]).unwrap();
+    let constant = stats
+        .index()
+        .path(stats.index().id_at([1]).unwrap())
+        .unwrap();
     let proposal = affine_corrections(&n, &stats, 0.0)
         .unwrap()
         .into_iter()
-        .find(|p| p.id == constant)
+        .find(|p| p.path == *constant)
         .unwrap();
     assert_eq!(proposal.apply(&n), Some(parse("x + 4")));
 }
@@ -154,7 +156,7 @@ fn prune_replaces_a_subexpression_with_one_value() {
     // Only the outer node with one value gets a proposal.
     assert_eq!(proposals.len(), 1);
     assert_eq!(proposals[0].kind, ProposalKind::ConstantValue);
-    assert_eq!(proposals[0].predicted_gain, 0.0);
+    assert_eq!(proposals[0].gain(), None);
     assert_eq!(proposals[0].apply(&n), Some(parse("x + 0")));
 }
 
@@ -265,12 +267,12 @@ fn threshold_tuning_moves_a_constant_to_the_best_position() {
     let n = parse("{0 if x < 0; otherwise 10}");
     let batch = xs_with(&XS, |x| if x < 1.5 { 0.0 } else { 10.0 });
     let proposals = tune_thresholds(&n, &batch, Loss::SquaredError).unwrap();
-    assert_eq!(proposals[0].kind, ProposalKind::Threshold);
+    assert!(matches!(proposals[0].kind, ProposalKind::Threshold { .. }));
     let tuned = proposals[0].apply(&n).unwrap();
     // The new threshold is between the samples 1 and 2.
     assert_eq!(tuned, parse("{0 if x < 1.5; otherwise 10}"));
     assert_eq!(mean_loss(&tuned, &batch), 0.0);
-    assert_eq!(proposals[0].predicted_gain, mean_loss(&n, &batch));
+    assert_eq!(proposals[0].gain(), Some(mean_loss(&n, &batch)));
 }
 
 #[test]
@@ -449,7 +451,7 @@ fn log_space_candidates_improve_the_fit_of_a_scale() {
     let batch = xs_with(&[0.01, 1.0, 100.0], |x| 2000.0 * x);
     let stats = collect(&n, &batch);
     let options = FitOptions {
-        log_space: log_space_candidates(&n, &stats).unwrap(),
+        parameters: Parameters::with_log_scale(&n, &log_space_candidates(&n, &stats).unwrap()),
         ..FitOptions::default()
     };
     let report = fit_constants(&n, &batch, &options).unwrap();

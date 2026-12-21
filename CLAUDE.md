@@ -12,7 +12,9 @@ A small computer algebra system (CAS) in Rust.
 - `minicas-stats` (`crates/minicas-stats`): statistics for each node of an
   expression over a batch of samples (`ExprStats`), and the algorithms that
   use them: constant fitting, proposals for structural changes and numerical
-  checks. `PLAN_STATS.md` describes the design.
+  checks. It also has the float evaluator (`Program`, `Evaluator`) for a
+  loop that changes only the constants. `PLAN_STATS.md` describes the
+  design.
 - `minicas` (`crates/minicas`): the user-facing crate. It re-exports the other
   three crates.
 - `minicas-wasm` (`crates/wasm`): the crates compiled to one WebAssembly

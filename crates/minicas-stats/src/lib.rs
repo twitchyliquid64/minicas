@@ -43,8 +43,43 @@
 //! - [resample_weights] and [Batch::resample] draw the next batch from
 //!   the samples with the most information.
 //!
-//! Evaluation is exact and uses rational numbers. The statistics are
-//! floats.
+//! [ExprStats::collect] evaluates with exact rational arithmetic, and the
+//! statistics are floats.
+//!
+//! [fit_constants], [tune_thresholds] and [resample_weights] evaluate
+//! with floats, because they evaluate the batch many times. They use a
+//! [Program]: the structure of an expression without the values of its
+//! constants. A [Program] is built one time, and its [Evaluator] evaluates
+//! each sample with the constants that the caller gives. The same types
+//! are available for a loop of your own. The float type is a parameter
+//! ([Float]): `f64` or `f32`.
+//!
+//! ```
+//! use minicas_core::ast::Node;
+//! use minicas_stats::{Batch, Program};
+//!
+//! // The target is 3x. Fit the constant with gradient descent.
+//! let n: Node = "1 * x".parse().unwrap();
+//! let batch = Batch::new([("x", vec![1.0, 2.0, 3.0])])
+//!     .unwrap()
+//!     .with_targets(vec![3.0, 6.0, 9.0])
+//!     .unwrap();
+//! let program = Program::new(&n);
+//! let constant = program.constant_ids()[0];
+//! let mut evaluator = program.evaluator::<f32>(&batch);
+//! let mut constants: Vec<f32> = program.constants(&n).unwrap();
+//! for _ in 0..100 {
+//!     // The gradient of the loss with respect to the constant.
+//!     let gradient: f32 = (0..evaluator.sample_count())
+//!         .filter_map(|row| {
+//!             let backward = evaluator.forward(row, &constants)?.backward();
+//!             Some(-backward.residual()? * backward.sensitivity(constant)?)
+//!         })
+//!         .sum();
+//!     constants[0] -= 0.05 * gradient;
+//! }
+//! assert_eq!(program.with_constants(&n, &constants), Ok("3 * x".parse().unwrap()));
+//! ```
 
 mod batch;
 pub use batch::{Batch, BatchError};
@@ -52,13 +87,18 @@ mod moments;
 pub use moments::Moments;
 mod histogram;
 pub use histogram::{BinKey, BinnedMean, Histogram};
-mod pass;
-pub use pass::ErrorKind;
+mod float;
+pub use float::Float;
+mod program;
+pub use program::{ErrorKind, NodeValue, Program, ProgramError};
+mod eval;
+pub use eval::{Backward, Evaluator, Forward};
 mod stats;
 pub use stats::{AffineFit, Distinct, ExprStats, Loss, MergeError, NodeStats, interval_range};
 mod fit;
 pub use fit::{
-    FitError, FitOptions, FitReport, Method, Parameters, fit_constants, fittable_constants,
+    FitError, FitOptions, FitReport, Method, Parameter, Parameters, Precision, Scale,
+    fit_constants, fittable_constants,
 };
 mod strategy;
 pub use strategy::{

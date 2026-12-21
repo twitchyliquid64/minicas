@@ -1,7 +1,9 @@
 //! Changes to an expression that the statistics of a batch suggest.
 use crate::batch::Batch;
+use crate::eval::Evaluator;
+use crate::fit::fittable_constants;
 use crate::moments::Moments;
-use crate::pass::{ErrorKind, Num, Op, Program};
+use crate::program::{ErrorKind, Op, Program};
 use crate::stats::{Distinct, ExprStats, Loss, NodeStats};
 use minicas_core::ast::{BinaryOp, CmpOp, Node, NodeId, Piecewise};
 use minicas_core::{Path, TyValue};
@@ -17,37 +19,47 @@ pub enum StrategyError {
     NoTargets,
 }
 
-/// The reason for a [Proposal].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// The reason for a [Proposal], and its effect on the loss.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ProposalKind {
     /// An offset and a scale of a subexpression. See
     /// [affine_corrections].
-    AffineCorrection,
-    /// The subexpression had the same value for each sample.
+    AffineCorrection {
+        /// The predicted decrease of the mean squared-error loss. The
+        /// prediction is to first order.
+        predicted_gain: f64,
+    },
+    /// The subexpression had the same value for each sample. The proposal
+    /// keeps the value of the expression for each sample.
     ConstantValue,
-    /// No sample selected some branches of the piecewise function.
+    /// No sample selected some branches of the piecewise function. The
+    /// proposal keeps the value of the expression for each sample.
     UnreachedBranch,
-    /// Each sample selected the same operand of `min` or `max`.
+    /// Each sample selected the same operand of `min` or `max`. The
+    /// proposal keeps the value of the expression for each sample.
     SingleOperand,
     /// A different constant in a comparison. See [tune_thresholds].
-    Threshold,
+    Threshold {
+        /// The measured decrease of the mean loss, for the loss function
+        /// given to [tune_thresholds].
+        gain: f64,
+    },
 }
 
 /// A change to one subexpression. A function of this module returns
 /// proposals and does not change the expression. Apply a proposal with
 /// [Proposal::apply].
+///
+/// The proposal names the subexpression by its path. A path stays valid
+/// when a different subexpression is replaced. Get the identifier of the
+/// subexpression with [NodeIndex::id_at](minicas_core::ast::NodeIndex::id_at).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Proposal {
-    /// The identifier of the subexpression to replace.
-    pub id: NodeId,
     /// The path of the subexpression to replace.
     pub path: Path,
     /// The new subexpression.
     pub replacement: Node,
-    /// The predicted decrease of the mean loss. It is zero for a change
-    /// that keeps the value of the expression for each sample.
-    pub predicted_gain: f64,
-    /// The reason for the proposal.
+    /// The reason for the proposal, and its effect on the loss.
     pub kind: ProposalKind,
 }
 
@@ -56,13 +68,52 @@ impl Proposal {
     /// if the expression has no subexpression at the path.
     ///
     /// Each proposal is for the expression of the statistics. After one
-    /// proposal is applied, the other proposals and the statistics are
-    /// stale.
+    /// proposal is applied, the statistics are stale, and the gain of
+    /// each other proposal is not valid. A second proposal can still be
+    /// applied if its subexpression is not inside the first one and does
+    /// not contain it. The proposals of one call to [prune] have this
+    /// property.
     pub fn apply(&self, expr: &Node) -> Option<Node> {
         let mut expr = expr.clone();
         *expr.get_mut(self.path.iter())? = self.replacement.clone();
         Some(expr)
     }
+
+    /// Returns the decrease of the mean loss that the proposal predicts
+    /// or measures. Returns `None` for a proposal that keeps the value of
+    /// the expression for each sample.
+    ///
+    /// ```
+    /// # use minicas_core::ast::Node;
+    /// # use minicas_stats::{Batch, ExprStats, Loss, prune, tune_thresholds};
+    /// let n: Node = "{0 if x < 0; otherwise 10}".parse().unwrap();
+    /// let batch = Batch::new([("x", vec![-1.0, 1.0, 3.0])])
+    ///     .unwrap()
+    ///     .with_targets(vec![0.0, 0.0, 10.0])
+    ///     .unwrap();
+    /// let tuned = tune_thresholds(&n, &batch, Loss::SquaredError).unwrap();
+    /// assert!(tuned[0].gain().unwrap() > 0.0);
+    ///
+    /// let n: Node = "min(x, 100)".parse().unwrap();
+    /// let stats = ExprStats::collect(&n, &batch, Loss::SquaredError);
+    /// assert_eq!(prune(&n, &stats).unwrap()[0].gain(), None);
+    /// ```
+    pub fn gain(&self) -> Option<f64> {
+        match self.kind {
+            ProposalKind::AffineCorrection { predicted_gain } => Some(predicted_gain),
+            ProposalKind::Threshold { gain } => Some(gain),
+            ProposalKind::ConstantValue
+            | ProposalKind::UnreachedBranch
+            | ProposalKind::SingleOperand => None,
+        }
+    }
+}
+
+/// Returns true if the subexpression at `inner` is inside the
+/// subexpression at `outer`, and is not the same subexpression.
+fn is_inside(inner: &Path, outer: &Path) -> bool {
+    inner.iter().count() > outer.iter().count()
+        && inner.iter().zip(outer.iter()).all(|(a, b)| a == b)
 }
 
 /// Returns an error if the statistics are not for the expression.
@@ -176,11 +227,11 @@ pub fn affine_corrections(
                 None => constant(fit.offset)? + constant(1.0 + fit.scale)? * node.clone(),
             };
             Some(Proposal {
-                id: blame.id,
                 path: index.path(blame.id)?.clone(),
                 replacement,
-                predicted_gain: blame.predicted_gain,
-                kind: ProposalKind::AffineCorrection,
+                kind: ProposalKind::AffineCorrection {
+                    predicted_gain: blame.predicted_gain,
+                },
             })
         })
         .collect())
@@ -226,10 +277,8 @@ fn prune_node(expr: &Node, stats: &ExprStats, id: NodeId, node: &NodeStats) -> O
         _ => return None,
     };
     Some(Proposal {
-        id,
         path: stats.index().path(id)?.clone(),
         replacement,
-        predicted_gain: 0.0,
         kind,
     })
 }
@@ -266,7 +315,6 @@ fn prune_node(expr: &Node, stats: &ExprStats, id: NodeId, node: &NodeStats) -> O
 /// let pruned = prune(&n, &stats)
 ///     .unwrap()
 ///     .iter()
-///     .rev()
 ///     .try_fold(n.clone(), |n, proposal| proposal.apply(&n));
 /// assert_eq!(pruned, Some("x + x".parse().unwrap()));
 /// ```
@@ -278,29 +326,26 @@ pub fn prune(expr: &Node, stats: &ExprStats) -> Result<Vec<Proposal>, StrategyEr
         .collect();
     // Keep a proposal only if no node that contains its node has a
     // proposal.
-    let index = stats.index();
-    let has_proposal = |id: NodeId| proposals.iter().any(|p| p.id == id);
     Ok(proposals
         .iter()
         .filter(|proposal| {
-            !std::iter::successors(index.parent(proposal.id), |id| index.parent(*id))
-                .any(has_proposal)
+            !proposals
+                .iter()
+                .any(|other| is_inside(&proposal.path, &other.path))
         })
         .cloned()
         .collect())
 }
 
-/// Returns the mean loss of the expression over the batch and the number
-/// of samples that have a residual.
-fn mean_loss(expr: &Node, batch: &Batch, loss: Loss) -> (f64, usize) {
-    let losses: Moments = batch
-        .samples()
-        .filter_map(|sample| {
-            // A sample for which the expression has no real value has no
-            // residual. The caller compares the count of residuals.
-            let value = expr.finite_eval(&sample).ok()?.to_f64()?;
-            Some(loss.value(sample.target()? - value))
-        })
+/// Returns the mean loss of the program over the samples of the evaluator,
+/// and the number of samples that have a residual. The mean is infinite
+/// if no sample has a residual.
+fn mean_loss(evaluator: &mut Evaluator<'_, f64>, constants: &[f64], loss: Loss) -> (f64, usize) {
+    let losses: Moments = (0..evaluator.sample_count())
+        // A sample for which the expression has no real value has no
+        // residual. The caller compares the count of residuals.
+        .filter_map(|row| evaluator.forward(row, constants)?.residual())
+        .map(|residual| loss.value(residual))
         .collect();
     (
         losses.mean().unwrap_or(f64::INFINITY),
@@ -312,11 +357,57 @@ fn mean_loss(expr: &Node, batch: &Batch, loss: Loss) -> (f64, usize) {
 /// comparison.
 const THRESHOLD_CANDIDATES: usize = 32;
 
+/// A constant of a program that the search for a threshold changes.
+struct Threshold<'a> {
+    program: &'a Program,
+    /// The value of each constant of the program.
+    constants: Vec<f64>,
+    /// The position of the constant in `constants`.
+    position: usize,
+}
+
+impl Threshold<'_> {
+    /// Returns the shift of the constant with the smallest mean loss, and
+    /// the decrease of the mean loss. Returns `None` if no shift
+    /// decreases the loss and keeps the number of residuals. `base` is
+    /// the mean loss and the number of residuals with no shift.
+    fn best_shift(
+        mut self,
+        batch: &Batch,
+        loss: Loss,
+        shifts: impl IntoIterator<Item = f64>,
+        base: (f64, usize),
+    ) -> Option<(f64, f64)> {
+        let mut evaluator = self.program.evaluator::<f64>(batch);
+        let value = self.constants[self.position];
+        shifts
+            .into_iter()
+            .filter_map(|shift| {
+                self.constants[self.position] = value + shift;
+                let (candidate_loss, count) = mean_loss(&mut evaluator, &self.constants, loss);
+                (count == base.1 && candidate_loss < base.0)
+                    .then_some((shift, base.0 - candidate_loss))
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+    }
+}
+
+/// Returns the position of the constant in the constants of the program,
+/// or `None` if the node is not a rational constant.
+fn constant_position(program: &Program, id: NodeId) -> Option<usize> {
+    // The error of the search is the position for an insertion, which has
+    // no use here.
+    program.constant_ids().binary_search(&id).ok()
+}
+
 /// Returns the proposal for the best shift of the right operand of the
-/// comparison with the identifier.
+/// comparison with the identifier. `constants` holds the value of each
+/// constant of the program. `base` is the mean loss of the expression and
+/// the number of residuals.
 fn tune_threshold(
     expr: &Node,
     program: &Program,
+    constants: &[f64],
     batch: &Batch,
     loss: Loss,
     id: NodeId,
@@ -325,16 +416,11 @@ fn tune_threshold(
     let index = program.index();
     let rhs_id = *index.children(id).get(1)?;
     let rhs = index.node(expr, rhs_id)?;
+    let path = index.path(rhs_id)?;
     // The margin of each sample that evaluates the comparison.
-    let mut margins: Vec<f64> = batch
-        .samples()
-        .filter_map(|sample| {
-            let pass = program.run(expr, &sample);
-            match program.operands(id, &pass.values).as_slice() {
-                [Num::Real(a), Num::Real(b)] => Some(a - b),
-                _ => None,
-            }
-        })
+    let mut evaluator = program.evaluator::<f64>(batch);
+    let mut margins: Vec<f64> = (0..evaluator.sample_count())
+        .filter_map(|row| evaluator.forward(row, constants)?.margin(id))
         .collect();
     margins.sort_by(f64::total_cmp);
     margins.dedup();
@@ -352,35 +438,46 @@ fn tune_threshold(
         .chain(outer)
         .collect();
     let stride = shifts.len().div_ceil(THRESHOLD_CANDIDATES).max(1);
-    shifts
-        .into_iter()
-        .step_by(stride)
-        .filter_map(|shift| {
-            // `lhs < rhs` is `margin < 0`. The right operand `rhs + shift`
-            // gives `margin < shift`.
-            let replacement = match rhs.as_const().map(|c| c.value()) {
-                Some(TyValue::Rational(value)) => {
-                    let TyValue::Rational(shift) = TyValue::try_from(shift).ok()? else {
-                        return None;
-                    };
-                    Node::constant(value + shift)
-                }
-                _ => rhs.clone() + constant(shift)?,
+    let shifts = shifts.into_iter().step_by(stride);
+    // `lhs < rhs` is `margin < 0`. The right operand `rhs + shift` gives
+    // `margin < shift`. A constant gets a new value. Any other right
+    // operand becomes the sum of the operand and a constant. One program
+    // evaluates each shift, because a shift changes only a constant.
+    let (shift, gain) = match constant_position(program, rhs_id) {
+        Some(position) => Threshold {
+            program,
+            constants: constants.to_vec(),
+            position,
+        }
+        .best_shift(batch, loss, shifts, base),
+        None => {
+            let mut with_sum = expr.clone();
+            *with_sum.get_mut(path.iter())? = rhs.clone() + Node::constant(0);
+            let program = Program::new(&with_sum);
+            let position =
+                constant_position(&program, program.index().id_at(path.iter().chain([1]))?)?;
+            Threshold {
+                program: &program,
+                constants: program.constants(&with_sum).ok()?,
+                position,
+            }
+            .best_shift(batch, loss, shifts, base)
+        }
+    }?;
+    let replacement = match rhs.as_const().map(|c| c.value()) {
+        Some(TyValue::Rational(value)) => {
+            let TyValue::Rational(shift) = TyValue::try_from(shift).ok()? else {
+                return None;
             };
-            let proposal = Proposal {
-                id: rhs_id,
-                path: index.path(rhs_id)?.clone(),
-                replacement,
-                predicted_gain: 0.0,
-                kind: ProposalKind::Threshold,
-            };
-            let (candidate_loss, count) = mean_loss(&proposal.apply(expr)?, batch, loss);
-            (count == base.1 && candidate_loss < base.0).then_some(Proposal {
-                predicted_gain: base.0 - candidate_loss,
-                ..proposal
-            })
-        })
-        .max_by(|a, b| a.predicted_gain.total_cmp(&b.predicted_gain))
+            Node::constant(value + shift)
+        }
+        _ => rhs.clone() + constant(shift)?,
+    };
+    Some(Proposal {
+        path: path.clone(),
+        replacement,
+        kind: ProposalKind::Threshold { gain },
+    })
 }
 
 /// Returns a proposal for each comparison where a different threshold
@@ -391,7 +488,8 @@ fn tune_threshold(
 /// margins of the comparison (the left operand minus the right operand),
 /// and evaluates the expression over the batch for each. It tries at most
 /// 32 shifts for one comparison. The gain of a proposal is the measured
-/// decrease of the mean loss, not a prediction.
+/// decrease of the mean loss, not a prediction. The evaluation uses `f64`
+/// floats, not exact arithmetic.
 ///
 /// The proposals are alternatives. Each gain is for that proposal alone.
 ///
@@ -423,7 +521,10 @@ pub fn tune_thresholds(
         return Err(StrategyError::NoTargets);
     }
     let program = Program::new(expr);
-    let base = mean_loss(expr, batch, loss);
+    let constants: Vec<f64> = program
+        .constants(expr)
+        .expect("the program is the program of the expression");
+    let base = mean_loss(&mut program.evaluator(batch), &constants, loss);
     let mut proposals: Vec<Proposal> = program
         .ops()
         .filter(|(_, op)| {
@@ -432,9 +533,10 @@ pub fn tune_thresholds(
                 Op::Binary(BinaryOp::Cmp(CmpOp::LessThan(_) | CmpOp::GreaterThan(_)))
             )
         })
-        .filter_map(|(id, _)| tune_threshold(expr, &program, batch, loss, id, base))
+        .filter_map(|(id, _)| tune_threshold(expr, &program, &constants, batch, loss, id, base))
         .collect();
-    proposals.sort_by(|a, b| b.predicted_gain.total_cmp(&a.predicted_gain));
+    let gain = |proposal: &Proposal| proposal.gain().unwrap_or(0.0);
+    proposals.sort_by(|a, b| gain(b).total_cmp(&gain(a)));
     Ok(proposals)
 }
 
@@ -675,11 +777,13 @@ pub fn select_form(
 }
 
 /// Returns the constants that are better fitted by a factor than by an
-/// offset. Give them to [FitOptions::log_space](crate::FitOptions).
+/// offset. Give them to
+/// [Parameters::with_log_scale](crate::Parameters::with_log_scale).
 ///
-/// A constant is in the list if it is positive, it is an operand of a
-/// multiplication or a division, and the other operand is always positive
-/// with values that cover a factor of 100 or more. For such a scale
+/// A constant is in the list if [fittable_constants] returns it, it is
+/// positive, it is an operand of a multiplication or a division, and the
+/// other operand is always positive with values that cover a factor of 100
+/// or more. For such a scale
 /// constant, an offset that is right for the large values is too large for
 /// the small values.
 ///
@@ -711,13 +815,15 @@ pub fn log_space_candidates(expr: &Node, stats: &ExprStats) -> Result<Vec<NodeId
                 .is_some_and(|(min, max)| min > 0.0 && max >= 100.0 * min)
         })
     };
+    let fittable = fittable_constants(expr);
     Ok(index
         .ids()
         .zip(expr.iter())
-        .filter(|(_, n)| {
-            n.as_const()
-                .and_then(|c| c.value().to_f64())
-                .is_some_and(|value| value > 0.0)
+        .filter(|(id, n)| {
+            fittable.contains(id)
+                && n.as_const()
+                    .and_then(|c| c.value().to_f64())
+                    .is_some_and(|value| value > 0.0)
         })
         .filter(|(id, _)| {
             index.parent(*id).is_some_and(|parent| {
@@ -746,7 +852,8 @@ pub fn log_space_candidates(expr: &Node, stats: &ExprStats) -> Result<Vec<NodeId
 ///   absolute margin of the comparisons that the sample evaluates.
 ///
 /// A term is zero for a sample that does not have the quantity. If each
-/// weight is zero, each sample gets the weight 1.
+/// weight is zero, each sample gets the weight 1. The evaluation uses
+/// `f64` floats, not exact arithmetic.
 ///
 /// ```
 /// # use minicas_core::ast::Node;
@@ -761,23 +868,26 @@ pub fn log_space_candidates(expr: &Node, stats: &ExprStats) -> Result<Vec<NodeId
 /// ```
 pub fn resample_weights(expr: &Node, batch: &Batch, boundary_weight: f64) -> Vec<f64> {
     let program = Program::new(expr);
+    let constants: Vec<f64> = program
+        .constants(expr)
+        .expect("the program is the program of the expression");
+    let comparisons: Vec<NodeId> = program
+        .ops()
+        .filter(|(_, op)| matches!(op, Op::Binary(BinaryOp::Cmp(_))))
+        .map(|(id, _)| id)
+        .collect();
+    let mut evaluator = program.evaluator::<f64>(batch);
     // The absolute residual and the smallest absolute margin of each
     // sample.
-    let samples: Vec<(Option<f64>, Option<f64>)> = batch
-        .samples()
-        .map(|sample| {
-            let pass = program.run(expr, &sample);
-            let margin = program
-                .ops()
-                .filter(|(_, op)| matches!(op, Op::Binary(BinaryOp::Cmp(_))))
-                .filter_map(
-                    |(id, _)| match program.operands(id, &pass.values).as_slice() {
-                        [Num::Real(a), Num::Real(b)] => Some((a - b).abs()),
-                        _ => None,
-                    },
-                )
+    let samples: Vec<(Option<f64>, Option<f64>)> = (0..evaluator.sample_count())
+        .filter_map(|row| {
+            let forward = evaluator.forward(row, &constants)?;
+            let margin = comparisons
+                .iter()
+                .filter_map(|id| forward.margin(*id))
+                .map(f64::abs)
                 .min_by(f64::total_cmp);
-            (pass.residual.map(f64::abs), margin)
+            Some((forward.residual().map(f64::abs), margin))
         })
         .collect();
     let mean = |values: Moments| values.mean().filter(|m| *m > 0.0);

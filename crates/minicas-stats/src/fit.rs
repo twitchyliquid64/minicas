@@ -1,9 +1,12 @@
 //! The fit of the constants of an expression to the targets of a batch.
 use crate::batch::Batch;
-use crate::pass::{Op, Program};
+use crate::eval::Evaluator;
+use crate::float::Float;
+use crate::program::{Op, Program};
 use crate::stats::Loss;
 use minicas_core::TyValue;
 use minicas_core::ast::{BinaryOp, Node, NodeId};
+use std::borrow::Cow;
 use std::iter::once;
 
 /// The method that [fit_constants] uses.
@@ -20,26 +23,121 @@ pub enum Method {
     LevenbergMarquardt,
 }
 
+/// How [fit_constants] changes one constant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Scale {
+    /// The fit changes the constant by an offset.
+    #[default]
+    Linear,
+    /// The fit changes the constant by a factor. It uses the logarithm of
+    /// the constant as the parameter, so the constant stays positive. The
+    /// constant must be positive. See
+    /// [log_space_candidates](crate::log_space_candidates).
+    Log,
+}
+
+/// One constant that [fit_constants] changes.
+///
+/// ```
+/// # use minicas_core::ast::{Node, NodeIndex};
+/// # use minicas_stats::{Parameter, Scale};
+/// let n: Node = "3 * x".parse().unwrap();
+/// let three = NodeIndex::new(&n).id_at([0]).unwrap();
+/// assert_eq!(Parameter::log(three), Parameter { id: three, scale: Scale::Log });
+/// assert_eq!(Parameter::linear(three).scale, Scale::Linear);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Parameter {
+    /// The identifier of the constant.
+    pub id: NodeId,
+    /// How the fit changes the constant.
+    pub scale: Scale,
+}
+
+impl Parameter {
+    /// Returns a parameter that the fit changes by an offset.
+    pub fn linear(id: NodeId) -> Self {
+        Self {
+            id,
+            scale: Scale::Linear,
+        }
+    }
+
+    /// Returns a parameter that the fit changes by a factor.
+    pub fn log(id: NodeId) -> Self {
+        Self {
+            id,
+            scale: Scale::Log,
+        }
+    }
+}
+
 /// The constants that [fit_constants] can change.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Parameters {
-    /// Each constant that [fittable_constants] returns.
+    /// Each constant that [fittable_constants] returns, with
+    /// [Scale::Linear].
     #[default]
     Constants,
-    /// Only the constants with these identifiers.
-    Only(Vec<NodeId>),
+    /// Only these constants.
+    Only(Vec<Parameter>),
+}
+
+impl Parameters {
+    /// Returns each constant that [fittable_constants] returns for the
+    /// expression. A constant with an identifier in `log` has
+    /// [Scale::Log]. Each other constant has [Scale::Linear]. An
+    /// identifier in `log` that is not a fittable constant is not a
+    /// parameter.
+    ///
+    /// ```
+    /// # use minicas_core::ast::{Node, NodeIndex};
+    /// # use minicas_stats::{Parameter, Parameters};
+    /// let n: Node = "3 * x + 1".parse().unwrap();
+    /// let index = NodeIndex::new(&n);
+    /// let (three, one) = (index.id_at([0, 0]).unwrap(), index.id_at([1]).unwrap());
+    /// assert_eq!(
+    ///     Parameters::with_log_scale(&n, &[three]),
+    ///     Parameters::Only(vec![Parameter::log(three), Parameter::linear(one)])
+    /// );
+    /// ```
+    pub fn with_log_scale(expr: &Node, log: &[NodeId]) -> Self {
+        Self::Only(
+            fittable_constants(expr)
+                .into_iter()
+                .map(|id| {
+                    if log.contains(&id) {
+                        Parameter::log(id)
+                    } else {
+                        Parameter::linear(id)
+                    }
+                })
+                .collect(),
+        )
+    }
+}
+
+/// The float type that [fit_constants] evaluates the expression with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Precision {
+    /// `f64`. It gives the smallest rounding error.
+    #[default]
+    Double,
+    /// `f32`. The fit stops at a larger loss, because a step that is
+    /// smaller than the rounding error does not change the loss.
+    Single,
 }
 
 /// The settings of [fit_constants].
 ///
 /// ```
-/// # use minicas_stats::{FitOptions, Method};
+/// # use minicas_stats::{FitOptions, Method, Precision};
 /// let options = FitOptions {
 ///     method: Method::GradientDescent { rate: 0.1 },
 ///     max_iterations: 200,
 ///     ..FitOptions::default()
 /// };
-/// assert!(options.log_space.is_empty());
+/// assert_eq!(options.precision, Precision::Double);
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct FitOptions {
@@ -47,12 +145,9 @@ pub struct FitOptions {
     pub method: Method,
     /// The constants that the fit can change.
     pub parameters: Parameters,
-    /// The constants that the fit changes by a factor, not by an offset.
-    /// The fit then uses the logarithm of the constant as the parameter,
-    /// so the constant keeps its sign. A constant that is not positive
-    /// changes by an offset. See
-    /// [log_space_candidates](crate::log_space_candidates).
-    pub log_space: Vec<NodeId>,
+    /// The float type of the evaluation. The default is
+    /// [Precision::Double].
+    pub precision: Precision,
     /// The largest number of iterations. The default is 50.
     pub max_iterations: usize,
     /// The fit stops when an iteration decreases the loss by less than
@@ -65,7 +160,7 @@ impl Default for FitOptions {
         Self {
             method: Method::LevenbergMarquardt,
             parameters: Parameters::Constants,
-            log_space: Vec::new(),
+            precision: Precision::Double,
             max_iterations: 50,
             tolerance: 1e-12,
         }
@@ -87,7 +182,7 @@ pub struct FitReport {
 }
 
 /// An error from [fit_constants].
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum FitError {
     /// The batch has no targets.
     #[error("the batch has no targets")]
@@ -96,8 +191,14 @@ pub enum FitError {
     #[error("the expression has no constant to fit")]
     NoParameters,
     /// A parameter is not a rational constant of the expression.
-    #[error("node {0} is not a rational constant")]
-    NotAConstant(usize),
+    #[error("node {} is not a rational constant", .0.index())]
+    NotAConstant(NodeId),
+    /// A parameter with [Scale::Log] is a constant that is not positive.
+    #[error("the constant at node {} is not positive, so it has no logarithm", .0.index())]
+    NotPositive(NodeId),
+    /// Two parameters are the same constant.
+    #[error("the constant at node {} is a parameter two times", .0.index())]
+    DuplicateParameter(NodeId),
     /// The expression has no real value for any sample of the batch.
     #[error("the expression has no real value for any sample")]
     NoResiduals,
@@ -136,31 +237,20 @@ pub fn fittable_constants(expr: &Node) -> Vec<NodeId> {
         std::iter::successors(index.parent(id), |id| index.parent(*id))
             .any(|ancestor| matches!(program.op(ancestor), Op::Binary(BinaryOp::Cmp(_))))
     };
-    index
-        .ids()
-        .zip(expr.iter())
-        .filter(|(_, n)| {
-            n.as_const()
-                .is_some_and(|c| matches!(c.value(), TyValue::Rational(_)))
-        })
-        .filter(|(id, _)| !is_exponent(*id) && !in_comparison(*id))
-        .map(|(id, _)| id)
+    program
+        .constant_ids()
+        .iter()
+        .copied()
+        .filter(|id| !is_exponent(*id) && !in_comparison(*id))
         .collect()
-}
-
-/// How the fit changes one constant.
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum Scale {
-    /// The parameter is the constant.
-    Linear,
-    /// The parameter is the logarithm of the constant.
-    Log,
 }
 
 /// One constant that the fit changes.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Parameter {
+struct Slot {
     id: NodeId,
+    /// The position of the constant in the constants of the program.
+    position: usize,
     scale: Scale,
 }
 
@@ -185,61 +275,49 @@ impl Evaluation {
     }
 }
 
-/// The expression and the state of the fit.
-struct Model<'a> {
-    program: Program,
-    batch: &'a Batch,
-    parameters: Vec<Parameter>,
+/// The evaluator of the expression and the parameters of the fit.
+struct Model<'a, F> {
+    evaluator: Evaluator<'a, F>,
+    slots: Vec<Slot>,
 }
 
-impl Model<'_> {
-    /// Returns the expression with the constants set to the values, or
-    /// `None` if a value is not finite.
-    fn with_constants(&self, expr: &Node, values: &[f64]) -> Option<Node> {
-        self.parameters
-            .iter()
-            .zip(values)
-            .try_fold(expr.clone(), |mut expr, (parameter, value)| {
-                let path = self.program.index().path(parameter.id)?;
-                // A value that is not finite ends the fit at the last
-                // valid constants.
-                *expr.get_mut(path.iter())? = Node::constant(TyValue::try_from(*value).ok()?);
-                Some(expr)
-            })
-    }
-
-    /// Evaluates the expression for each sample. `values` holds the
-    /// current constants.
-    fn evaluate(&self, expr: &Node, values: &[f64]) -> Evaluation {
-        let k = self.parameters.len();
+impl<F: Float> Model<'_, F> {
+    /// Evaluates the expression for each sample. `constants` holds the
+    /// value of each constant of the program. The sums are `f64` for each
+    /// float type, so the rounding error of a sum does not grow with the
+    /// number of samples.
+    fn evaluate(&mut self, constants: &[f64]) -> Evaluation {
+        let Self { evaluator, slots } = self;
+        let k = slots.len();
         let empty = Evaluation {
             count: 0,
             sum_of_squares: 0.0,
             jtj: vec![vec![0.0; k]; k],
             jtr: vec![0.0; k],
         };
-        self.batch.samples().fold(empty, |mut sums, sample| {
-            let pass = self.program.run(expr, &sample);
-            let Some(r) = pass.residual else {
+        let floats: Vec<F> = constants.iter().map(|c| F::from_f64(*c)).collect();
+        // The buffer for the derivative of the root with respect to each
+        // parameter, for one sample.
+        let mut row = vec![0.0; k];
+        (0..evaluator.sample_count()).fold(empty, |mut sums, sample| {
+            let Some(forward) = evaluator.forward(sample, &floats) else {
                 return sums;
             };
-            // The derivative of the root with respect to each parameter.
+            let Some(r) = forward.residual().map(F::to_f64) else {
+                return sums;
+            };
+            let backward = forward.backward();
             // A constant in a part that the sample does not reach has no
             // effect. For a logarithmic parameter p with c = e^p, the
             // derivative with respect to p is c times the derivative with
             // respect to c.
-            let row: Vec<f64> = self
-                .parameters
-                .iter()
-                .zip(values)
-                .map(|(parameter, value)| {
-                    let s = pass.sensitivities[parameter.id.index()].unwrap_or(0.0);
-                    match parameter.scale {
-                        Scale::Linear => s,
-                        Scale::Log => s * value,
-                    }
-                })
-                .collect();
+            row.iter_mut().zip(slots.iter()).for_each(|(out, slot)| {
+                let s = backward.sensitivity(slot.id).map_or(0.0, F::to_f64);
+                *out = match slot.scale {
+                    Scale::Linear => s,
+                    Scale::Log => s * constants[slot.position],
+                };
+            });
             sums.count += 1;
             sums.sum_of_squares += r * r;
             sums.jtj.iter_mut().zip(&row).for_each(|(sum_row, a)| {
@@ -256,16 +334,39 @@ impl Model<'_> {
         })
     }
 
-    /// Returns the constants after a step of `delta` in the parameters.
-    fn step(&self, values: &[f64], delta: &[f64]) -> Vec<f64> {
-        self.parameters
+    /// Returns the constants after a step of `delta` in the parameters,
+    /// or `None` if a constant is not finite after the step.
+    fn step(&self, constants: &[f64], delta: &[f64]) -> Option<Vec<f64>> {
+        let next = self
+            .slots
             .iter()
-            .zip(values.iter().zip(delta))
-            .map(|(parameter, (value, d))| match parameter.scale {
-                Scale::Linear => value + d,
-                Scale::Log => value * d.exp(),
-            })
-            .collect()
+            .zip(delta)
+            .fold(constants.to_vec(), |mut next, (slot, d)| {
+                let value = &mut next[slot.position];
+                *value = match slot.scale {
+                    Scale::Linear => *value + d,
+                    Scale::Log => *value * d.exp(),
+                };
+                next
+            });
+        next.iter().all(|c| c.is_finite()).then_some(next)
+    }
+
+    /// Returns the expression with each parameter set to its value in
+    /// `constants`. The other constants keep their exact values.
+    fn write(&self, program: &Program, expr: &Node, constants: &[f64]) -> Node {
+        self.slots.iter().fold(expr.clone(), |mut expr, slot| {
+            let path = program
+                .index()
+                .path(slot.id)
+                .expect("the index has each constant of the program");
+            let value = TyValue::try_from(constants[slot.position])
+                .expect("the fit keeps only finite constants");
+            *expr
+                .get_mut(path.iter())
+                .expect("the program is the program of the expression") = Node::constant(value);
+            expr
+        })
     }
 }
 
@@ -346,6 +447,47 @@ fn step_for(method: Method, evaluation: &Evaluation, damping: f64) -> Option<Vec
     }
 }
 
+/// Returns the position and the scale of each parameter of the options.
+/// `constants` holds the value of each constant of the program.
+fn slots(
+    expr: &Node,
+    program: &Program,
+    constants: &[f64],
+    parameters: &Parameters,
+) -> Result<Vec<Slot>, FitError> {
+    let parameters: Cow<'_, [Parameter]> = match parameters {
+        Parameters::Constants => fittable_constants(expr)
+            .into_iter()
+            .map(Parameter::linear)
+            .collect(),
+        Parameters::Only(parameters) => Cow::Borrowed(parameters),
+    };
+    parameters
+        .iter()
+        .enumerate()
+        .map(|(i, parameter)| {
+            // The identifiers of the constants are in pre-order, so they
+            // are sorted. The error of the search is the position for an
+            // insertion, which has no use here.
+            let position = program
+                .constant_ids()
+                .binary_search(&parameter.id)
+                .map_err(|_| FitError::NotAConstant(parameter.id))?;
+            if parameters.iter().take(i).any(|p| p.id == parameter.id) {
+                return Err(FitError::DuplicateParameter(parameter.id));
+            }
+            if parameter.scale == Scale::Log && constants[position] <= 0.0 {
+                return Err(FitError::NotPositive(parameter.id));
+            }
+            Ok(Slot {
+                id: parameter.id,
+                position,
+                scale: parameter.scale,
+            })
+        })
+        .collect()
+}
+
 /// Changes the constants of the expression to decrease the mean squared
 /// error between the expression and the targets of the batch.
 ///
@@ -353,15 +495,21 @@ fn step_for(method: Method, evaluation: &Evaluation, damping: f64) -> Option<Vec
 /// samples for which the expression has a real value. The fit does not
 /// accept constants that give a value to fewer samples.
 ///
-/// The new constants are the exact rational values of floats.
+/// The fit evaluates the expression with floats of the type that
+/// [FitOptions::precision] selects, not with exact arithmetic. It builds
+/// one [Program] and evaluates it with different constants in each
+/// iteration. The new constants are the exact rational values of floats.
+/// A constant that is not a parameter keeps its exact value.
 ///
 /// # Errors
 ///
 /// Returns [FitError::NoTargets] if the batch has no targets,
 /// [FitError::NoParameters] if there is no constant to fit,
 /// [FitError::NotAConstant] if a parameter in the options is not a
-/// rational constant, and [FitError::NoResiduals] if the expression has no
-/// real value for any sample.
+/// rational constant, [FitError::DuplicateParameter] if two parameters are
+/// the same constant, [FitError::NotPositive] if a parameter with
+/// [Scale::Log] is not positive, and [FitError::NoResiduals] if the
+/// expression has no real value for any sample.
 ///
 /// ```
 /// # use minicas_core::ast::Node;
@@ -380,46 +528,31 @@ pub fn fit_constants(
     batch: &Batch,
     options: &FitOptions,
 ) -> Result<FitReport, FitError> {
+    match options.precision {
+        Precision::Double => fit::<f64>(expr, batch, options),
+        Precision::Single => fit::<f32>(expr, batch, options),
+    }
+}
+
+/// Fits the constants with floats of the type `F`. See [fit_constants].
+fn fit<F: Float>(expr: &Node, batch: &Batch, options: &FitOptions) -> Result<FitReport, FitError> {
     if batch.targets().is_none() {
         return Err(FitError::NoTargets);
     }
     let program = Program::new(expr);
-    let ids = match &options.parameters {
-        Parameters::Constants => fittable_constants(expr),
-        Parameters::Only(ids) => ids.clone(),
-    };
-    let constants = ids
-        .iter()
-        .map(|id| {
-            program
-                .index()
-                .node(expr, *id)
-                .and_then(Node::as_const)
-                .and_then(|c| c.value().to_f64())
-                .ok_or(FitError::NotAConstant(id.index()))
-        })
-        .collect::<Result<Vec<f64>, _>>()?;
-    if constants.is_empty() {
+    let constants: Vec<f64> = program
+        .constants(expr)
+        .expect("the program is the program of the expression");
+    let slots = slots(expr, &program, &constants, &options.parameters)?;
+    if slots.is_empty() {
         return Err(FitError::NoParameters);
     }
-    let model = Model {
-        program,
-        batch,
-        parameters: ids
-            .iter()
-            .zip(&constants)
-            .map(|(id, value)| Parameter {
-                id: *id,
-                scale: if options.log_space.contains(id) && *value > 0.0 {
-                    Scale::Log
-                } else {
-                    Scale::Linear
-                },
-            })
-            .collect(),
+    let mut model = Model {
+        evaluator: program.evaluator::<F>(batch),
+        slots,
     };
 
-    let initial = model.evaluate(expr, &constants);
+    let initial = model.evaluate(&constants);
     if initial.count == 0 {
         return Err(FitError::NoResiduals);
     }
@@ -427,22 +560,22 @@ pub fn fit_constants(
 
     // The state of the iteration. Each pass tries one step and keeps it
     // only if it decreases the loss.
-    let mut current = (expr.clone(), constants, initial);
+    let mut current = (constants, initial);
     let mut damping = 1e-3;
     let mut iterations = 0;
     for _ in 0..options.max_iterations {
-        let (current_expr, values, evaluation) = &current;
-        let candidate = step_for(options.method, evaluation, damping).and_then(|delta| {
-            let values = model.step(values, &delta);
-            let expr = model.with_constants(current_expr, &values)?;
-            let evaluation = model.evaluate(&expr, &values);
-            (evaluation.count == current.2.count && evaluation.loss().is_finite())
-                .then_some((expr, values, evaluation))
-        });
-        let improved = candidate.filter(|(_, _, e)| e.loss() < evaluation.loss());
+        let (constants, evaluation) = &current;
+        let candidate = step_for(options.method, evaluation, damping)
+            .and_then(|delta| model.step(constants, &delta))
+            .and_then(|constants| {
+                let next = model.evaluate(&constants);
+                (next.count == evaluation.count && next.loss().is_finite())
+                    .then_some((constants, next))
+            });
+        let improved = candidate.filter(|(_, next)| next.loss() < evaluation.loss());
         match (improved, options.method) {
             (Some(next), _) => {
-                let decrease = evaluation.loss() - next.2.loss();
+                let decrease = evaluation.loss() - next.1.loss();
                 let done = decrease <= options.tolerance * evaluation.loss();
                 current = next;
                 damping = (damping * 0.3).max(1e-12);
@@ -457,9 +590,14 @@ pub fn fit_constants(
         }
     }
 
-    let (expr, _, evaluation) = current;
+    let (constants, evaluation) = current;
     Ok(FitReport {
-        expr,
+        // With no kept step, each constant keeps its exact value.
+        expr: if iterations == 0 {
+            expr.clone()
+        } else {
+            model.write(&program, expr, &constants)
+        },
         initial_loss,
         final_loss: evaluation.loss(),
         iterations,
@@ -573,7 +711,7 @@ mod tests {
         let n: Node = "1 * x + 0".parse().unwrap();
         let index = NodeIndex::new(&n);
         let options = FitOptions {
-            parameters: Parameters::Only(vec![index.id_at([1]).unwrap()]),
+            parameters: Parameters::Only(vec![Parameter::linear(index.id_at([1]).unwrap())]),
             ..FitOptions::default()
         };
         let report = fit_constants(&n, &batch(&XS, |x| x + 7.0), &options).unwrap();
@@ -587,7 +725,7 @@ mod tests {
         let n: Node = "2 * x".parse().unwrap();
         let index = NodeIndex::new(&n);
         let options = FitOptions {
-            log_space: vec![index.id_at([0]).unwrap()],
+            parameters: Parameters::Only(vec![Parameter::log(index.id_at([0]).unwrap())]),
             ..FitOptions::default()
         };
         let report = fit_constants(&n, &batch(&XS, |x| -x), &options).unwrap();
@@ -600,7 +738,7 @@ mod tests {
         let n: Node = "2 * x".parse().unwrap();
         let index = NodeIndex::new(&n);
         let options = FitOptions {
-            log_space: vec![index.id_at([0]).unwrap()],
+            parameters: Parameters::Only(vec![Parameter::log(index.id_at([0]).unwrap())]),
             ..FitOptions::default()
         };
         let report = fit_constants(&n, &batch(&XS, |x| 1000.0 * x), &options).unwrap();
@@ -623,8 +761,8 @@ mod tests {
         let index = NodeIndex::new(&n);
         let options = FitOptions {
             parameters: Parameters::Only(vec![
-                index.id_at([0, 0]).unwrap(),
-                index.id_at([1, 1]).unwrap(),
+                Parameter::linear(index.id_at([0, 0]).unwrap()),
+                Parameter::linear(index.id_at([1, 1]).unwrap()),
             ]),
             ..FitOptions::default()
         };
@@ -652,12 +790,33 @@ mod tests {
         let index = NodeIndex::new(&n);
         let x = index.id_at([1]).unwrap();
         let options = FitOptions {
-            parameters: Parameters::Only(vec![x]),
+            parameters: Parameters::Only(vec![Parameter::linear(x)]),
             ..FitOptions::default()
         };
         assert_eq!(
             fit_constants(&n, &with_targets, &options),
-            Err(FitError::NotAConstant(x.index()))
+            Err(FitError::NotAConstant(x))
+        );
+
+        let one = index.id_at([0]).unwrap();
+        let twice = FitOptions {
+            parameters: Parameters::Only(vec![Parameter::linear(one), Parameter::log(one)]),
+            ..FitOptions::default()
+        };
+        assert_eq!(
+            fit_constants(&n, &with_targets, &twice),
+            Err(FitError::DuplicateParameter(one))
+        );
+
+        let negative = Node::constant(-2) * Node::var("x");
+        let constant = NodeIndex::new(&negative).id_at([0]).unwrap();
+        let log = FitOptions {
+            parameters: Parameters::Only(vec![Parameter::log(constant)]),
+            ..FitOptions::default()
+        };
+        assert_eq!(
+            fit_constants(&negative, &with_targets, &log),
+            Err(FitError::NotPositive(constant))
         );
 
         let unknown: Node = "1 * z".parse().unwrap();
@@ -665,6 +824,39 @@ mod tests {
             fit_constants(&unknown, &with_targets, &FitOptions::default()),
             Err(FitError::NoResiduals)
         );
+    }
+
+    #[test]
+    fn constant_that_is_not_a_parameter_keeps_its_exact_value() {
+        // Constant folding gives the constant one third, which has no
+        // exact float value.
+        let folded = |text: &str| {
+            let mut n: Node = text.parse().unwrap();
+            minicas_core::ast::fold(&mut n).unwrap();
+            n
+        };
+        let n = folded("1 * x + 1 / 3");
+        assert_eq!(Program::new(&n).constant_ids().len(), 2);
+        let index = NodeIndex::new(&n);
+        let options = FitOptions {
+            parameters: Parameters::Only(vec![Parameter::linear(index.id_at([0, 0]).unwrap())]),
+            ..FitOptions::default()
+        };
+        let report = fit_constants(&n, &batch(&XS, |x| 2.0 * x + 1.0 / 3.0), &options).unwrap();
+        assert_eq!(report.expr, folded("2 * x + 1 / 3"));
+    }
+
+    #[test]
+    fn single_precision_fits_to_the_rounding_error_of_f32() {
+        let n: Node = "1 / (x + 4)".parse().unwrap();
+        let options = FitOptions {
+            precision: Precision::Single,
+            ..FitOptions::default()
+        };
+        let report = fit_constants(&n, &batch(&XS, |x| 4.0 / (x + 5.0)), &options).unwrap();
+        assert!(report.final_loss < 1e-9, "{}", report.final_loss);
+        assert!((constant_at(&report.expr, &[0]) - 4.0).abs() < 1e-3);
+        assert!((constant_at(&report.expr, &[1, 1]) - 5.0).abs() < 1e-3);
     }
 
     #[test]

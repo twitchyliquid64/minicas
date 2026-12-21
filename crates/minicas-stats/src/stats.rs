@@ -2,7 +2,7 @@
 use crate::batch::Batch;
 use crate::histogram::{BinnedMean, Histogram};
 use crate::moments::Moments;
-use crate::pass::{ErrorKind, Num, Op, Program, SamplePass, selected_operand};
+use crate::program::{ErrorKind, NodeValue, Op, Program, SamplePass, selected_operand};
 use minicas_core::TyValue;
 use minicas_core::ast::{BinaryOp, Node, NodeId, NodeIndex, Observation};
 use std::collections::BTreeMap;
@@ -227,9 +227,13 @@ pub struct NodeStats {
 /// What one sample gives to the statistics of one node.
 struct NodeView<'a> {
     op: Op,
-    value: Num,
+    value: NodeValue<f64>,
     exact: &'a Observation,
-    operands: &'a [Num],
+    /// The values of the operands of a binary operation, if the two are
+    /// real numbers.
+    operands: Option<(f64, f64)>,
+    /// The operand that a piecewise function selects.
+    selected: Option<usize>,
     sensitivity: Option<f64>,
     rounding: Option<f64>,
     residual: Option<f64>,
@@ -256,8 +260,8 @@ impl NodeStats {
     fn observe(&mut self, view: &NodeView<'_>) {
         self.samples += 1;
         let value = match view.value {
-            Num::NotReached => return,
-            Num::Error { kind, origin } => {
+            NodeValue::NotReached => return,
+            NodeValue::Error { kind, origin } => {
                 self.reached += 1;
                 if origin {
                     *self.errors.entry(kind).or_default() += 1;
@@ -266,12 +270,12 @@ impl NodeStats {
                 }
                 return;
             }
-            Num::Bool(b) => {
+            NodeValue::Bool(b) => {
                 self.bools += 1;
                 self.truths += u64::from(b);
                 None
             }
-            Num::Real(v) => {
+            NodeValue::Real(v) => {
                 self.values.push(v);
                 self.histogram.push(v);
                 self.zeros += u64::from(v == 0.0);
@@ -286,10 +290,10 @@ impl NodeStats {
         }
 
         match (view.op, view.operands) {
-            (Op::Binary(BinaryOp::Cmp(_)), [Num::Real(a), Num::Real(b)]) => {
+            (Op::Binary(BinaryOp::Cmp(_)), Some((a, b))) => {
                 self.margin.push(a - b);
             }
-            (Op::Binary(BinaryOp::Add | BinaryOp::Sub), [Num::Real(a), Num::Real(b)]) => {
+            (Op::Binary(BinaryOp::Add | BinaryOp::Sub), Some((a, b))) => {
                 let magnitude = a.abs() + b.abs();
                 // Evaluation is exact, so a result of zero means that the
                 // operands are equal. That result has no rounding error.
@@ -297,14 +301,14 @@ impl NodeStats {
                     self.cancellation.push(v.abs() / magnitude);
                 }
             }
-            (Op::Binary(BinaryOp::Min), [Num::Real(a), Num::Real(b)]) => {
+            (Op::Binary(BinaryOp::Min), Some((a, b))) => {
                 self.select(usize::from(a > b));
             }
-            (Op::Binary(BinaryOp::Max), [Num::Real(a), Num::Real(b)]) => {
+            (Op::Binary(BinaryOp::Max), Some((a, b))) => {
                 self.select(usize::from(a < b));
             }
-            (Op::Piecewise, operands) => {
-                if let Some(operand) = selected_operand(operands) {
+            (Op::Piecewise, _) => {
+                if let Some(operand) = view.selected {
                     self.select(operand / 2);
                 }
             }
@@ -632,7 +636,10 @@ impl ExprStats {
                     op,
                     value: pass.values[id.index()],
                     exact,
-                    operands: &program.operands(id, &pass.values),
+                    operands: program.real_operands(id, &pass.values),
+                    selected: matches!(op, Op::Piecewise)
+                        .then(|| selected_operand(program.operands(id, &pass.values)))
+                        .flatten(),
                     sensitivity: pass.sensitivities[id.index()],
                     rounding: pass.rounding[id.index()],
                     residual: pass.residual,
@@ -678,7 +685,9 @@ impl ExprStats {
     /// assert_eq!(root.values().mean(), Some(3.0));
     /// ```
     pub fn merge(self, other: &Self) -> Result<Self, MergeError> {
-        if self.program != other.program {
+        // The index also compares the constants. Equal programs can have
+        // different constants.
+        if self.program.index() != other.program.index() {
             return Err(MergeError::ExpressionMismatch);
         }
         if self.loss != other.loss {

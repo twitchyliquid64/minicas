@@ -1,7 +1,8 @@
 # PLAN_STATS: per-node statistics for a batch evaluation
 
 Status: phases 1 to 5 are implemented, and the facade and README part of
-phase 6. The section "Not implemented" lists the rest.
+phase 6. The float evaluator of section 6 is implemented. The section "Not
+implemented" lists the rest.
 
 ## Goal
 
@@ -54,21 +55,40 @@ All accumulators are streaming and have `merge`, so batches can be split and com
 
 Standard:
 
-- `fit_constants`: Levenberg-Marquardt (default) or gradient descent. It builds the Jacobian from the sensitivities of the constants for each sample. A step is kept only if the loss decreases and no sample loses its value.
+- `fit_constants`: Levenberg-Marquardt (default) or gradient descent. It builds the Jacobian from the sensitivities of the constants for each sample. A step is kept only if the loss decreases and no sample loses its value. It evaluates with the float evaluator of section 6. The loss is the squared error.
 - `fittable_constants`: all rational constants, without exponents, root indices and constants in comparisons.
+- `FitOptions::parameters` is `Parameters::Constants` (each fittable constant) or `Parameters::Only(Vec<Parameter>)`. A `Parameter` is an identifier and a `Scale` (`Linear` or `Log`). A parameter that is not a rational constant, a parameter that occurs two times, and a `Log` parameter that is not positive are errors.
+- `FitOptions::precision` selects `f64` (`Double`, the default) or `f32` (`Single`).
 
 Based on the distributions:
 
 - A. Local affine correction (`affine_corrections`). To first order, a change `Δ` at a node moves the root by `s·Δ`. Solve `Δ = a + b·v` by least squares from the five sums. The proposal wraps the node as `a + (1+b)·node`, or changes the constant. No extra evaluation is needed.
 - B. Blame ranking (`rank_blame`). Rank nodes by the loss decrease that A predicts. This targets a mutation or replacement in a structure search.
 - C. Residual by value bin (`residual_splits`). The value of a node where the mean residual changes sign. It is a place for a piecewise split or a non-linear term.
-- D. Threshold tuning (`tune_thresholds`). A condition has no gradient. Try shifts of the right operand between the observed margins (at most 32 for one comparison) and measure the loss over the batch.
+- D. Threshold tuning (`tune_thresholds`). A condition has no gradient. Try shifts of the right operand between the observed margins (at most 32 for one comparison) and measure the loss over the batch. A shift changes only a constant, so one program evaluates each shift of one comparison.
 - E. Pruning (`prune`). One rational value for each sample: a constant. `min`/`max` with one operand always selected: that operand. A piecewise function loses the branches that no sample selects.
 - F. Numerical health (`health`, `select_form`). Warnings for cancellation, rounding error and errors at their origin. `select_form` chooses the best of several equivalent forms; the caller produces the forms, for example with `minicas-crs`.
-- G. Reparameterisation (`log_space_candidates`, `FitOptions::log_space`). A positive scale constant whose other operand is positive and covers a factor of 100 is fitted in log space.
+- G. Reparameterisation (`log_space_candidates`, `Parameters::with_log_scale`). A positive, fittable scale constant whose other operand is positive and covers a factor of 100 is fitted in log space.
 - H. Resampling (`resample_weights`, `Batch::resample`). Weight the next batch toward samples with a large residual or a small margin. The draw is systematic and uses no random numbers.
 
-The strategies return proposals (`Proposal { id, path, replacement, predicted_gain, kind }`). The caller applies a proposal with `Proposal::apply` and collects new statistics.
+The strategies return proposals (`Proposal { path, replacement, kind }`). The caller applies a proposal with `Proposal::apply` and collects new statistics.
+
+- A proposal names its subexpression by the path only. A path stays valid when a different subexpression is replaced. A `NodeId` does not.
+- `ProposalKind` holds the effect on the loss: `AffineCorrection { predicted_gain }` (squared error, to first order), `Threshold { gain }` (measured, for the given loss function), and three kinds that keep the value of the expression for each sample. `Proposal::gain` returns the gain or `None`.
+
+### 6. Float evaluator (`Program`, `Evaluator`, `Float`)
+
+The exact trace is too slow for a loop that evaluates the batch many times. Such a loop changes only the constants, so the structure and the constants are separate:
+
+- `Program`: the structure of an expression. It holds the `NodeIndex`, the operator of each node, the variables and the identifiers of the rational constants. It does not hold the values of the constants. Two programs are equal if the structures are equal. `Program::describes` is the check for an expression.
+- The constants are a slice of floats, one for each identifier in `Program::constant_ids`. `Program::constants` reads them from an expression, and `Program::with_constants` writes them to an expression.
+- `Evaluator<F>`: built from a program and a batch. It converts the columns to `F` one time and finds the column of each variable one time. It holds the buffers for the values and the sensitivities, so the evaluation of a sample does not allocate.
+- `Evaluator::forward(row, constants)` returns a `Forward`: the `NodeValue` of each node, the residual and the margin of a comparison. `Forward::backward` computes the sensitivities and returns a `Backward`. The sensitivities exist only in a `Backward`, so they cannot be read before they are computed.
+- `Float`: a sealed trait for `f32` and `f64`. The sums of `fit_constants` are `f64` for each float type.
+- The float evaluation has the rules of the trace: all operands are evaluated, the error of the left operand has priority, and a piecewise function evaluates only the selected branch. It differs in the rounding, in the overflow of the float type and in `==`, which compares the rounded values.
+- The exact pass and the float evaluator use the same reverse pass (`Program::backward`) and the same partial derivatives.
+
+Measured for one fit of 5 constants over 2000 samples (release build, 11 to 12 iterations): 377 ms with the exact trace, 8 ms with the `f64` evaluator.
 
 ## Crate layout and API impact
 
@@ -78,13 +98,16 @@ The strategies return proposals (`Proposal { id, path, replacement, predicted_ga
 
 ## Decisions on the open questions
 
-- The trace is exact and the statistics are `f64`. Speed is the cost: each sample is a rational evaluation.
+- The trace is exact and the statistics are `f64`. Speed is the cost: each sample is a rational evaluation. `ExprStats::collect` keeps the exact trace, because `Distinct`, `prune` and the rounding error estimate need exact values. The functions that evaluate the batch many times use the float evaluator.
+- `ExprStats` does not own its expression. The statistics depend on the constants, so the check for stale statistics compares the constants too. A `Program` does not depend on the constants.
+- The float type is a type parameter of the evaluator, not of the whole crate. The statistics and the sums of the fit are `f64`.
 - The statistics are in a new crate, not in `minicas-core`.
 - Proposals are returned to the caller. No function applies them in a loop.
 
 ## Not implemented
 
-- An `f64` evaluator for speed. Fitting evaluates the batch with rational numbers on each iteration.
+- Statistics from the float evaluator. `ExprStats::collect` evaluates each sample with rational numbers, and it allocates for each sample.
+- A loss function other than the squared error in `fit_constants`, `rank_blame`, `affine_corrections` and `residual_splits`. `Loss::AbsoluteError` changes the gradient statistics and the loss of `tune_thresholds` only.
 - One trace per sign choice of `±`. An expression with `±` has an error for each sample.
 - Boolean variables in a batch.
 - Per-sample columns kept in the statistics. `fit_constants` runs its own pass for the Jacobian.

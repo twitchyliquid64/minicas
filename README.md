@@ -170,6 +170,13 @@ errors, the selected branches and the gradient of the loss against the
 targets. The functions of `minicas::stats` use the statistics to change the
 expression. `PLAN_STATS.md` describes the design.
 
+`ExprStats::collect` uses exact arithmetic. `fit_constants` and
+`tune_thresholds` evaluate the batch many times, so they use floats. A
+`Program` holds the structure of an expression without the values of its
+constants, and its `Evaluator` evaluates each sample with `f64` or `f32`
+floats. Use these types for a loop of your own that changes only the
+constants.
+
 ```rust
 use minicas::prelude::*;
 use minicas::stats::{Batch, ExprStats, FitOptions, Loss, fit_constants, prune, tune_thresholds};
