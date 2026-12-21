@@ -1,8 +1,47 @@
-/// A compact representation of the path to take through an AST to
-/// reach a certain node.
+/// The path from the root of an expression to one of its subexpressions.
+///
+/// A path is a sequence of steps. Each step is the index of a direct
+/// subexpression, as [Node::children](crate::ast::Node::children) gives
+/// them. [Node::get](crate::ast::Node::get) describes the meaning of each
+/// index. An empty path identifies the root.
+///
+/// Most paths in an expression are short, and most steps are 0 or 1,
+/// because unary and binary operations have one or two operands. The type
+/// therefore has two representations:
+///
+/// - [Path::Opt] packs the steps into one `u64` and does not allocate.
+/// - [Path::Vec] keeps the steps in a `Vec<usize>`.
+///
+/// [Path::push] starts with [Path::Opt]. It changes the path to [Path::Vec]
+/// when a step is larger than 3 or when the `u64` has no space for one more
+/// step. The change does not go back. Equality and hashing compare only the
+/// steps, so the same steps in the two representations are equal.
+///
+/// ```
+/// # use minicas_core::Path;
+/// let mut path = Path::default();
+/// path.push(1);
+/// path.push(0);
+/// assert!(matches!(path, Path::Opt(..)));
+/// assert_eq!(path.iter().collect::<Vec<_>>(), vec![1, 0]);
+///
+/// // A piecewise function can have more than four direct subexpressions.
+/// path.push(4);
+/// assert!(matches!(path, Path::Vec(_)));
+/// assert_eq!(path, Path::Vec(vec![1, 0, 4]));
+/// ```
 #[derive(Debug, Clone, Eq)]
 pub enum Path {
+    /// The compact representation, for at most 16 steps from 0 to 3.
+    ///
+    /// The first field holds one step in each group of 4 bits, with the
+    /// last step in the least significant group. In each group, bits 1 and
+    /// 2 hold the step. Bit 0 is set only for a step of 0, so a group is
+    /// never zero. Bit 3 is not used. The second field is the number of
+    /// steps.
     Opt(u64, usize),
+    /// The general representation, for steps of any size and paths of any
+    /// length.
     Vec(Vec<usize>),
 }
 
@@ -44,12 +83,29 @@ impl From<Path> for Vec<usize> {
 }
 
 impl Path {
+    /// Returns a path with the single step `u`. This path identifies a
+    /// direct subexpression of the root.
+    ///
+    /// ```
+    /// # use minicas_core::Path;
+    /// assert_eq!(Path::with_next(1), Path::from(vec![1]));
+    /// ```
     pub fn with_next(u: usize) -> Self {
         let mut out = Self::default();
         out.push(u);
         out
     }
 
+    /// Appends the step `u` to the end of the path. Changes the path to
+    /// [Path::Vec] if [Path::Opt] cannot hold the step.
+    ///
+    /// ```
+    /// # use minicas_core::Path;
+    /// let mut path = Path::default();
+    /// path.push(0);
+    /// path.push(7);
+    /// assert_eq!(path.iter().collect::<Vec<_>>(), vec![0, 7]);
+    /// ```
     pub fn push(&mut self, u: usize) {
         match self {
             Self::Opt(v, cnt) => match stuffed_val_push(*v, u) {
@@ -67,6 +123,15 @@ impl Path {
         }
     }
 
+    /// Returns an iterator over the steps of the path, from the root to the
+    /// subexpression.
+    ///
+    /// ```
+    /// # use minicas_core::{ast::Node, Path};
+    /// let n: Node = "x + 2y".parse().unwrap();
+    /// let path = Path::from(vec![1, 1]);
+    /// assert_eq!(n.get(path.iter()), Some(&Node::var("y")));
+    /// ```
     pub fn iter<'a>(&'a self) -> PathIter<'a> {
         PathIter {
             path: self,
@@ -75,7 +140,8 @@ impl Path {
     }
 }
 
-/// An iterator over the values in a [Path].
+/// An iterator over the steps of a [Path], from the root to the
+/// subexpression.
 pub struct PathIter<'a> {
     path: &'a Path,
     offset: usize,
@@ -191,5 +257,16 @@ mod tests {
 
         let set: HashSet<Path> = [compact, expanded].into_iter().collect();
         assert_eq!(set.len(), 1);
+    }
+
+    #[test]
+    fn opt_holds_sixteen_steps() {
+        let mut path = Path::from(vec![3; 16]);
+        assert!(matches!(path, Path::Opt(..)));
+        assert_eq!(path.iter().collect::<Vec<_>>(), vec![3; 16]);
+
+        path.push(3);
+        assert!(matches!(path, Path::Vec(_)));
+        assert_eq!(path.iter().collect::<Vec<_>>(), vec![3; 17]);
     }
 }
