@@ -60,6 +60,8 @@ Standard:
 - `fittable_constants`: all rational constants, without exponents, root indices and constants in comparisons.
 - `FitOptions::parameters` is `Parameters::Constants` (each fittable constant) or `Parameters::Only(Vec<Parameter>)`. A `Parameter` is an identifier and a `Scale` (`Linear` or `Log`). A parameter that is not a rational constant, a parameter that occurs two times, and a `Log` parameter that is not positive are errors.
 - `FitOptions::precision` selects `f64` (`Double`, the default) or `f32` (`Single`).
+- `redundant_directions`: the changes of the parameters that change no value for any sample, to first order. For such a direction `v`, `J v = 0`. The function scales each parameter to a diagonal of 1 in `J^T J` and returns the eigenvectors with an eigenvalue of at most `tolerance` times the largest eigenvalue (Jacobi method). It needs no list of patterns: it finds an embedding plus a constant, a sum of two embeddings and a product of two constants. A parameter with no effect on any sample is not a part of a direction.
+- `FitOptions::gauge` is `Gauge::Free` (the default: the starting constants select one of the equal sets of constants) or `Gauge::MinimumNorm`. With `MinimumNorm`, the fit moves the converged constants along the redundant directions to the set with the smallest sum of the squares of the entries of embeddings. The combinations of directions that change no entry get the smallest sum of the squares of all parameters. For an embedding plus a constant, the entries get a mean of zero. Each move is followed by steps of the fit, because a direction can be redundant only to first order. A move is kept only if the loss does not increase by more than the rounding error and the constants become smaller. If not, the move is made shorter. `FitReport::redundant` lists the directions.
 - The entries of an embedding are constants, so the fit learns one value for each variant. The row of the Jacobian for a sample holds only the parameters that the sample reaches. `FitReport::unidentified` lists the parameters with no effect on any sample, such as the entry for a variant that no sample has. The fit does not change them.
 
 Based on the distributions:
@@ -96,6 +98,8 @@ Measured for one fit of 5 constants over 2000 samples (release build, 11 to 12 i
 
 Measured for one forward and one backward evaluation of one sample of `s[...] * x` (release build, `cargo run --release -p minicas-stats --example embed_cost`): 30 ns with 3 variants, 28 ns with 30 and 28 ns with 300. The piecewise function with the same values needs 54 ns, 259 ns and 2047 ns. A fit of the 300 entries over 20000 samples needs 116 ms. The solution of the linear system of the Levenberg-Marquardt method is dense, so it grows with the cube of the number of parameters.
 
+Measured for one fit of an embedding plus a constant over 20000 samples (release build): 21 ms with `Gauge::Free` and 39 ms with `Gauge::MinimumNorm` for 3 variants, 28 ms and 69 ms for 100 variants, 132 ms and 1854 ms for 300 variants. The eigenvalue method for the redundant directions is dense, and it needs several passes over the matrix.
+
 ## Crate layout and API impact
 
 - `minicas-core`: adds `Trace`, `Observation`, `NodeId`, `NodeIndex`, `Node::trace`. Additive, not a breaking change.
@@ -116,8 +120,9 @@ Measured for one forward and one backward evaluation of one sample of `s[...] * 
 - A loss function other than the squared error in `fit_constants`, `rank_blame`, `affine_corrections` and `residual_splits`. `Loss::AbsoluteError` changes the gradient statistics and the loss of `tune_thresholds` only.
 - One trace per sign choice of `±`. An expression with `±` has an error for each sample.
 - Boolean variables in a batch.
-- A sparse solution of the linear system of the Levenberg-Marquardt method. The entries of one embedding do not interact, but the solution treats the matrix as dense.
-- A constraint that removes the redundant direction of an embedding plus an offset, such as entries with a mean of zero. The damping of the Levenberg-Marquardt method selects one solution.
+- A sparse solution of the linear system of the Levenberg-Marquardt method. The entries of one embedding do not interact, but the solution treats the matrix as dense. The search for the redundant directions also treats the matrix as dense.
+- A move along a direction that is almost redundant. `redundant_directions` reports such a direction if the tolerance is larger, with its curvature.
+- A warning for a redundant direction in `health`. `health` reads `ExprStats`, which has no cross terms between the parameters.
 - An embedding with a vector value. An embedding of dimension d is d embeddings with the same selector.
 - Per-sample columns kept in the statistics. `fit_constants` runs its own pass for the Jacobian.
 - Automatic verification of a `prune` proposal with `eval_interval`. `interval_range` is available to the caller.

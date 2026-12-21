@@ -287,6 +287,35 @@ let fitted = fit_constants(&n, &batch, &FitOptions::default()).unwrap();
 assert_eq!(fitted.expr, "a[Yes: 2, No: 3] * x".parse().unwrap());
 ```
 
+Some expressions have more than one set of constants with the same values.
+In `a[Yes: 1, No: 2] + 10`, an increase of each entry and the same decrease
+of the constant change no value. `redundant_directions` returns these
+changes for an expression and a batch. With `Gauge::MinimumNorm`,
+`fit_constants` returns one set that does not depend on the starting
+constants: the entries of an embedding plus a constant have a mean of zero.
+
+```rust
+use minicas::core::EnumTy;
+use minicas::prelude::*;
+use minicas::stats::{Batch, FitOptions, Gauge, Program, fit_constants};
+
+let n: Node = "a[Yes: 0, No: 0] + 0".parse().unwrap();
+let answer = EnumTy::new(["Yes", "No"]).unwrap();
+let batch = Batch::new([("x", vec![0.0, 0.0])])
+    .unwrap()
+    .with_categories("a", answer.clone(), answer.variants())
+    .unwrap()
+    .with_targets(vec![11.0, 12.0])
+    .unwrap();
+let options = FitOptions { gauge: Gauge::MinimumNorm, ..FitOptions::default() };
+let fitted = fit_constants(&n, &batch, &options).unwrap();
+// The fitted constants are floats: the entries -0.5 and 0.5, and 11.5.
+let constants: Vec<f64> = Program::new(&fitted.expr).constants(&fitted.expr).unwrap();
+let expected = [-0.5, 0.5, 11.5];
+assert!(constants.iter().zip(expected).all(|(c, e)| (c - e).abs() < 1e-9));
+assert_eq!(fitted.redundant.len(), 1);
+```
+
 ## Rewrite rules
 
 The rules are TOML files in `crates/minicas-crs/rules/`, one file for each

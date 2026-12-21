@@ -97,7 +97,7 @@ mod stats;
 pub use stats::{AffineFit, Distinct, ExprStats, Loss, MergeError, NodeStats, interval_range};
 mod fit;
 pub use fit::{
-    FitError, FitOptions, FitReport, Method, Parameter, Parameters, Precision, Scale,
+    FitError, FitOptions, FitReport, Gauge, Method, Parameter, Parameters, Precision, Scale,
     fit_constants, fittable_constants,
 };
 mod redundancy;

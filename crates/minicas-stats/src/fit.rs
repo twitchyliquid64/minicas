@@ -3,9 +3,10 @@ use crate::batch::Batch;
 use crate::eval::Evaluator;
 use crate::float::Float;
 use crate::program::{Op, Program};
+use crate::redundancy::{RedundantDirection, minimum_norm_step, null_directions};
 use crate::stats::Loss;
 use minicas_core::TyValue;
-use minicas_core::ast::{BinaryOp, Node, NodeId};
+use minicas_core::ast::{BinaryOp, Node, NodeId, UnaryOp};
 use std::borrow::Cow;
 use std::iter::once;
 
@@ -128,6 +129,69 @@ pub enum Precision {
     Single,
 }
 
+impl Precision {
+    /// Returns the relative rounding error of one operation with the float
+    /// type.
+    fn epsilon(self) -> f64 {
+        match self {
+            Self::Double => f64::EPSILON,
+            Self::Single => f64::from(f32::EPSILON),
+        }
+    }
+}
+
+/// What [fit_constants] does if more than one set of constants gives the
+/// same values. See [redundant_directions](crate::redundant_directions).
+///
+/// An expression such as `a[Yes: 1, No: 2] + 10` has many sets of
+/// constants with the same values: an increase of each entry and the same
+/// decrease of the constant change no value.
+///
+/// ```
+/// # use minicas_core::{EnumTy, ast::Node};
+/// # use minicas_stats::{Batch, FitOptions, Gauge, Program, fit_constants};
+/// let answer = EnumTy::new(["Yes", "No"]).unwrap();
+/// let batch = Batch::new([("x", vec![0.0, 0.0])])
+///     .unwrap()
+///     .with_categories("a", answer.clone(), answer.variants())
+///     .unwrap()
+///     .with_targets(vec![11.0, 12.0])
+///     .unwrap();
+/// let options = FitOptions { gauge: Gauge::MinimumNorm, ..FitOptions::default() };
+///
+/// // Each start gives the entries -0.5 and 0.5, with a mean of zero, and
+/// // the constant 11.5.
+/// for start in ["a[Yes: 0, No: 0] + 0", "a[Yes: 7, No: 5] + 3"] {
+///     let start: Node = start.parse().unwrap();
+///     let report = fit_constants(&start, &batch, &options).unwrap();
+///     let constants: Vec<f64> = Program::new(&report.expr).constants(&report.expr).unwrap();
+///     let expected = [-0.5, 0.5, 11.5];
+///     assert!(constants.iter().zip(expected).all(|(c, e)| (c - e).abs() < 1e-9));
+///     assert_eq!(report.redundant.len(), 1);
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Gauge {
+    /// The fit returns the set of constants that its steps reach. The
+    /// starting constants select the set. The fit does not look for
+    /// redundant directions.
+    #[default]
+    Free,
+    /// After the fit, move the constants along the redundant directions to
+    /// one set that does not depend on the starting constants. The move
+    /// does not increase the loss, except for the rounding error.
+    ///
+    /// The set has the smallest sum of the squares of the entries of
+    /// embeddings. For an embedding plus a constant, the entries then have
+    /// a mean of zero. A redundant direction with no entry of an embedding
+    /// gets the smallest sum of the squares of its parameters. A parameter
+    /// with [Scale::Log] counts as its logarithm.
+    ///
+    /// The cost of the search for the directions grows with the cube of
+    /// the number of parameters.
+    MinimumNorm,
+}
+
 /// The settings of [fit_constants].
 ///
 /// ```
@@ -153,6 +217,9 @@ pub struct FitOptions {
     /// The fit stops when an iteration decreases the loss by less than
     /// this fraction. The default is 1e-12.
     pub tolerance: f64,
+    /// What the fit does if more than one set of constants gives the same
+    /// values. The default is [Gauge::Free].
+    pub gauge: Gauge,
 }
 
 impl Default for FitOptions {
@@ -163,6 +230,7 @@ impl Default for FitOptions {
             precision: Precision::Double,
             max_iterations: 50,
             tolerance: 1e-12,
+            gauge: Gauge::Free,
         }
     }
 }
@@ -175,7 +243,8 @@ pub struct FitReport {
     /// The mean squared-error loss before the fit.
     pub initial_loss: f64,
     /// The mean squared-error loss of `expr`. It is not larger than
-    /// `initial_loss`.
+    /// `initial_loss`, except for the rounding error of a move with
+    /// [Gauge::MinimumNorm].
     pub final_loss: f64,
     /// The number of iterations that changed the constants.
     pub iterations: usize,
@@ -184,6 +253,10 @@ pub struct FitReport {
     /// not identify them, and the fit does not change them. An example is
     /// the entry of an embedding for a variant that no sample has.
     pub unidentified: Vec<NodeId>,
+    /// The redundant directions of the parameters of `expr`, if the fit
+    /// has [Gauge::MinimumNorm]. Empty with [Gauge::Free], which does not
+    /// look for them.
+    pub redundant: Vec<RedundantDirection>,
 }
 
 /// An error from [fit_constants].
@@ -271,6 +344,9 @@ pub(crate) struct Evaluation {
     pub(crate) jtj: Vec<Vec<f64>>,
     /// The vector `J^T r`, where `r` holds the residuals.
     jtr: Vec<f64>,
+    /// The sum of the squares of the targets. It gives the size of the
+    /// rounding error of the loss.
+    sum_of_squared_targets: f64,
 }
 
 impl Evaluation {
@@ -287,6 +363,9 @@ pub(crate) struct Model<'a, F> {
     /// For each node of the program, the position of its parameter in
     /// `slots`, or `None` if the node is not a parameter.
     slot_of_node: Vec<Option<usize>>,
+    /// For each parameter, true if it is an entry of an embedding or the
+    /// operand of the negation that is an entry.
+    is_entry: Vec<bool>,
 }
 
 impl<'a, F: Float> Model<'a, F> {
@@ -316,10 +395,23 @@ impl<'a, F: Float> Model<'a, F> {
                 slot_of_node
             },
         );
+        // A negative number in the text of an expression is the negation
+        // of a constant. That constant is the entry, with the other sign.
+        let is_entry = slots
+            .iter()
+            .map(|slot| {
+                std::iter::successors(program.index().parent(slot.id), |id| {
+                    program.index().parent(*id)
+                })
+                .find(|ancestor| !matches!(program.op(*ancestor), Op::Unary(UnaryOp::Negate)))
+                .is_some_and(|ancestor| matches!(program.op(ancestor), Op::Embed(_)))
+            })
+            .collect();
         Ok(Self {
             evaluator: program.evaluator::<F>(batch),
             slots,
             slot_of_node,
+            is_entry,
         })
     }
 
@@ -333,6 +425,7 @@ impl<'a, F: Float> Model<'a, F> {
             evaluator,
             slots,
             slot_of_node,
+            ..
         } = self;
         let k = slots.len();
         let empty = Evaluation {
@@ -340,6 +433,7 @@ impl<'a, F: Float> Model<'a, F> {
             sum_of_squares: 0.0,
             jtj: vec![vec![0.0; k]; k],
             jtr: vec![0.0; k],
+            sum_of_squared_targets: 0.0,
         };
         let floats: Vec<F> = constants.iter().map(|c| F::from_f64(*c)).collect();
         // The buffer for the row of `J` for one sample: the position of
@@ -351,9 +445,9 @@ impl<'a, F: Float> Model<'a, F> {
             let Some(forward) = evaluator.forward(sample, &floats) else {
                 return sums;
             };
-            if forward.root().real().is_none() {
+            let Some(root) = forward.root().real().map(F::to_f64) else {
                 return sums;
-            }
+            };
             let r = forward.residual().map_or(0.0, F::to_f64);
             let backward = forward.backward();
             // A constant in a part that the sample does not reach has no
@@ -373,12 +467,39 @@ impl<'a, F: Float> Model<'a, F> {
             }));
             sums.count += 1;
             sums.sum_of_squares += r * r;
+            // The target is the value of the root plus the residual.
+            sums.sum_of_squared_targets += (root + r) * (root + r);
             row.iter().for_each(|(i, a)| {
                 row.iter().for_each(|(j, b)| sums.jtj[*i][*j] += a * b);
                 sums.jtr[*i] += a * r;
             });
             sums
         })
+    }
+
+    /// Returns the value of each parameter: the constant, or its logarithm
+    /// for a parameter with [Scale::Log].
+    fn parameters(&self, constants: &[f64]) -> Vec<f64> {
+        self.slots
+            .iter()
+            .map(|slot| match slot.scale {
+                Scale::Linear => constants[slot.position],
+                Scale::Log => constants[slot.position].ln(),
+            })
+            .collect()
+    }
+
+    /// Returns the two sizes that [Gauge::MinimumNorm] makes small: the sum
+    /// of the squares of the parameters that are entries of embeddings,
+    /// and the sum of the squares of all parameters.
+    fn sizes(&self, constants: &[f64]) -> (f64, f64) {
+        self.parameters(constants).iter().zip(&self.is_entry).fold(
+            (0.0, 0.0),
+            |(entries, all), (p, is_entry)| {
+                let square = p * p;
+                (entries + if *is_entry { square } else { 0.0 }, all + square)
+            },
+        )
     }
 
     /// Returns the constants after a step of `delta` in the parameters,
@@ -420,7 +541,7 @@ impl<'a, F: Float> Model<'a, F> {
 /// Solves a system of linear equations by Gaussian elimination with
 /// partial pivoting. Each row holds the coefficients of one equation, then
 /// its right-hand side. Returns `None` if the matrix is singular.
-fn solve(mut rows: Vec<Vec<f64>>) -> Option<Vec<f64>> {
+pub(crate) fn solve(mut rows: Vec<Vec<f64>>) -> Option<Vec<f64>> {
     if rows.is_empty() {
         return Some(Vec::new());
     }
@@ -604,9 +725,142 @@ fn fit<F: Float>(expr: &Node, batch: &Batch, options: &FitOptions) -> Result<Fit
     }
     let initial_loss = initial.loss();
 
-    // The state of the iteration. Each pass tries one step and keeps it
-    // only if it decreases the loss.
-    let mut current = (constants, initial);
+    let (mut current, mut iterations) = descend(&mut model, options, (constants, initial));
+    let (moves, redundant) = match options.gauge {
+        Gauge::Free => (0, Vec::new()),
+        Gauge::MinimumNorm => {
+            let (next, moved) = select_minimum_norm(&mut model, options, current);
+            current = next;
+            let directions = null_directions(&current.1.jtj, redundancy_tolerance(options));
+            let ids = || model.slots.iter().map(|slot| slot.id);
+            (moved, directions.iter().map(|d| d.report(ids())).collect())
+        }
+    };
+    iterations += moves;
+
+    let (constants, evaluation) = current;
+    // A parameter with no effect on any sample has a diagonal of zero in
+    // `J^T J`.
+    let unidentified = model
+        .slots
+        .iter()
+        .zip(&evaluation.jtj)
+        .enumerate()
+        .filter(|(position, (_, row))| row[*position] == 0.0)
+        .map(|(_, (slot, _))| slot.id)
+        .collect();
+    Ok(FitReport {
+        // With no kept step, each constant keeps its exact value.
+        expr: if iterations == 0 {
+            expr.clone()
+        } else {
+            model.write(&program, expr, &constants)
+        },
+        initial_loss,
+        final_loss: evaluation.loss(),
+        iterations,
+        unidentified,
+        redundant,
+    })
+}
+
+/// The constants of a model and their evaluation.
+type State = (Vec<f64>, Evaluation);
+
+/// The largest number of moves along the redundant directions in one fit.
+/// A direction that is redundant only to first order needs more than one
+/// move.
+const GAUGE_ROUNDS: usize = 8;
+
+/// The largest number of times that a move along the redundant directions
+/// is made shorter before the fit stops.
+const GAUGE_HALVINGS: i32 = 4;
+
+/// Returns the largest curvature of a redundant direction for the fit. An
+/// evaluation with `f32` floats has a larger rounding error in `J^T J`.
+fn redundancy_tolerance(options: &FitOptions) -> f64 {
+    match options.precision {
+        Precision::Double => 1e-9,
+        Precision::Single => 1e-5,
+    }
+}
+
+/// Moves the constants along the redundant directions of the parameters
+/// to the set that [Gauge::MinimumNorm] describes. Returns the new state
+/// and the number of steps that changed the constants.
+///
+/// A move changes the loss if a direction is redundant only to first
+/// order. So each move is followed by steps of the fit, and the function
+/// keeps the result only if the loss does not increase by more than the
+/// rounding error.
+fn select_minimum_norm<F: Float>(
+    model: &mut Model<'_, F>,
+    options: &FitOptions,
+    start: State,
+) -> (State, usize) {
+    let mut current = start;
+    let mut changes = 0;
+    for _ in 0..GAUGE_ROUNDS {
+        let (constants, evaluation) = &current;
+        let directions = null_directions(&evaluation.jtj, redundancy_tolerance(options));
+        let parameters = model.parameters(constants);
+        let delta = minimum_norm_step(&directions, &parameters, &model.is_entry);
+        let length = |xs: &[f64]| xs.iter().map(|x| x * x).sum::<f64>().sqrt();
+        if length(&delta) <= 1e-10 * (1.0 + length(&parameters)) {
+            break;
+        }
+        // The rounding error of the mean loss: each residual has an error
+        // of some units in the last place of its target.
+        let rounding = (16.0 * options.precision.epsilon()).powi(2)
+            * evaluation.sum_of_squared_targets
+            / evaluation.count as f64;
+        let limit = evaluation.loss() * (1.0 + 1e-9) + rounding;
+        let size = model.sizes(constants);
+        let accepted = (0..=GAUGE_HALVINGS).find_map(|halvings| {
+            let fraction = 0.5f64.powi(halvings);
+            let shorter: Vec<f64> = delta.iter().map(|d| d * fraction).collect();
+            let moved = model.step(constants, &shorter)?;
+            let next = model.evaluate(&moved);
+            if next.count != evaluation.count || !next.loss().is_finite() {
+                return None;
+            }
+            let (polished, steps) = descend(model, options, (moved, next));
+            // A move along a direction that is redundant only to first
+            // order can be too long. Then the steps of the fit give a set
+            // of constants that is not smaller, and a shorter move is
+            // necessary.
+            (polished.1.loss() <= limit && smaller(model.sizes(&polished.0), size))
+                .then_some((polished, steps + 1))
+        });
+        match accepted {
+            Some((next, steps)) => {
+                current = next;
+                changes += steps;
+            }
+            None => break,
+        }
+    }
+    (current, changes)
+}
+
+/// Returns true if the first pair of sizes is smaller than the second
+/// pair. See [Model::sizes]. The size of the entries decides. If the two
+/// are equal within the rounding error, the size of all parameters
+/// decides.
+fn smaller(a: (f64, f64), b: (f64, f64)) -> bool {
+    let margin = |x: f64| 1e-12 * (1.0 + x);
+    a.0 < b.0 - margin(b.0) || (a.0 <= b.0 + margin(b.0) && a.1 < b.1 - margin(b.1))
+}
+
+/// Runs the iterations of the method from the start. Each pass tries one
+/// step and keeps it only if it decreases the loss. Returns the last state
+/// and the number of iterations that changed the constants.
+fn descend<F: Float>(
+    model: &mut Model<'_, F>,
+    options: &FitOptions,
+    start: State,
+) -> (State, usize) {
+    let mut current = start;
     let mut damping = 1e-3;
     let mut iterations = 0;
     for _ in 0..options.max_iterations {
@@ -635,30 +889,7 @@ fn fit<F: Float>(expr: &Node, batch: &Batch, options: &FitOptions) -> Result<Fit
             (None, _) => break,
         }
     }
-
-    let (constants, evaluation) = current;
-    // A parameter with no effect on any sample has a diagonal of zero in
-    // `J^T J`.
-    let unidentified = model
-        .slots
-        .iter()
-        .zip(&evaluation.jtj)
-        .enumerate()
-        .filter(|(position, (_, row))| row[*position] == 0.0)
-        .map(|(_, (slot, _))| slot.id)
-        .collect();
-    Ok(FitReport {
-        // With no kept step, each constant keeps its exact value.
-        expr: if iterations == 0 {
-            expr.clone()
-        } else {
-            model.write(&program, expr, &constants)
-        },
-        initial_loss,
-        final_loss: evaluation.loss(),
-        iterations,
-        unidentified,
-    })
+    (current, iterations)
 }
 
 #[cfg(test)]

@@ -2,7 +2,7 @@
 //! changes of the constants that do not change the value of the expression
 //! for any sample.
 use crate::batch::Batch;
-use crate::fit::{FitError, Model, Parameters};
+use crate::fit::{FitError, Model, Parameters, solve};
 use crate::program::Program;
 use minicas_core::ast::{Node, NodeId};
 
@@ -197,6 +197,99 @@ pub(crate) fn null_directions(jtj: &[Vec<f64>], tolerance: f64) -> Vec<Direction
         .collect()
 }
 
+/// Returns the sum of the products of the items of two vectors.
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+/// Returns the sum of the directions, each multiplied by its factor.
+fn combine(directions: &[Vec<f64>], factors: &[f64], len: usize) -> Vec<f64> {
+    directions
+        .iter()
+        .zip(factors)
+        .fold(vec![0.0; len], |mut sum, (direction, factor)| {
+            sum.iter_mut()
+                .zip(direction)
+                .for_each(|(s, w)| *s += factor * w);
+            sum
+        })
+}
+
+/// Returns the change of the parameters along the redundant directions
+/// that gives the smallest sum of the squares of the entries of
+/// embeddings. `parameters` holds the value of each parameter, and
+/// `is_entry` is true for each parameter that is an entry of an embedding.
+///
+/// Some combinations of the directions do not change an entry. For those,
+/// the change gives the smallest sum of the squares of all parameters.
+pub(crate) fn minimum_norm_step(
+    directions: &[Direction],
+    parameters: &[f64],
+    is_entry: &[bool],
+) -> Vec<f64> {
+    let len = parameters.len();
+    // Keeps the weights of the entries and sets the other weights to zero.
+    let entries = |weights: &[f64]| -> Vec<f64> {
+        weights
+            .iter()
+            .zip(is_entry)
+            .map(|(w, entry)| if *entry { *w } else { 0.0 })
+            .collect()
+    };
+    let masked: Vec<Vec<f64>> = directions.iter().map(|d| entries(&d.weights)).collect();
+    // The eigenvectors of this matrix give combinations of the directions
+    // that are independent for the entries. A combination with an
+    // eigenvalue of zero does not change an entry.
+    let gram: Vec<Vec<f64>> = masked
+        .iter()
+        .map(|a| masked.iter().map(|b| dot(a, b)).collect())
+        .collect();
+    let (values, vectors) = symmetric_eigen(gram);
+    let largest = values.iter().fold(0.0f64, |m, x| m.max(*x));
+    let weights: Vec<Vec<f64>> = directions.iter().map(|d| d.weights.clone()).collect();
+    let combinations: Vec<(f64, Vec<f64>)> = values
+        .iter()
+        .zip(&vectors)
+        .map(|(value, factors)| (*value, combine(&weights, factors, len)))
+        .collect();
+    let (with_entries, without_entries): (Vec<_>, Vec<_>) = combinations
+        .into_iter()
+        .partition(|(value, _)| *value > 1e-12 * largest);
+
+    // The combinations are independent for the entries, so each one has
+    // its own least-squares factor.
+    let parameter_entries = entries(parameters);
+    let first = with_entries
+        .iter()
+        .fold(vec![0.0; len], |mut step, (value, combination)| {
+            let factor = -dot(&entries(combination), &parameter_entries) / value;
+            step.iter_mut()
+                .zip(combination)
+                .for_each(|(s, w)| *s += factor * w);
+            step
+        });
+
+    // Solve the normal equations for the combinations that change no
+    // entry, with all parameters.
+    let rest: Vec<Vec<f64>> = without_entries.into_iter().map(|(_, c)| c).collect();
+    let moved: Vec<f64> = parameters.iter().zip(&first).map(|(p, s)| p + s).collect();
+    let factors = solve(
+        rest.iter()
+            .map(|a| {
+                rest.iter()
+                    .map(|b| dot(a, b))
+                    .chain(std::iter::once(-dot(a, &moved)))
+                    .collect()
+            })
+            .collect(),
+    )
+    // The combinations are independent, so the matrix is not singular. If
+    // the rounding error makes it singular, do not move along them.
+    .unwrap_or_else(|| vec![0.0; rest.len()]);
+    let second = combine(&rest, &factors, len);
+    first.iter().zip(&second).map(|(a, b)| a + b).collect()
+}
+
 /// Returns each redundant direction of the parameters of the expression:
 /// a change of the constants that does not change the value of the
 /// expression for any sample of the batch.
@@ -336,6 +429,65 @@ mod tests {
             .zip([expected, -expected, expected])
             .for_each(|(w, e)| assert!((w - e).abs() < 1e-12, "{w}"));
         assert!(directions[0].curvature < 1e-15);
+    }
+
+    fn direction(weights: &[f64]) -> Direction {
+        let length = dot(weights, weights).sqrt();
+        Direction {
+            weights: weights.iter().map(|w| w / length).collect(),
+            curvature: 0.0,
+        }
+    }
+
+    fn assert_close(got: &[f64], expected: &[f64]) {
+        assert_eq!(got.len(), expected.len());
+        got.iter()
+            .zip(expected)
+            .for_each(|(g, e)| assert!((g - e).abs() < 1e-12, "{got:?} is not {expected:?}"));
+    }
+
+    #[test]
+    fn step_gives_the_entries_a_mean_of_zero() {
+        // Two entries and an offset: the entries 5 and 7 become -1 and 1.
+        let step = minimum_norm_step(
+            &[direction(&[1.0, 1.0, -1.0])],
+            &[5.0, 7.0, 2.0],
+            &[true, true, false],
+        );
+        assert_close(&step, &[-6.0, -6.0, 6.0]);
+    }
+
+    #[test]
+    fn step_without_entries_gives_the_smallest_parameters() {
+        // The parameters (3, 1) move along (1, -1) to (2, 2).
+        let step = minimum_norm_step(&[direction(&[1.0, -1.0])], &[3.0, 1.0], &[false, false]);
+        assert_close(&step, &[-1.0, 1.0]);
+    }
+
+    #[test]
+    fn step_uses_the_entries_first_and_then_the_other_parameters() {
+        // The first direction moves the entry and the second parameter.
+        // The second direction moves the last two parameters only. The
+        // directions are given as two sums of them.
+        let (a, b) = ([1.0, -1.0, 0.0, 0.0], [0.0, 0.0, 1.0, -1.0]);
+        let mixed: Vec<Direction> = [(1.0, 1.0), (1.0, -2.0)]
+            .iter()
+            .map(|(x, y)| {
+                let sum: Vec<f64> = a.iter().zip(&b).map(|(a, b)| x * a + y * b).collect();
+                direction(&sum)
+            })
+            .collect();
+        let step = minimum_norm_step(&mixed, &[4.0, 0.0, 6.0, 2.0], &[true, false, false, false]);
+        // The entry becomes 0. The last two parameters become equal.
+        assert_close(&step, &[-4.0, 4.0, -2.0, 2.0]);
+    }
+
+    #[test]
+    fn step_is_zero_with_no_directions() {
+        assert_close(
+            &minimum_norm_step(&[], &[1.0, 2.0], &[true, false]),
+            &[0.0, 0.0],
+        );
     }
 
     #[test]
