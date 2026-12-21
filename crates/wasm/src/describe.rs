@@ -1,10 +1,10 @@
 //! The report on one expression: its type, its variables, its tree and its
-//! simplified forms.
+//! simplified, factorised and expanded forms.
 
 use crate::Json;
 use crate::value::{Part, eval_error, parse, value};
 use minicas_core::ast::{Node, fold, typecheck};
-use minicas_crs::{RuleSet, simplify_with};
+use minicas_crs::{RuleSet, SimplifyError, expand, simplify_with};
 use std::collections::BTreeSet;
 
 /// Parses the expression and returns a report on it, as JSON.
@@ -22,6 +22,8 @@ use std::collections::BTreeSet;
 /// - `simplified` and `factored`: the result of `simplify_with` with
 ///   [RuleSet::Default] and [RuleSet::All]. Each is `{text}`, or
 ///   `{error}` if the simplification fails.
+/// - `expanded`: the result of `expand`, which multiplies out the products
+///   of sums. It is `{text}`, or `{error}` if the expansion fails.
 /// - `folded`: the result of constant folding, as `{text, errors}`.
 /// - `values`: if the expression has no variables, its values. Each value
 ///   is `{text, approx}`. An expression with `±` can have two values.
@@ -64,19 +66,26 @@ pub fn describe(input: &str) -> Json {
         ),
         ("variables", Json::array(variables.iter().copied())),
         ("tree", tree(&n)),
-        ("simplified", simplified(&n, RuleSet::Default)),
-        ("factored", simplified(&n, RuleSet::All)),
+        (
+            "simplified",
+            rewritten(&n, |n| simplify_with(n, RuleSet::Default)),
+        ),
+        (
+            "factored",
+            rewritten(&n, |n| simplify_with(n, RuleSet::All)),
+        ),
+        ("expanded", rewritten(&n, expand)),
         ("folded", folded(&n)),
         ("values", values),
         ("valueError", value_error),
     ])
 }
 
-/// Returns the expression after `simplify_with` with the rule set, as
-/// `{text}`, or `{error}` if the simplification fails.
-fn simplified(n: &Node, rules: RuleSet) -> Json {
+/// Returns the expression after the operation, as `{text}`, or `{error}`
+/// if the operation fails.
+fn rewritten(n: &Node, operation: impl Fn(&mut Node) -> Result<(), SimplifyError>) -> Json {
     let mut n = n.clone();
-    match simplify_with(&mut n, rules) {
+    match operation(&mut n) {
         Ok(()) => Json::object([("text", n.to_string().into())]),
         Err(e) => Json::object([("error", e.to_string().into())]),
     }
@@ -147,6 +156,23 @@ mod tests {
             "{report}"
         );
         assert!(report.contains(r#""variables":[]"#), "{report}");
+    }
+
+    #[test]
+    fn report_has_the_simplified_factorised_and_expanded_forms() {
+        let report = describe("(x + 1) * (x - 1) + y * z + z").to_string();
+        assert!(
+            report.contains(r#""simplified":{"text":"(x + 1) * (x - 1) + y * z + z"}"#),
+            "{report}"
+        );
+        assert!(
+            report.contains(r#""factored":{"text":"(x + 1) * (x - 1) + (y + 1) * z"}"#),
+            "{report}"
+        );
+        assert!(
+            report.contains(r#""expanded":{"text":"pow(x, 2) - 1 + y * z + z"}"#),
+            "{report}"
+        );
     }
 
     #[test]

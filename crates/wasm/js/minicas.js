@@ -10,6 +10,7 @@
 //   report.tree;                     // { kind: "binary", label: "+", children: [...] }
 //
 //   mc.describe("a*x + b*x").factored.text; // "(a + b) * x"
+//   mc.describe("(x + 1) * (x - 1)").expanded.text; // "pow(x, 2) - 1"
 //
 //   mc.evaluate("x * y", "x = 3, y = 1/2").values[0];
 //                                    // { text: "3/2", approx: 1.5 }
@@ -60,8 +61,8 @@ export class Minicas {
 
   /**
    * Parses an expression and returns a report on it: its type, its
-   * variables, its tree, its simplified and factorised forms, the result
-   * of constant folding, and the values of a constant expression.
+   * variables, its tree, its simplified, factorised and expanded forms,
+   * the result of constant folding, and the values of a constant expression.
    *
    * @param {string} input The expression: `2x + 3x`.
    * @returns {import("./minicas.d.ts").Description}

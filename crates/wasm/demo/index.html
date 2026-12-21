@@ -169,6 +169,10 @@
         <div class="result" id="s-factored"></div>
       </section>
       <section>
+        <h2>Expanded <small>products multiplied out</small></h2>
+        <div class="result" id="s-expanded"></div>
+      </section>
+      <section>
         <h2>Parsed</h2>
         <div class="result" id="s-parsed"></div>
         <p class="note" id="s-type"></p>
@@ -300,6 +304,7 @@ function runSimplify() {
   showError("s-error", null);
   showSimplified("s-simplified", report.simplified);
   showSimplified("s-factored", report.factored);
+  showSimplified("s-expanded", report.expanded);
   $("s-parsed").textContent = report.input;
   const facts = [
     ...(report.type ? [`type ${report.type}`] : []),
@@ -383,6 +388,8 @@ function examples(id, inputs, list, run) {
 examples("s-examples", ["s-input"], [
   ["like terms", "x + y - x + 2y"],
   ["factorise", "a*x + b*x"],
+  ["expand", "(x + 1) * (x - 1)"],
+  ["expand and cancel", "(x + 1) * (x - 1) - pow(x, 2) + 1"],
   ["powers", "pow(x, 2) * x / x"],
   ["fractions", "1/3 + 1/6 + 0.25"],
   ["cancel", "(a - a) / b"],

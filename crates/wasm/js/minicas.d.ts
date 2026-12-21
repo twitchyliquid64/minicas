@@ -39,6 +39,8 @@ export interface Description {
   simplified: Simplified;
   /** The result of all rules, which include the factorisation rules. */
   factored: Simplified;
+  /** The result of the expansion, which multiplies out the products of sums. */
+  expanded: Simplified;
   /** The result of constant folding, and the error of each constant subexpression with no value. */
   folded: { text: string; errors: string[] };
   /** The values of an expression with no variables. Null if it has variables. */

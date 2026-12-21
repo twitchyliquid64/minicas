@@ -4,8 +4,8 @@
 //! The module has three functions. Each returns a report as JSON:
 //!
 //! - [`describe()`] parses an expression and returns its type, its
-//!   variables, its tree, its simplified and factorised forms, the result
-//!   of constant folding and, for a constant expression, its values.
+//!   variables, its tree, its simplified, factorised and expanded forms,
+//!   the result of constant folding and, for a constant expression, its values.
 //! - [`evaluate()`] evaluates an expression with values or intervals for
 //!   its variables.
 //! - [`rearrange()`] rearranges an equation to make a variable its
