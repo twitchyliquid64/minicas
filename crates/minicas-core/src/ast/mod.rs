@@ -30,6 +30,8 @@ mod parse;
 mod collect;
 mod equal;
 pub(crate) use equal::same_up_to_order;
+mod expand;
+pub use expand::{ExpandLimits, cancel_by_expansion, expand};
 mod factor;
 pub use factor::factor_common_factors;
 mod prune;

@@ -229,7 +229,7 @@ pub(super) fn rational(n: &Node) -> Option<BigRational> {
 }
 
 /// Returns a constant node with the value.
-fn constant(value: BigRational) -> Node {
+pub(super) fn constant(value: BigRational) -> Node {
     Node::constant(TyValue::Rational(value))
 }
 
