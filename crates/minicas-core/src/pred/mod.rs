@@ -2,6 +2,8 @@
 use crate::ast::{BinaryOp, CmpOp, Node, UnaryOp};
 use crate::{Path, TyValue};
 
+mod sign;
+
 /// Describes a predicate on the operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PredicateOp {
@@ -66,10 +68,14 @@ impl TryFrom<&str> for PredicateOp {
     }
 }
 
-/// A class of constant values.
+/// A class of values.
 ///
-/// A [Predicate] with a value class matches an expression that has no
-/// variables and has a value in the class.
+/// A [Predicate] with a value class matches an expression with no variables
+/// that has a value in the class. For the classes [Positive](Self::Positive),
+/// [Negative](Self::Negative), [NonNegative](Self::NonNegative) and
+/// [NonZero](Self::NonZero), the predicate also matches an expression with
+/// variables, if the structure of the expression shows that each of its
+/// values is in the class. For example, `|x| + 1` is positive.
 ///
 /// ```
 /// # use minicas_core::pred::ValueClass;
@@ -94,11 +100,15 @@ pub enum ValueClass {
     NonNegative,
     /// A number that is not zero.
     NonZero,
+    /// A number. A boolean value is not in this class.
+    Number,
+    /// The boolean value `true`.
+    True,
 }
 
 impl ValueClass {
-    /// Returns true if the value is in the class. A boolean value is in no
-    /// class.
+    /// Returns true if the value is in the class. A boolean value is only
+    /// in the class [True](Self::True).
     ///
     /// ```
     /// # use minicas_core::pred::ValueClass;
@@ -106,11 +116,15 @@ impl ValueClass {
     /// assert!(ValueClass::Negative.contains(&TyValue::from(-2)));
     /// assert!(!ValueClass::Integer.contains(&TyValue::try_from(0.5).unwrap()));
     /// assert!(!ValueClass::NonZero.contains(&TyValue::from(true)));
+    /// assert!(ValueClass::Number.contains(&TyValue::from(0)));
+    /// assert!(ValueClass::True.contains(&TyValue::from(true)));
     /// ```
     pub fn contains(&self, v: &TyValue) -> bool {
         use num::{Integer, Signed, Zero};
-        let TyValue::Rational(r) = v else {
-            return false;
+        let r = match (self, v) {
+            (Self::True, v) => return v == &TyValue::Bool(true),
+            (_, TyValue::Bool(_)) => return false,
+            (_, TyValue::Rational(r)) => r,
         };
         match self {
             Self::Integer => r.is_integer(),
@@ -120,6 +134,8 @@ impl ValueClass {
             Self::Negative => r.is_negative(),
             Self::NonNegative => !r.is_negative(),
             Self::NonZero => !r.is_zero(),
+            Self::Number => true,
+            Self::True => false,
         }
     }
 }
@@ -141,8 +157,73 @@ impl TryFrom<&str> for ValueClass {
             "negative" => Ok(Self::Negative),
             "nonnegative" => Ok(Self::NonNegative),
             "nonzero" => Ok(Self::NonZero),
+            "number" => Ok(Self::Number),
+            "true" => Ok(Self::True),
             _ => Err(UnknownValueClass(s.to_string())),
         }
+    }
+}
+
+/// Returns true if each value of the expression is in each class.
+///
+/// An expression with no variables has one value, and the value decides the
+/// result. For another expression, the sign analysis decides the result.
+fn in_classes(n: &Node, classes: &[ValueClass]) -> bool {
+    match n.finite_eval(&()) {
+        Ok(v) => classes.iter().all(|c| c.contains(&v)),
+        Err(_) => {
+            let signs = sign::signs(n);
+            classes.iter().all(|c| signs.proves(*c))
+        }
+    }
+}
+
+/// A condition on a constant expression that a [Predicate] builds from
+/// subexpressions of the node.
+///
+/// The condition copies subexpressions of the node into a template. It is
+/// true if the result has no variables and has a value in each class. A
+/// condition can compare two subexpressions: with the template `1 / 1` and
+/// the class [ValueClass::Integer], the first subexpression is a multiple
+/// of the second.
+///
+/// ```
+/// # use minicas_core::pred::{Condition, ValueClass};
+/// # use minicas_core::ast::Node;
+/// // The exponent of the power is a multiple of the index of the root.
+/// let condition = Condition {
+///     template: "1 / 1".parse().unwrap(),
+///     operands: vec![(vec![0, 1].into(), vec![0].into()), (vec![1].into(), vec![1].into())],
+///     value_classes: vec![ValueClass::Integer],
+/// };
+/// assert!(condition.holds(&"root(pow(x, 6), 3)".parse().unwrap()));
+/// assert!(!condition.holds(&"root(pow(x, 6), 4)".parse().unwrap()));
+/// assert!(!condition.holds(&"root(pow(x, n), 3)".parse().unwrap()));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Condition {
+    /// The expression that the condition starts from.
+    pub template: Node,
+    /// Pairs of paths. The condition copies the subexpression of the node
+    /// at the first path over the subexpression of the template at the
+    /// second path.
+    pub operands: Vec<(Path, Path)>,
+    /// The classes that the value of the result must be in.
+    pub value_classes: Vec<ValueClass>,
+}
+
+impl Condition {
+    /// Returns true if the condition is true for the node. The condition is
+    /// false if a path does not exist, or if the result has no single value.
+    pub fn holds(&self, n: &Node) -> bool {
+        self.operands
+            .iter()
+            .try_fold(self.template.clone(), |mut built, (from, to)| {
+                *built.get_mut(to.iter())? = n.get(from.iter())?.clone();
+                Some(built)
+            })
+            .and_then(|built| built.finite_eval(&()).ok())
+            .is_some_and(|v| self.value_classes.iter().all(|c| c.contains(&v)))
     }
 }
 
@@ -157,11 +238,19 @@ pub struct Predicate {
     /// Match if the node is a constant with some value.
     pub const_value: Option<TyValue>,
 
-    /// Match if the node has no variables and its value is in each class.
+    /// Match if each value of the node is in each class. See [ValueClass].
     pub value_classes: Vec<ValueClass>,
 
     /// Match if the descendant nodes specified by the two paths are equal.
+    /// The order of the operands of a commutative operator is not
+    /// important: `a + b` is equal to `b + a`.
     pub equivalent: Vec<(Path, Path)>,
+
+    /// Match if each condition is true for the node.
+    pub conditions: Vec<Condition>,
+
+    /// Match only on nodes that this predicate does not match.
+    pub not: Option<Box<Self>>,
 
     /// Match if the descendant nodes have a certain number of children.
     ///
@@ -214,15 +303,11 @@ impl Predicate {
                 return false;
             }
         }
-        if !self.value_classes.is_empty() {
-            // An expression with a variable fails to evaluate, so it does
-            // not match.
-            let in_classes = n
-                .finite_eval(&())
-                .is_ok_and(|v| self.value_classes.iter().all(|c| c.contains(&v)));
-            if !in_classes {
-                return false;
-            }
+        if self.not.as_ref().is_some_and(|p| p.matches(n)) {
+            return false;
+        }
+        if !self.value_classes.is_empty() && !in_classes(n, &self.value_classes) {
+            return false;
         }
         if let Some(arity) = self.arity {
             if !match (arity, n) {
@@ -242,10 +327,15 @@ impl Predicate {
             self.equivalent
                 .iter()
                 .all(|(l, r)| match (n.get(l.iter()), n.get(r.iter())) {
-                    (Some(l), Some(r)) => l == r && !l.has_plus_or_minus(),
+                    (Some(l), Some(r)) => {
+                        !l.has_plus_or_minus() && crate::ast::same_up_to_order(l, r)
+                    }
                     _ => false,
                 });
         if !all_equivalent {
+            return false;
+        }
+        if !self.conditions.iter().all(|c| c.holds(n)) {
             return false;
         }
 
@@ -336,6 +426,226 @@ mod tests {
             }
             .matches(&Node::try_from("a * (a + 1)").unwrap()),
         );
+    }
+
+    #[test]
+    fn equivalent_ignores_the_order_of_commutative_operands() {
+        let same_operands = Predicate {
+            equivalent: vec![(vec![0].into(), vec![1].into())],
+            ..Default::default()
+        };
+        assert!(same_operands.matches(&Node::try_from("max(a, b) - max(b, a)").unwrap()));
+        assert!(same_operands.matches(&Node::try_from("(a + b) / (b + a)").unwrap()));
+        assert!(!same_operands.matches(&Node::try_from("(a - b) / (b - a)").unwrap()));
+    }
+
+    #[test]
+    fn value_class_matches_expression_with_proven_sign() {
+        let nonnegative = Predicate {
+            value_classes: vec![ValueClass::NonNegative],
+            ..Default::default()
+        };
+        assert!(nonnegative.matches(&Node::try_from("2").unwrap()));
+        assert!(nonnegative.matches(&Node::try_from("|x| + pow(y, 2)").unwrap()));
+        assert!(!nonnegative.matches(&Node::try_from("x").unwrap()));
+        assert!(!nonnegative.matches(&Node::try_from("-2").unwrap()));
+
+        let integer = Predicate {
+            value_classes: vec![ValueClass::Integer],
+            ..Default::default()
+        };
+        assert!(!integer.matches(&Node::try_from("|x|").unwrap()));
+    }
+
+    #[test]
+    fn value_class_contains() {
+        let r = |n: i64, d: i64| TyValue::Rational(num::BigRational::new(n.into(), d.into()));
+        use ValueClass::*;
+        // Each row: a value, then the classes that contain it.
+        let rows: Vec<(TyValue, Vec<ValueClass>)> = vec![
+            (
+                r(4, 1),
+                vec![Integer, Even, Positive, NonNegative, NonZero, Number],
+            ),
+            (
+                r(3, 1),
+                vec![Integer, Odd, Positive, NonNegative, NonZero, Number],
+            ),
+            (r(0, 1), vec![Integer, Even, NonNegative, Number]),
+            (r(-3, 1), vec![Integer, Odd, Negative, NonZero, Number]),
+            (r(-4, 1), vec![Integer, Even, Negative, NonZero, Number]),
+            (r(1, 2), vec![Positive, NonNegative, NonZero, Number]),
+            (r(-1, 2), vec![Negative, NonZero, Number]),
+            (TyValue::Bool(true), vec![True]),
+            (TyValue::Bool(false), vec![]),
+        ];
+        let all = [
+            Integer,
+            Even,
+            Odd,
+            Positive,
+            Negative,
+            NonNegative,
+            NonZero,
+            Number,
+            True,
+        ];
+        for (value, expected) in rows {
+            for class in all {
+                assert_eq!(
+                    class.contains(&value),
+                    expected.contains(&class),
+                    "{class:?} and {value}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn value_class_names() {
+        let names = [
+            ("integer", ValueClass::Integer),
+            ("even", ValueClass::Even),
+            ("odd", ValueClass::Odd),
+            ("positive", ValueClass::Positive),
+            ("negative", ValueClass::Negative),
+            ("nonnegative", ValueClass::NonNegative),
+            ("nonzero", ValueClass::NonZero),
+            ("number", ValueClass::Number),
+            ("true", ValueClass::True),
+        ];
+        for (name, class) in names {
+            assert_eq!(ValueClass::try_from(name), Ok(class));
+        }
+        assert_eq!(
+            ValueClass::try_from("prime"),
+            Err(UnknownValueClass("prime".to_string()))
+        );
+    }
+
+    #[test]
+    fn value_class_of_expression_with_no_value_does_not_match() {
+        for class in [
+            ValueClass::Positive,
+            ValueClass::NonNegative,
+            ValueClass::NonZero,
+            ValueClass::Number,
+            ValueClass::Integer,
+        ] {
+            let predicate = Predicate {
+                value_classes: vec![class],
+                ..Default::default()
+            };
+            assert!(!predicate.matches(&Node::try_from("1 / 0").unwrap()));
+            assert!(!predicate.matches(&Node::try_from("sqrt(-4)").unwrap()));
+            assert!(!predicate.matches(&Node::try_from("|x| / 0").unwrap()));
+        }
+    }
+
+    #[test]
+    fn value_class_of_constant_expression_uses_its_value() {
+        let matches = |class, s: &str| {
+            Predicate {
+                value_classes: vec![class],
+                ..Default::default()
+            }
+            .matches(&Node::try_from(s).unwrap())
+        };
+        assert!(matches(ValueClass::Even, "1 + 1"));
+        assert!(matches(ValueClass::Number, "1 / 2"));
+        assert!(!matches(ValueClass::Number, "1 < 2"));
+        assert!(matches(ValueClass::True, "1 < 2"));
+        assert!(!matches(ValueClass::True, "2 < 1"));
+        assert!(!matches(ValueClass::Number, "x"));
+        // A value of `1 ± 1` is zero.
+        assert!(!matches(ValueClass::Positive, "1 ± 1"));
+        // The sign analysis does not compare the sizes of the operands.
+        assert!(!matches(ValueClass::Positive, "2 ± 1"));
+        assert!(matches(ValueClass::NonNegative, "|x| ± 0"));
+    }
+
+    #[test]
+    fn condition_with_boolean_template() {
+        // The root of the first operand is exact.
+        let exact_root = Condition {
+            template: Node::try_from("pow(root(1, 2), 2) == 1").unwrap(),
+            operands: vec![
+                (vec![0].into(), vec![0, 0, 0].into()),
+                (vec![0].into(), vec![1].into()),
+            ],
+            value_classes: vec![ValueClass::True],
+        };
+        assert!(exact_root.holds(&Node::try_from("4 + x").unwrap()));
+        assert!(exact_root.holds(&Node::try_from("0.25 + x").unwrap()));
+        assert!(!exact_root.holds(&Node::try_from("2 + x").unwrap()));
+        assert!(!exact_root.holds(&Node::try_from("y + x").unwrap()));
+        // The nearest `f64` value of this root is an integer, but the root
+        // is not exact.
+        assert!(!exact_root.holds(&Node::try_from("(pow(10, 40) + 1) + x").unwrap()));
+    }
+
+    #[test]
+    fn condition_is_false_for_a_missing_template_path_or_many_values() {
+        let condition = |operands: Vec<(Path, Path)>| Condition {
+            template: Node::try_from("1 / 1").unwrap(),
+            operands,
+            value_classes: vec![ValueClass::Number],
+        };
+        let n = Node::try_from("root(pow(x, 4), 2)").unwrap();
+        assert!(condition(vec![]).holds(&n));
+        assert!(!condition(vec![(vec![1].into(), vec![2].into())]).holds(&n));
+        let many = Node::try_from("root(pow(x, 4), 2 ± 1)").unwrap();
+        assert!(!condition(vec![(vec![1].into(), vec![1].into())]).holds(&many));
+    }
+
+    #[test]
+    fn nested_not() {
+        // The node is not a number that is not an integer.
+        let predicate = Predicate {
+            not: Some(Box::new(Predicate {
+                value_classes: vec![ValueClass::Number],
+                not: Some(Box::new(Predicate {
+                    value_classes: vec![ValueClass::Integer],
+                    ..Default::default()
+                })),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        assert!(predicate.matches(&Node::try_from("2").unwrap()));
+        assert!(predicate.matches(&Node::try_from("x").unwrap()));
+        assert!(predicate.matches(&Node::try_from("4 / 2").unwrap()));
+        assert!(!predicate.matches(&Node::try_from("0.5").unwrap()));
+        assert!(!predicate.matches(&Node::try_from("1 / 2").unwrap()));
+    }
+
+    #[test]
+    fn not_matches_nodes_that_the_inner_predicate_does_not_match() {
+        let not_zero = Predicate {
+            not: Some(Box::new(Predicate {
+                const_value: Some(TyValue::from(0)),
+                ..Predicate::op(PredicateOp::Const)
+            })),
+            ..Default::default()
+        };
+        assert!(not_zero.matches(&Node::try_from("x").unwrap()));
+        assert!(not_zero.matches(&Node::try_from("1").unwrap()));
+        assert!(!not_zero.matches(&Node::try_from("0").unwrap()));
+    }
+
+    #[test]
+    fn condition_needs_each_path() {
+        let condition = Condition {
+            template: Node::try_from("1 / 1").unwrap(),
+            operands: vec![
+                (vec![0, 1].into(), vec![0].into()),
+                (vec![1].into(), vec![1].into()),
+            ],
+            value_classes: vec![ValueClass::Integer],
+        };
+        assert!(condition.holds(&Node::try_from("root(pow(x, 4), 2)").unwrap()));
+        assert!(!condition.holds(&Node::try_from("root(x, 4)").unwrap()));
+        assert!(!condition.holds(&Node::try_from("root(pow(x, 4), 0)").unwrap()));
     }
 
     #[test]
@@ -552,18 +862,6 @@ mod tests {
         assert!(positive_integer.matches(&Node::try_from("3").unwrap()));
         assert!(!positive_integer.matches(&Node::try_from("0.5").unwrap()));
         assert!(!positive_integer.matches(&Node::try_from("-3").unwrap()));
-    }
-
-    #[test]
-    fn value_class_names() {
-        assert_eq!(
-            ValueClass::try_from("nonnegative"),
-            Ok(ValueClass::NonNegative)
-        );
-        assert_eq!(
-            ValueClass::try_from("prime"),
-            Err(UnknownValueClass("prime".to_string()))
-        );
     }
 
     #[test]

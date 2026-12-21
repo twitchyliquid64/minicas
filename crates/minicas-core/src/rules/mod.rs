@@ -6,7 +6,7 @@ use crate::pred::{Predicate, PredicateOp, UnknownPredicateOp, UnknownValueClass}
 use serde::{Deserialize, Deserializer};
 
 mod pred_spec;
-pub use pred_spec::{PredSpec, ValueClassNames};
+pub use pred_spec::{ConditionSpec, PredSpec, ValueClassNames};
 
 /// An error in the specification of a rule.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -116,6 +116,14 @@ pub enum RuleActionSpec {
         #[serde(default)]
         fold: Vec<Vec<usize>>,
     },
+    /// Overwrites a part of the AST with a fixed expression.
+    Set {
+        /// The indexing sequence the expression should be written to.
+        set: Vec<usize>,
+        /// The expression to write.
+        #[serde(deserialize_with = "deserialize_ast_str")]
+        value: Node,
+    },
     /// Perform multiple actions in order.
     Multi(Vec<Self>),
 }
@@ -199,6 +207,7 @@ impl RuleActionSpec {
 
                 *n = out;
             }
+            Self::Set { set, value } => *node_at_mut(n, set)? = value.clone(),
             Self::Multi(v) => {
                 for r in v.iter() {
                     r.apply(n)?;
@@ -592,6 +601,110 @@ mod tests {
         let mut ast = Node::try_from("-12 - 2").unwrap();
         assert_eq!(rule.eval(&mut ast), Ok(true));
         assert_eq!(ast, Node::try_from("-(12 + 2)").unwrap());
+    }
+
+    #[test]
+    fn apply_set() {
+        let rule: Rule = de::from_str::<RuleSpec>(
+            r#"
+            match.op = 'cmp'
+            match.lhs = {op = '+'}
+            match.equal = [{l = [0, 1], r = [1]}]
+            actions = [
+                {from = [0, 0], to = [0]},
+                {set = [1], value = "0"},
+            ]
+            "#,
+        )
+        .unwrap()
+        .try_into()
+        .unwrap();
+
+        let mut ast = Node::try_from("x + c < c").unwrap();
+        assert_eq!(rule.eval(&mut ast), Ok(true));
+        assert_eq!(ast, Node::try_from("x < 0").unwrap());
+    }
+
+    #[test]
+    fn set_with_missing_path_fails() {
+        let action = RuleActionSpec::Set {
+            set: vec![3],
+            value: Node::constant(0),
+        };
+        let mut ast = Node::try_from("x + 1").unwrap();
+        assert_eq!(
+            action.apply(&mut ast),
+            Err(ActionError::NoNodeAtPath(vec![3]))
+        );
+    }
+
+    #[test]
+    fn set_with_text_that_is_not_an_expression_is_rejected() {
+        assert!(
+            de::from_str::<RuleSpec>(
+                r#"
+                match.op = '+'
+                actions = [{set = [1], value = "1 +"}]
+                "#,
+            )
+            .is_err()
+        );
+    }
+
+    fn root_of_power_rule() -> Rule {
+        de::from_str::<RuleSpec>(
+            r#"
+            match.op = 'root'
+            match.lhs = {op = 'pow'}
+            match.rhs = {not = {is = 'even'}}
+            match.where = [{expr = '1 / 1', replace = [[[0, 1], [0]], [[1], [1]]], is = 'integer'}]
+            [rewrite]
+            base = "pow(1, 1 / 1)"
+            replace = [[[0, 0], [0]], [[0, 1], [1, 0]], [[1], [1, 1]]]
+            fold = [[1]]
+            "#,
+        )
+        .unwrap()
+        .try_into()
+        .unwrap()
+    }
+
+    #[test]
+    fn rule_with_condition_matches_only_where_the_condition_is_true() {
+        let mut ast = Node::try_from("root(pow(x, 6), 3)").unwrap();
+        assert_eq!(root_of_power_rule().eval(&mut ast), Ok(true));
+        assert_eq!(ast, Node::try_from("pow(x, 2)").unwrap());
+
+        // The exponent is not a multiple of the index.
+        let mut ast = Node::try_from("root(pow(x, 4), 3)").unwrap();
+        assert_eq!(root_of_power_rule().eval(&mut ast), Ok(false));
+        // The exponent is not a constant.
+        let mut ast = Node::try_from("root(pow(x, n), 3)").unwrap();
+        assert_eq!(root_of_power_rule().eval(&mut ast), Ok(false));
+        // The condition divides by zero.
+        let mut ast = Node::try_from("root(pow(x, 4), 1 - 1)").unwrap();
+        assert_eq!(root_of_power_rule().eval(&mut ast), Ok(false));
+    }
+
+    #[test]
+    fn rule_with_negated_predicate_does_not_match_the_inner_predicate() {
+        let mut ast = Node::try_from("root(pow(x, 6), 2)").unwrap();
+        assert_eq!(root_of_power_rule().eval(&mut ast), Ok(false));
+        assert_eq!(ast, Node::try_from("root(pow(x, 6), 2)").unwrap());
+    }
+
+    #[test]
+    fn condition_with_unknown_class_is_rejected() {
+        let rule: Result<Rule, _> = de::from_str::<RuleSpec>(
+            r#"
+            match.op = 'root'
+            match.where = [{expr = '1 / 1', is = 'prime'}]
+            replace = {from = [0], to = []}
+            "#,
+        )
+        .unwrap()
+        .try_into();
+        assert!(matches!(rule, Err(SpecError::Field { field, .. }) if field == "match"));
     }
 
     #[test]

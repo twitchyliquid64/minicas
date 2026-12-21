@@ -134,8 +134,10 @@ pub fn product_factors(n: &Node) -> Vec<(Side, &Node)> {
 /// `3x + y - x` is `2x + y`. The order of the factors in a term is not
 /// important, so `2 * x * y - y * x` is `x * y`. In a product, factors with
 /// the same base combine, and their integer exponents add: `x * y *
-/// pow(x, 2)` is `pow(x, 3) * y`. The constant coefficients of a product
-/// reduce to a fraction in lowest terms: `(6x) / 4` is `(3 * x) / 2`.
+/// pow(x, 2)` is `pow(x, 3) * y`. A power of a product with a constant
+/// integer exponent combines through its factors: `pow(x * y, 2) / x` is
+/// `x * pow(y, 2)`. The constant coefficients of a product reduce to a
+/// fraction in lowest terms: `(6x) / 4` is `(3 * x) / 2`.
 ///
 /// A sum changes only if it has fewer terms after the combination. A product
 /// changes only if it has fewer factors, or if its constant coefficients
@@ -165,7 +167,7 @@ pub fn collect_like_terms(n: &mut Node) -> bool {
 
 /// The kind of an associative and commutative expression.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     /// A tree of additions, subtractions and negations.
     Sum,
     /// A tree of multiplications and divisions.
@@ -173,7 +175,7 @@ enum Kind {
 }
 
 /// Returns the kind of expression that the root node of `n` is part of.
-fn kind(n: &Node) -> Option<Kind> {
+pub(super) fn kind(n: &Node) -> Option<Kind> {
     match n {
         Node::Binary(b) => match b.op {
             BinaryOp::Add | BinaryOp::Sub => Some(Kind::Sum),
@@ -216,7 +218,7 @@ fn collect_recursive(n: &mut Node, parent: Option<Kind>) -> bool {
 
 /// Returns the rational value of a constant node or of a negated constant
 /// node, or `None` if the node is neither.
-fn rational(n: &Node) -> Option<BigRational> {
+pub(super) fn rational(n: &Node) -> Option<BigRational> {
     match n {
         Node::Unary(u) if u.op == UnaryOp::Negate => rational(u.operand()).map(|r| -r),
         _ => match n.as_const().map(|c| c.value()) {
@@ -233,7 +235,7 @@ fn constant(value: BigRational) -> Node {
 
 /// Returns true if the node is a boolean constant. A sum or a product with
 /// a boolean operand has no numeric value, so it does not change.
-fn is_bool(n: &Node) -> bool {
+pub(super) fn is_bool(n: &Node) -> bool {
     matches!(n.as_const().map(|c| c.value()), Some(TyValue::Bool(_)))
 }
 
@@ -252,7 +254,7 @@ fn same_factors(a: &[(Side, &Node)], b: &[(Side, &Node)]) -> bool {
 /// The bases with a negative exponent go in the denominator. The constant
 /// coefficient is the first factor of the numerator and of the denominator.
 /// With no bases, the product is the constant.
-fn build_product(coefficient: &BigRational, powers: Vec<(Node, BigInt)>) -> Node {
+pub(super) fn build_product(coefficient: &BigRational, powers: Vec<(Node, BigInt)>) -> Node {
     if powers.is_empty() {
         return constant(coefficient.clone());
     }
@@ -286,6 +288,75 @@ fn build_product(coefficient: &BigRational, powers: Vec<(Node, BigInt)>) -> Node
     }
 }
 
+/// Returns the base and the exponent of a factor. A power with a constant
+/// integer exponent gives its operand and the exponent. Each other factor
+/// is a base with the exponent 1.
+pub(super) fn integer_power(factor: &Node) -> (&Node, BigInt) {
+    factor
+        .as_binary()
+        .and_then(|b| match rational(b.rhs()) {
+            Some(e) if b.op == BinaryOp::Pow && e.is_integer() => Some((b.lhs(), e.to_integer())),
+            _ => None,
+        })
+        .unwrap_or((factor, BigInt::one()))
+}
+
+/// Returns the bases of a factor of a product with their exponents. A base
+/// on the denominator side has a negative exponent.
+///
+/// A power of a product with a constant integer exponent gives each factor
+/// of that product: `pow(x * y, 2)` gives `x` and `y` with the exponent 2.
+/// A product with a constant factor stays one base.
+pub(super) fn factor_powers(side: Side, factor: &Node) -> Vec<(&Node, BigInt)> {
+    let (base, exponent) = integer_power(factor);
+    let exponent = match side {
+        Side::Numerator => exponent,
+        Side::Denominator => -exponent,
+    };
+    let inner = product_factors(base);
+    let is_power_of_product = !std::ptr::eq(base, factor)
+        && inner.len() > 1
+        && inner.iter().all(|(_, f)| rational(f).is_none());
+    if is_power_of_product {
+        inner
+            .into_iter()
+            .flat_map(|(side, f)| factor_powers(side, f))
+            .map(|(base, inner_exponent)| (base, inner_exponent * &exponent))
+            .collect()
+    } else {
+        vec![(base, exponent)]
+    }
+}
+
+/// Returns the product of the constants, or `None` if the product divides
+/// by zero.
+pub(super) fn constant_product(
+    constants: impl IntoIterator<Item = (Side, BigRational)>,
+) -> Option<BigRational> {
+    constants
+        .into_iter()
+        .try_fold(BigRational::one(), |acc, (side, c)| match side {
+            Side::Numerator => Some(acc * c),
+            Side::Denominator => (!c.is_zero()).then(|| acc / c),
+        })
+}
+
+/// Returns the sum of the terms, in order. Each term has a flag that is
+/// true if the sum subtracts the term. A sum with no terms is zero.
+pub(super) fn build_sum(terms: impl IntoIterator<Item = (bool, Node)>) -> Node {
+    terms
+        .into_iter()
+        .fold(None, |sum: Option<Node>, (negative, t)| {
+            Some(match (sum, negative) {
+                (None, false) => t,
+                (None, true) => Unary::negate(t).into(),
+                (Some(s), false) => Binary::add(s, t).into(),
+                (Some(s), true) => Binary::sub(s, t).into(),
+            })
+        })
+        .unwrap_or_else(|| constant(BigRational::zero()))
+}
+
 /// A term of a sum: a constant coefficient times a product of factors.
 struct Term<'a> {
     coefficient: BigRational,
@@ -299,13 +370,11 @@ impl<'a> Term<'a> {
         let (constants, factors): (Vec<_>, Vec<_>) = product_factors(term)
             .into_iter()
             .partition(|(_, f)| rational(f).is_some());
-        let coefficient = constants
-            .iter()
-            .filter_map(|(side, f)| rational(f).map(|c| (side, c)))
-            .try_fold(BigRational::one(), |acc, (side, c)| match side {
-                Side::Numerator => Some(acc * c),
-                Side::Denominator => (!c.is_zero()).then(|| acc / c),
-            });
+        let coefficient = constant_product(
+            constants
+                .iter()
+                .filter_map(|(side, f)| rational(f).map(|c| (*side, c))),
+        );
         // A division by the constant zero makes the whole term one factor.
         let (coefficient, factors) = match coefficient {
             Some(c) => (c, factors),
@@ -380,18 +449,7 @@ fn combine_sum(n: &Node) -> Option<Node> {
                 build_product(&g.coefficient.abs(), powers),
             )
         });
-    Some(
-        signed_terms
-            .fold(None, |sum: Option<Node>, (negative, t)| {
-                Some(match (sum, negative) {
-                    (None, false) => t,
-                    (None, true) => Unary::negate(t).into(),
-                    (Some(s), false) => Binary::add(s, t).into(),
-                    (Some(s), true) => Binary::sub(s, t).into(),
-                })
-            })
-            .unwrap_or_else(|| constant(BigRational::zero())),
-    )
+    Some(build_sum(signed_terms))
 }
 
 /// Returns the product with its like factors combined, or `None` if the
@@ -409,48 +467,32 @@ fn combine_product(n: &Node) -> Option<Node> {
         .iter()
         .filter_map(|(side, f)| rational(f).map(|c| (*side, c)))
         .collect();
-    let coefficient =
-        constants
-            .iter()
-            .try_fold(BigRational::one(), |acc, (side, c)| match side {
-                Side::Numerator => Some(acc * c),
-                Side::Denominator => (!c.is_zero()).then(|| acc / c),
-            })?;
+    let coefficient = constant_product(constants.iter().cloned())?;
     if coefficient.is_zero() {
         return Some(constant(BigRational::zero()));
     }
 
     // Each other factor is a base raised to an integer exponent. Add the
     // exponents of the factors with the same base.
-    let powers = factors
+    let separate_powers: Vec<(&Node, BigInt)> = factors
         .iter()
         .filter(|(_, f)| rational(f).is_none())
-        .map(|(side, factor)| {
-            let integer_power = factor.as_binary().and_then(|b| match rational(b.rhs()) {
-                Some(e) if b.op == BinaryOp::Pow && e.is_integer() => {
-                    Some((b.lhs(), e.to_integer()))
-                }
-                _ => None,
-            });
-            let (base, exponent) = integer_power.unwrap_or((*factor, BigInt::one()));
-            match side {
-                Side::Numerator => (base, exponent),
-                Side::Denominator => (base, -exponent),
+        .flat_map(|(side, factor)| factor_powers(*side, factor))
+        .collect();
+    let separate_count = separate_powers.len() + constants.len();
+    let powers = separate_powers.into_iter().fold(
+        Vec::<(&Node, BigInt)>::new(),
+        |mut groups, (base, exponent)| {
+            match groups
+                .iter_mut()
+                .find(|(b, _)| *b == base && !base.has_plus_or_minus())
+            {
+                Some((_, e)) => *e += exponent,
+                None => groups.push((base, exponent)),
             }
-        })
-        .fold(
-            Vec::<(&Node, BigInt)>::new(),
-            |mut groups, (base, exponent)| {
-                match groups
-                    .iter_mut()
-                    .find(|(b, _)| *b == base && !base.has_plus_or_minus())
-                {
-                    Some((_, e)) => *e += exponent,
-                    None => groups.push((base, exponent)),
-                }
-                groups
-            },
-        );
+            groups
+        },
+    );
     let powers: Vec<(Node, BigInt)> = powers
         .into_iter()
         .filter(|(_, e)| !e.is_zero())
@@ -458,7 +500,9 @@ fn combine_product(n: &Node) -> Option<Node> {
         .collect();
 
     // The product changes if it has fewer factors, or if its constants
-    // change. For example, `(2x) / 4` becomes `x / 2`.
+    // change. For example, `(2x) / 4` becomes `x / 2`. The factors of a
+    // power of a product count separately, so `pow(x * y, 2) / x` becomes
+    // `x * pow(y, 2)`, and `pow(x * y, 2) * z` does not change.
     let magnitude = coefficient.abs();
     let new_constants: Vec<(Side, BigRational)> = [
         (Side::Numerator, magnitude.numer()),
@@ -473,7 +517,7 @@ fn combine_product(n: &Node) -> Option<Node> {
         .map(|(side, c)| (side, c.abs()))
         .collect();
     let count = (powers.len() + new_constants.len()).max(1);
-    if count > factors.len() || (count == factors.len() && old_constants == new_constants) {
+    if count > separate_count || (count == separate_count && old_constants == new_constants) {
         return None;
     }
 
@@ -560,6 +604,18 @@ mod tests {
     }
 
     #[test]
+    fn powers_of_products_combine_through_their_factors() {
+        collects("pow(x * y, 2) / x", "x * pow(y, 2)");
+        collects("pow(x / y, 2) * y", "pow(x, 2) / y");
+        collects("pow(x * y, 2) * pow(x, -2)", "pow(y, 2)");
+        collects("pow(pow(x * y, 2) * z, 2) / z", "pow(x, 4) * pow(y, 4) * z");
+        unchanged("pow(x * y, 2) * z");
+        unchanged("pow(x * y, 2)");
+        unchanged("pow(2x, 2) / x");
+        unchanged("pow(x * y, n) / x");
+    }
+
+    #[test]
     fn constant_coefficients_reduce() {
         collects("(6x) / 3", "2x");
         collects("(2x) / 4", "x / 2");
@@ -607,5 +663,31 @@ mod tests {
     fn inner_sums_and_products_combine() {
         collects("pow(x + x, 2)", "pow(2x, 2)");
         collects("(x * x) + y + (x * x)", "2 * pow(x, 2) + y");
+    }
+
+    #[test]
+    fn random_expressions_keep_their_values() {
+        use crate::testing::{Operators, difference, expressions};
+        let mut changed = 0;
+        for operators in [Operators::Polynomial, Operators::Exact] {
+            for original in expressions(0xc0ec, 4000, 4, operators) {
+                let mut n = original.clone();
+                let reported = collect_like_terms(&mut n);
+                assert_eq!(reported, n != original, "`{original}` became `{n}`");
+                assert_eq!(difference(&original, &n), None);
+                changed += usize::from(reported);
+            }
+        }
+        assert!(changed > 1000, "only {changed} expressions changed");
+    }
+
+    #[test]
+    fn random_expressions_reach_a_fixed_point() {
+        use crate::testing::{Operators, expressions};
+        for original in expressions(0xf1ed, 3000, 5, Operators::Polynomial) {
+            let mut n = original.clone();
+            let calls = (0..=10).take_while(|_| collect_like_terms(&mut n)).count();
+            assert!(calls <= 10, "`{original}` still changes: `{n}`");
+        }
     }
 }

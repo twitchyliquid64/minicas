@@ -1,6 +1,6 @@
 use super::{SpecError, parse_spec_expression};
 use crate::ast::Const;
-use crate::pred::{Predicate, PredicateOp, UnknownValueClass, ValueClass};
+use crate::pred::{Condition, Predicate, PredicateOp, UnknownValueClass, ValueClass};
 use serde::Deserialize;
 
 #[derive(Deserialize, Default, Debug, Clone, PartialEq, Eq)]
@@ -47,6 +47,39 @@ impl ValueClassNames {
     }
 }
 
+/// Describes how a [Condition] is specified in a rule file, such as
+/// `{expr = '1 / 1', replace = [[[0, 1], [0]], [[1], [1]]], is = 'integer'}`.
+#[derive(Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ConditionSpec {
+    /// The text of the template expression.
+    pub expr: String,
+    /// Pairs of paths: a path in the node, then a path in the template.
+    #[serde(default)]
+    pub replace: Vec<(Vec<usize>, Vec<usize>)>,
+    /// The names of the classes that the value must be in.
+    pub is: ValueClassNames,
+}
+
+impl TryFrom<ConditionSpec> for Condition {
+    type Error = SpecError;
+
+    fn try_from(spec: ConditionSpec) -> Result<Self, Self::Error> {
+        Ok(Self {
+            template: parse_spec_expression(&spec.expr).map_err(|e| e.in_field("expr"))?,
+            operands: spec
+                .replace
+                .into_iter()
+                .map(|(from, to)| (from.into(), to.into()))
+                .collect(),
+            value_classes: spec
+                .is
+                .classes()
+                .map_err(|e| SpecError::from(e).in_field("is"))?,
+        })
+    }
+}
+
 /// Describes how a predicate is specified in a rule file.
 #[derive(Deserialize, Default, Debug, Clone, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -63,6 +96,14 @@ pub struct PredSpec {
 
     #[serde(alias = "equivalent")]
     pub equal: Option<Vec<EqualPair>>,
+
+    /// Conditions on constant expressions that the predicate builds from
+    /// subexpressions of the node. See [Condition].
+    #[serde(rename = "where")]
+    pub conditions: Option<Vec<ConditionSpec>>,
+
+    /// A predicate that the node must not match.
+    pub not: Option<Box<PredSpec>>,
 
     #[serde(alias = "operand")]
     pub lhs: Option<Box<PredSpec>>,
@@ -106,6 +147,18 @@ impl TryFrom<PredSpec> for Predicate {
             .equal
             .map(|v| v.into_iter().map(|p| (p.l.into(), p.r.into())).collect())
             .unwrap_or_default();
+        let conditions = spec
+            .conditions
+            .unwrap_or_default()
+            .into_iter()
+            .enumerate()
+            .map(|(i, c)| Condition::try_from(c).map_err(|e| e.in_field(format!("where.{i}"))))
+            .collect::<Result<Vec<Condition>, SpecError>>()?;
+        let not = spec
+            .not
+            .map(|p| Predicate::try_from(*p).map_err(|e| e.in_field("not")))
+            .transpose()?
+            .map(Box::new);
         let op = match spec.op {
             Some(op) => Some(
                 PredicateOp::try_from(op.as_str())
@@ -142,6 +195,8 @@ impl TryFrom<PredSpec> for Predicate {
             value_classes,
             arity: spec.arity,
             equivalent,
+            conditions,
+            not,
             children,
         })
     }
@@ -223,6 +278,51 @@ mod tests {
             Err(
                 SpecError::UnknownValueClass(UnknownValueClass("prime".to_string())).in_field("is")
             )
+        );
+    }
+
+    #[test]
+    fn not() {
+        assert_eq!(
+            de::from_str::<PredSpec>(r#"not = {const = '0'}"#)
+                .unwrap()
+                .try_into(),
+            Ok(Predicate {
+                not: Some(Box::new(Predicate {
+                    const_value: Some(TyValue::from(0)),
+                    ..Predicate::op(PredicateOp::Const)
+                })),
+                ..Predicate::default()
+            })
+        );
+    }
+
+    #[test]
+    fn condition() {
+        assert_eq!(
+            de::from_str::<PredSpec>(
+                r#"where = [{expr = '1 / 1', replace = [[[0, 1], [0]], [[1], [1]]], is = 'integer'}]"#
+            )
+            .unwrap()
+            .try_into(),
+            Ok(Predicate {
+                conditions: vec![Condition {
+                    template: crate::ast::Node::try_from("1 / 1").unwrap(),
+                    operands: vec![
+                        (vec![0, 1].into(), vec![0].into()),
+                        (vec![1].into(), vec![1].into())
+                    ],
+                    value_classes: vec![ValueClass::Integer],
+                }],
+                ..Predicate::default()
+            })
+        );
+        assert_eq!(
+            Predicate::try_from(
+                de::from_str::<PredSpec>(r#"where = [{expr = '1 /', is = 'integer'}]"#).unwrap()
+            )
+            .map_err(|e| e.to_string().starts_with("where.0: expr: cannot parse")),
+            Err(true)
         );
     }
 

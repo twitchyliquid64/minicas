@@ -28,7 +28,13 @@ pub type IntervalIter<'a> = Box<dyn Iterator<Item = Result<(TyValue, TyValue), E
 mod parse;
 
 mod collect;
+mod equal;
+pub(crate) use equal::same_up_to_order;
+mod factor;
+pub use factor::factor_common_factors;
+mod prune;
 pub use collect::{Side, Sign, collect_like_terms, product_factors, sum_terms};
+pub use prune::prune_piecewise;
 mod fold;
 mod print;
 pub use fold::{FoldError, fold};

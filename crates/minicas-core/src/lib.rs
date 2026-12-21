@@ -58,3 +58,6 @@ pub mod rules;
 
 mod path;
 pub use path::Path;
+
+#[cfg(test)]
+mod testing;
