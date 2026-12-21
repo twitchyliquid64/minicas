@@ -19,12 +19,12 @@ keywords = ["algebra", "equations", "cas"]
 [workspace.dependencies]
 num-traits = { version = "0.2", default-features = false }
 num = { version = "0.4" }
-itertools = { version = "0.14" }
+itertools = { version = "0.16" }
 
 nom = "8.0"
 nom-language = "0.1.0"
 
-toml = { version = "0.8", features = ["parse"] }
+toml = { version = "1.2", features = ["parse"] }
 serde = { version = "1.0", features = ["derive"] }
 thiserror = "2.0"
 
