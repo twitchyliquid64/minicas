@@ -118,6 +118,44 @@ assert_eq!(n, Node::try_from("(3y) / 2").unwrap());
 `collect_like_terms` in `minicas::core::ast` does only the combination of like
 terms and like factors.
 
+### Expand
+
+`expand` multiplies out each product of sums and each power of a sum, then
+simplifies the result. `simplify` multiplies out the products of a sum only
+if terms of the sum then cancel, so it never makes an expression larger:
+
+```rust
+use minicas::prelude::*;
+
+let mut n = Node::try_from("(x + 1) * (x - 1)").unwrap();
+expand(&mut n).unwrap();
+assert_eq!(n, Node::try_from("pow(x, 2) - 1").unwrap());
+
+let mut n = Node::try_from("pow(a + b, 2)").unwrap();
+expand(&mut n).unwrap();
+assert_eq!(n, Node::try_from("pow(a, 2) + 2 * a * b + pow(b, 2)").unwrap());
+
+// No terms cancel, so `simplify` keeps the product.
+let mut n = Node::try_from("(x + 1) * (x - 1)").unwrap();
+simplify(&mut n).unwrap();
+assert_eq!(n, Node::try_from("(x + 1) * (x - 1)").unwrap());
+
+// Terms cancel.
+let mut n = Node::try_from("(x + 1) * (x - 1) - pow(x, 2) + 1").unwrap();
+simplify(&mut n).unwrap();
+assert_eq!(n, Node::try_from("0").unwrap());
+
+// The two sides are the same polynomial.
+let mut n = Node::try_from("pow(x + 1, 2) == pow(x, 2) + 2x + 1").unwrap();
+simplify(&mut n).unwrap();
+assert_eq!(n, Node::constant(true));
+```
+
+The expansion does not change a denominator, a power with an exponent that
+is not a constant integer from 2 to 4, or a product with more than 256
+terms. `expand` in `minicas::core::ast` takes these limits as an
+`ExpandLimits` and does only the expansion.
+
 ### Constant folding
 
 `fold` evaluates the subexpressions that contain no variables:
@@ -250,8 +288,13 @@ A rule matches a fixed shape of two operands. `simplify` also runs
 algorithms that work on a sum, a product or a piecewise function of any
 shape: `collect_like_terms` combines like terms and like factors,
 `prune_piecewise` removes the arms of a piecewise function that do not
-change its value, and, for `RuleSet::All`, `factor_common_factors` writes
-the common factors of the terms of a sum as factors of a product.
+change its value, `cancel_by_expansion` multiplies out the products of a
+sum if terms then cancel, and, for `RuleSet::All`, `factor_common_factors`
+writes the common factors of the terms of a sum as factors of a product.
+
+A rule does not apply if its result has more `±` operators than the
+expression. Each `±` chooses its sign independently, so two copies of an
+operand that contains `±` have values that one copy does not have.
 
 A further test evaluates both expressions of each `{from, to}` pair at many
 values of the variables, and requires the same values wherever `from` has a

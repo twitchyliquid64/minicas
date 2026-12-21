@@ -35,6 +35,120 @@ fn simplifies_all(from: &str, to: &str) {
     check(RuleSet::All, from, to);
 }
 
+/// Checks that [expand] changes `from` to `to`.
+#[track_caller]
+fn expands(from: &str, to: &str) {
+    let original = Node::try_from(from).unwrap();
+    let mut n = original.clone();
+    crate::expand(&mut n).unwrap();
+    assert_eq!(
+        n,
+        Node::try_from(to).unwrap(),
+        "`{from}` expands to `{n}`, not `{to}`"
+    );
+    if let Err(e) = check_equivalent(&original, &n) {
+        panic!("{e}");
+    }
+}
+
+mod expansion {
+    use super::*;
+
+    #[test]
+    fn terms_of_a_product_cancel_with_other_terms() {
+        simplifies("(x + 1) * (x - 1) - pow(x, 2) + 1", "0");
+        simplifies("(a + b) * c - a * c", "b * c");
+        simplifies("c * (a + b) - a * c - b * c", "0");
+        simplifies("pow(a + b, 2) - pow(a - b, 2)", "4 * a * b");
+        simplifies("pow(x + 1, 2) - pow(x, 2) - 1", "2x");
+        simplifies("2 * (x + 1) - 2x", "2");
+        simplifies("pow(x + 1, 3) - pow(x, 3) - 3 * pow(x, 2) - 3x - 1", "0");
+        simplifies("(x + y) * (x - y) + pow(y, 2)", "pow(x, 2)");
+    }
+
+    #[test]
+    fn terms_cancel_with_all_rules() {
+        simplifies_all("(x + 1) * (x - 1) - pow(x, 2) + 1", "0");
+        simplifies_all("(a + b) * c - a * c", "b * c");
+        simplifies_all("pow(a + b, 2) - pow(a - b, 2)", "4b * a");
+        simplifies_all("(x + y) * (x - y) + pow(y, 2)", "pow(x, 2)");
+    }
+
+    #[test]
+    fn terms_cancel_inside_other_expressions() {
+        simplifies("|(a + b) * c - a * c|", "|b| * |c|");
+        simplifies("((x + 1) * (x - 1) - pow(x, 2) + 1) * y", "0");
+        simplifies("y / ((x + 1) * (x - 1) - pow(x, 2) + 2)", "y");
+        simplifies("max((a + b) * c - a * c, b * c)", "b * c");
+    }
+
+    #[test]
+    fn operand_with_plus_or_minus_is_not_copied() {
+        // Each copy of `a ± b` chooses its sign independently, so a result
+        // with two copies has more values.
+        simplifies_all("pow(a ± b, 2) - pow(c, 2)", "pow(a ± b, 2) - pow(c, 2)");
+        simplifies("(a ± b) * (c + d) - c", "(a ± b) * (c + d) - c");
+        expands("(a ± b) * (c + d) - c", "(a ± b) * (c + d) - c");
+    }
+
+    #[test]
+    fn product_stays_if_no_terms_cancel() {
+        simplifies("(x + 1) * (x - 1)", "(x + 1) * (x - 1)");
+        simplifies("(x + 1) * (x - 1) + y", "(x + 1) * (x - 1) + y");
+        simplifies("(a + b) * c + d", "(a + b) * c + d");
+        simplifies("pow(a + b, 2) + c", "pow(a + b, 2) + c");
+        simplifies_all("(a + b) * c + d", "(a + b) * c + d");
+        simplifies_all("a * c + b * c + d", "(a + b) * c + d");
+    }
+
+    #[test]
+    fn comparison_of_equal_polynomials_is_decided() {
+        simplifies("pow(x + 1, 2) == pow(x, 2) + 2x + 1", "true");
+        simplifies("(x + 1) * (x - 1) == pow(x, 2) - 1", "true");
+        simplifies("(x + 1) * (x - 1) == pow(x, 2)", "false");
+        simplifies("(x + 1) * (x - 1) < pow(x, 2)", "true");
+        simplifies("(x + 1) * (x - 1) >= pow(x, 2)", "false");
+        simplifies(
+            "{a if pow(x + 1, 2) == pow(x, 2) + 2x + 1; otherwise b}",
+            "a",
+        );
+    }
+
+    #[test]
+    fn large_expansion_is_not_attempted() {
+        simplifies("pow(x + 1, 9) - pow(x + 1, 9)", "0");
+        simplifies("pow(x + 1, 9) - pow(x, 9)", "pow(x + 1, 9) - pow(x, 9)");
+    }
+
+    #[test]
+    fn expand_multiplies_out_each_product() {
+        expands("(x + 1) * (x - 1)", "pow(x, 2) - 1");
+        expands("(a + b) * c", "a * c + b * c");
+        expands("(a + b) * (c + d)", "a * c + a * d + b * c + b * d");
+        expands("pow(a + b, 2)", "pow(a, 2) + 2 * a * b + pow(b, 2)");
+        expands("pow(x + 1, 3)", "pow(x, 3) + 3 * pow(x, 2) + 3x + 1");
+        expands("2 * (x + 3)", "2x + 6");
+        expands("x * (x + 1) * (x + 2)", "pow(x, 3) + 3 * pow(x, 2) + 2x");
+        expands("min((a + b) * c, d)", "min(a * c + b * c, d)");
+    }
+
+    #[test]
+    fn expand_also_simplifies() {
+        expands("(x + 1) * (x - 1) - pow(x, 2) + 1", "0");
+        expands("(a + b) * 1 * c + 0", "a * c + b * c");
+        expands("x + x", "2x");
+    }
+
+    #[test]
+    fn expand_keeps_quotients_and_other_powers() {
+        expands("(a + b) / c", "(a + b) / c");
+        expands("a / (b + c)", "a / (b + c)");
+        expands("pow(a + b, n)", "pow(a + b, n)");
+        expands("pow(a + b, 9)", "pow(a + b, 9)");
+        expands("(a ± b) * (c + d)", "(a ± b) * (c + d)");
+    }
+}
+
 mod identities {
     use super::*;
 

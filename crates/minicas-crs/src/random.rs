@@ -12,7 +12,7 @@
 //! succeeds.
 
 use crate::numeric::{CheckError, check_equivalent};
-use crate::{RuleSet, simplify_with};
+use crate::{RuleSet, SimplifyError, expand, simplify_with};
 use minicas_core::ast::Node;
 
 /// The number of random expressions that each test checks.
@@ -125,6 +125,16 @@ fn comparison(rng: &mut Rng, depth: u32) -> String {
 /// Simplifies each random expression with the rule set and returns a
 /// description of each failure.
 fn failures(rules: RuleSet, make: fn(&mut Rng, u32) -> String, check: Check) -> Vec<String> {
+    failures_of(|n| simplify_with(n, rules), make, check)
+}
+
+/// Applies the operation to each random expression and returns a
+/// description of each failure.
+fn failures_of(
+    operation: impl Fn(&mut Node) -> Result<(), SimplifyError>,
+    make: fn(&mut Rng, u32) -> String,
+    check: Check,
+) -> Vec<String> {
     let mut rng = Rng(0x5eed);
     (0..COUNT)
         .map(|_| make(&mut rng, MAX_DEPTH))
@@ -132,7 +142,7 @@ fn failures(rules: RuleSet, make: fn(&mut Rng, u32) -> String, check: Check) -> 
             let original = Node::try_from(text.as_str())
                 .unwrap_or_else(|e| panic!("`{text}` does not parse: {e}"));
             let mut n = original.clone();
-            if let Err(e) = simplify_with(&mut n, rules) {
+            if let Err(e) = operation(&mut n) {
                 return Some(format!("`{text}`: {e}"));
             }
             if check == Check::Success {
@@ -173,5 +183,57 @@ fn simplify_succeeds_for_random_expressions_with_roots() {
 #[test]
 fn simplify_with_all_rules_succeeds_for_random_expressions_with_roots() {
     let failures = failures(RuleSet::All, expression_with_roots, Check::Success);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn simplify_with_all_rules_keeps_values_of_random_comparisons() {
+    let failures = failures(RuleSet::All, comparison, Check::Values);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn expand_keeps_values_of_random_expressions() {
+    let failures = failures_of(expand, expression_without_roots, Check::Values);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn expand_keeps_values_of_random_comparisons() {
+    let failures = failures_of(expand, comparison, Check::Values);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn expand_succeeds_for_random_expressions_with_roots() {
+    let failures = failures_of(expand, expression_with_roots, Check::Success);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Returns the text of a random product of sums minus a part of its
+/// expansion, so that terms cancel.
+fn cancelling_sum(rng: &mut Rng, depth: u32) -> String {
+    let (a, b, c) = (
+        expression_without_roots(rng, depth - 2),
+        expression_without_roots(rng, depth - 2),
+        expression_without_roots(rng, depth - 2),
+    );
+    match rng.below(4) {
+        0 => format!("({a} + {b}) * {c} - {a} * {c}"),
+        1 => format!("{c} * ({a} - {b}) + {b} * {c}"),
+        2 => format!("pow({a} + {b}, 2) - pow({a}, 2) - pow({b}, 2)"),
+        _ => format!("({a} + {b}) * ({a} - {b}) - pow({a}, 2) + {c}"),
+    }
+}
+
+#[test]
+fn simplify_keeps_values_of_random_sums_with_terms_that_cancel() {
+    let failures = failures(RuleSet::Default, cancelling_sum, Check::Values);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn simplify_with_all_rules_keeps_values_of_random_sums_with_terms_that_cancel() {
+    let failures = failures(RuleSet::All, cancelling_sum, Check::Values);
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

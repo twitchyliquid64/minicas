@@ -79,12 +79,12 @@ pub use minicas_core as core;
 pub use minicas_crs as rules;
 pub use minicas_stats as stats;
 
-/// The items that most programs use: the expression type, its values and
-/// simplification.
+/// The items that most programs use: the expression type, its values,
+/// simplification and expansion.
 pub mod prelude {
     pub use crate::core::TyValue;
     pub use crate::core::ast::Node;
-    pub use crate::rules::{RuleSet, simplify, simplify_with};
+    pub use crate::rules::{RuleSet, expand, simplify, simplify_with};
 }
 
 /// The algorithms that change or check an expression, and their errors.
@@ -93,7 +93,7 @@ pub mod algs {
         EvalError, FoldError, ParseError, RaiseError, TypeError, collect_like_terms, fold,
         make_subject, typecheck,
     };
-    pub use crate::rules::{RuleSet, SimplifyError, simplify, simplify_with};
+    pub use crate::rules::{RuleSet, SimplifyError, expand, simplify, simplify_with};
 }
 
 /// Runs the examples in the README as doctests.
