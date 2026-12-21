@@ -79,7 +79,7 @@ pub enum RuleSet {
     Default,
     /// The simplification rules and the factorisation rules: each rule that
     /// is not an alternative form. Each pass also factors the sums with
-    /// [factor_common_factors](minicas_core::ast::factor_common_factors),
+    /// [factor_common_factors],
     /// which finds a common factor in any position of each term. The pass
     /// first multiplies out the products of a sum if terms then cancel, as
     /// [simplify] does.
@@ -106,13 +106,13 @@ impl RuleSet {
 ///
 /// Each pass applies the rules, then combines the like terms of each sum and
 /// the like factors of each product with
-/// [collect_like_terms](minicas_core::ast::collect_like_terms). The pass then
+/// [collect_like_terms]. The pass then
 /// removes the arms of each piecewise function that do not change its value
-/// with [prune_piecewise](minicas_core::ast::prune_piecewise).
+/// with [prune_piecewise].
 ///
 /// The pass also multiplies out the products in a sum, if terms of the sum
 /// then cancel
-/// ([cancel_by_expansion](minicas_core::ast::cancel_by_expansion)). A sum
+/// ([cancel_by_expansion]). A sum
 /// with no terms that cancel keeps its products. Use [expand] to multiply
 /// out each product.
 ///
@@ -166,9 +166,9 @@ pub fn simplify_with(n: &mut Node, rules: RuleSet) -> Result<(), SimplifyError> 
 /// expression, then simplifies the result with the default rules.
 ///
 /// `(a + b) * (c + d)` becomes `a * c + a * d + b * c + b * d`. See
-/// [expand](minicas_core::ast::expand) for the products that the function
+/// [expand] for the products that the function
 /// does not multiply out. The function uses the default
-/// [ExpandLimits](minicas_core::ast::ExpandLimits), so a product with a
+/// [ExpandLimits], so a product with a
 /// large expansion stays unchanged.
 ///
 /// # Errors
