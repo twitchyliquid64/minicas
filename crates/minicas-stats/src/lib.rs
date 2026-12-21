@@ -46,8 +46,12 @@
 //! [ExprStats::collect] evaluates with exact rational arithmetic, and the
 //! statistics are floats.
 //!
-//! [fit_constants], [tune_thresholds] and [resample_weights] evaluate
-//! with floats, because they evaluate the batch many times. They use a
+//! [fit_constants], [tune_thresholds], [resample_weights] and
+//! [redundant_directions] evaluate with floats. [BatchTrace::collect]
+//! evaluates the batch one time with floats, and [tune_thresholds],
+//! [resample_weights] and [redundant_directions] read that trace, so they
+//! share one evaluation. [fit_constants] and [tune_thresholds] evaluate
+//! the batch many times with different constants. They use a
 //! [Program]: the structure of an expression without the values of its
 //! constants. A [Program] is built one time, and its [Evaluator] evaluates
 //! each sample with the constants that the caller gives. The same types
@@ -95,6 +99,8 @@ mod eval;
 pub use eval::{Backward, Evaluator, Forward};
 mod stats;
 pub use stats::{AffineFit, Distinct, ExprStats, Loss, MergeError, NodeStats, interval_range};
+mod trace;
+pub use trace::BatchTrace;
 mod fit;
 pub use fit::{
     FitError, FitOptions, FitReport, Gauge, Method, Parameter, Parameters, Precision, Scale,

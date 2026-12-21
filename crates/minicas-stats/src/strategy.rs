@@ -1,10 +1,11 @@
 //! Changes to an expression that the statistics of a batch suggest.
 use crate::batch::Batch;
 use crate::eval::Evaluator;
-use crate::fit::fittable_constants;
+use crate::fit::fittable;
 use crate::moments::Moments;
 use crate::program::{ErrorKind, Op, Program};
 use crate::stats::{Distinct, ExprStats, Loss, NodeStats};
+use crate::trace::BatchTrace;
 use minicas_core::ast::{BinaryOp, CmpOp, Node, NodeId, Piecewise};
 use minicas_core::{Path, TyValue};
 
@@ -85,13 +86,14 @@ impl Proposal {
     ///
     /// ```
     /// # use minicas_core::ast::Node;
-    /// # use minicas_stats::{Batch, ExprStats, Loss, prune, tune_thresholds};
+    /// # use minicas_stats::{Batch, BatchTrace, ExprStats, Loss, prune, tune_thresholds};
     /// let n: Node = "{0 if x < 0; otherwise 10}".parse().unwrap();
     /// let batch = Batch::new([("x", vec![-1.0, 1.0, 3.0])])
     ///     .unwrap()
     ///     .with_targets(vec![0.0, 0.0, 10.0])
     ///     .unwrap();
-    /// let tuned = tune_thresholds(&n, &batch, Loss::SquaredError).unwrap();
+    /// let trace = BatchTrace::collect(&n, &batch);
+    /// let tuned = tune_thresholds(&trace, Loss::SquaredError).unwrap();
     /// assert!(tuned[0].gain().unwrap() > 0.0);
     ///
     /// let n: Node = "min(x, 100)".parse().unwrap();
@@ -364,39 +366,30 @@ fn mean_loss(evaluator: &mut Evaluator<'_, f64>, constants: &[f64], loss: Loss) 
 /// comparison.
 const THRESHOLD_CANDIDATES: usize = 32;
 
-/// A constant of a program that the search for a threshold changes.
-struct Threshold<'a> {
-    program: &'a Program,
-    /// The value of each constant of the program.
-    constants: Vec<f64>,
-    /// The position of the constant in `constants`.
+/// Returns the shift of the constant at `position` with the smallest mean
+/// loss, and the decrease of the mean loss. Returns `None` if no shift
+/// decreases the loss and keeps the number of residuals.
+///
+/// `constants` holds the value of each constant of the program of the
+/// evaluator. `base` is the mean loss and the number of residuals with no
+/// shift.
+fn best_shift(
+    evaluator: &mut Evaluator<'_, f64>,
+    mut constants: Vec<f64>,
     position: usize,
-}
-
-impl Threshold<'_> {
-    /// Returns the shift of the constant with the smallest mean loss, and
-    /// the decrease of the mean loss. Returns `None` if no shift
-    /// decreases the loss and keeps the number of residuals. `base` is
-    /// the mean loss and the number of residuals with no shift.
-    fn best_shift(
-        mut self,
-        batch: &Batch,
-        loss: Loss,
-        shifts: impl IntoIterator<Item = f64>,
-        base: (f64, usize),
-    ) -> Option<(f64, f64)> {
-        let mut evaluator = self.program.evaluator::<f64>(batch);
-        let value = self.constants[self.position];
-        shifts
-            .into_iter()
-            .filter_map(|shift| {
-                self.constants[self.position] = value + shift;
-                let (candidate_loss, count) = mean_loss(&mut evaluator, &self.constants, loss);
-                (count == base.1 && candidate_loss < base.0)
-                    .then_some((shift, base.0 - candidate_loss))
-            })
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-    }
+    loss: Loss,
+    shifts: impl IntoIterator<Item = f64>,
+    base: (f64, usize),
+) -> Option<(f64, f64)> {
+    let value = constants[position];
+    shifts
+        .into_iter()
+        .filter_map(|shift| {
+            constants[position] = value + shift;
+            let (candidate_loss, count) = mean_loss(evaluator, &constants, loss);
+            (count == base.1 && candidate_loss < base.0).then_some((shift, base.0 - candidate_loss))
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1))
 }
 
 /// Returns the position of the constant in the constants of the program,
@@ -407,28 +400,25 @@ fn constant_position(program: &Program, id: NodeId) -> Option<usize> {
     program.constant_ids().binary_search(&id).ok()
 }
 
-/// Returns the proposal for the best shift of the right operand of the
-/// comparison with the identifier. `constants` holds the value of each
-/// constant of the program. `base` is the mean loss of the expression and
-/// the number of residuals.
+/// Returns the proposal for the best shift of the right operand of a
+/// comparison. `column` is the position of the comparison in the
+/// comparisons of the trace. `evaluator` is an evaluator of the program of
+/// the trace for the batch of the trace. `base` is the mean loss of the
+/// expression and the number of residuals.
 fn tune_threshold(
-    expr: &Node,
-    program: &Program,
-    constants: &[f64],
-    batch: &Batch,
+    trace: &BatchTrace<'_>,
+    evaluator: &mut Evaluator<'_, f64>,
     loss: Loss,
-    id: NodeId,
+    column: usize,
     base: (f64, usize),
 ) -> Option<Proposal> {
+    let (expr, program) = (trace.expr(), trace.program());
     let index = program.index();
-    let rhs_id = *index.children(id).get(1)?;
+    let rhs_id = *index.children(*trace.comparisons().get(column)?).get(1)?;
     let rhs = index.node(expr, rhs_id)?;
     let path = index.path(rhs_id)?;
     // The margin of each sample that evaluates the comparison.
-    let mut evaluator = program.evaluator::<f64>(batch);
-    let mut margins: Vec<f64> = (0..evaluator.sample_count())
-        .filter_map(|row| evaluator.forward(row, constants)?.margin(id))
-        .collect();
+    let mut margins: Vec<f64> = trace.rows().filter_map(|row| row.margins[column]).collect();
     margins.sort_by(f64::total_cmp);
     margins.dedup();
     // A shift between two adjacent margins changes the result of the
@@ -449,26 +439,32 @@ fn tune_threshold(
     // `lhs < rhs` is `margin < 0`. The right operand `rhs + shift` gives
     // `margin < shift`. A constant gets a new value. Any other right
     // operand becomes the sum of the operand and a constant. One program
-    // evaluates each shift, because a shift changes only a constant.
+    // evaluates each shift, because a shift changes only a constant. The
+    // program of the trace evaluates the shifts of each constant, so the
+    // comparisons with a constant share one evaluator.
     let (shift, gain) = match constant_position(program, rhs_id) {
-        Some(position) => Threshold {
-            program,
-            constants: constants.to_vec(),
+        Some(position) => best_shift(
+            evaluator,
+            trace.constants().to_vec(),
             position,
-        }
-        .best_shift(batch, loss, shifts, base),
+            loss,
+            shifts,
+            base,
+        ),
         None => {
             let mut with_sum = expr.clone();
             *with_sum.get_mut(path.iter())? = rhs.clone() + Node::constant(0);
             let program = Program::new(&with_sum);
             let position =
                 constant_position(&program, program.index().id_at(path.iter().chain([1]))?)?;
-            Threshold {
-                program: &program,
-                constants: program.constants(&with_sum).ok()?,
+            best_shift(
+                &mut program.evaluator(trace.batch()),
+                program.constants(&with_sum).ok()?,
                 position,
-            }
-            .best_shift(batch, loss, shifts, base)
+                loss,
+                shifts,
+                base,
+            )
         }
     }?;
     let replacement = match rhs.as_const().map(|c| c.value()) {
@@ -494,7 +490,8 @@ fn tune_threshold(
 /// This function tries shifts of the right operand between the observed
 /// margins of the comparison (the left operand minus the right operand),
 /// and evaluates the expression over the batch for each. It tries at most
-/// 32 shifts for one comparison. The gain of a proposal is the measured
+/// 32 shifts for one comparison. The margins and the loss with no shift
+/// come from the trace. The gain of a proposal is the measured
 /// decrease of the mean loss, not a prediction. The evaluation uses `f64`
 /// floats, not exact arithmetic.
 ///
@@ -506,41 +503,41 @@ fn tune_threshold(
 ///
 /// ```
 /// # use minicas_core::ast::Node;
-/// # use minicas_stats::{Batch, Loss, tune_thresholds};
+/// # use minicas_stats::{Batch, BatchTrace, Loss, tune_thresholds};
 /// // The target changes at x = 2.5, not at x = 0.
 /// let n: Node = "{0 if x < 0; otherwise 10}".parse().unwrap();
 /// let batch = Batch::new([("x", vec![-1.0, 1.0, 2.0, 3.0, 4.0])])
 ///     .unwrap()
 ///     .with_targets(vec![0.0, 0.0, 0.0, 10.0, 10.0])
 ///     .unwrap();
-/// let proposals = tune_thresholds(&n, &batch, Loss::SquaredError).unwrap();
+/// let trace = BatchTrace::collect(&n, &batch);
+/// let proposals = tune_thresholds(&trace, Loss::SquaredError).unwrap();
 /// assert_eq!(
 ///     proposals[0].apply(&n),
 ///     Some("{0 if x < 2.5; otherwise 10}".parse().unwrap())
 /// );
 /// ```
-pub fn tune_thresholds(
-    expr: &Node,
-    batch: &Batch,
-    loss: Loss,
-) -> Result<Vec<Proposal>, StrategyError> {
-    if batch.targets().is_none() {
+pub fn tune_thresholds(trace: &BatchTrace<'_>, loss: Loss) -> Result<Vec<Proposal>, StrategyError> {
+    if trace.batch().targets().is_none() {
         return Err(StrategyError::NoTargets);
     }
-    let program = Program::new(expr);
-    let constants: Vec<f64> = program
-        .constants(expr)
-        .expect("the program is the program of the expression");
-    let base = mean_loss(&mut program.evaluator(batch), &constants, loss);
-    let mut proposals: Vec<Proposal> = program
-        .ops()
-        .filter(|(_, op)| {
+    let program = trace.program();
+    let base = (
+        trace.mean_loss(loss).unwrap_or(f64::INFINITY),
+        trace.residual_count(),
+    );
+    let mut evaluator = program.evaluator::<f64>(trace.batch());
+    let mut proposals: Vec<Proposal> = trace
+        .comparisons()
+        .iter()
+        .enumerate()
+        .filter(|(_, id)| {
             matches!(
-                op,
+                program.op(**id),
                 Op::Binary(BinaryOp::Cmp(CmpOp::LessThan(_) | CmpOp::GreaterThan(_)))
             )
         })
-        .filter_map(|(id, _)| tune_threshold(expr, &program, &constants, batch, loss, id, base))
+        .filter_map(|(column, _)| tune_threshold(trace, &mut evaluator, loss, column, base))
         .collect();
     let gain = |proposal: &Proposal| proposal.gain().unwrap_or(0.0);
     proposals.sort_by(|a, b| gain(b).total_cmp(&gain(a)));
@@ -739,6 +736,30 @@ pub struct FormScore {
     pub rounding_error: f64,
 }
 
+impl FormScore {
+    /// Returns the score of the expression of the statistics. Use it to
+    /// compare a form that has statistics with other forms, without a
+    /// new evaluation of the batch.
+    ///
+    /// ```
+    /// # use minicas_core::ast::Node;
+    /// # use minicas_stats::{Batch, ExprStats, FormScore, Loss, select_form};
+    /// let n: Node = "1 / x".parse().unwrap();
+    /// let batch = Batch::new([("x", vec![0.0, 1.0, 2.0])]).unwrap();
+    /// let stats = ExprStats::collect(&n, &batch, Loss::SquaredError);
+    /// let score = FormScore::of(&stats);
+    /// assert_eq!(score.errors, 1);
+    /// assert_eq!(select_form([n.clone()], &batch), Some((n, score)));
+    /// ```
+    pub fn of(stats: &ExprStats) -> Self {
+        let root = stats.node(stats.index().root());
+        Self {
+            errors: root.map_or(0, |r| r.samples() - r.values().count()),
+            rounding_error: root.and_then(|r| r.rounding_error().max()).unwrap_or(0.0),
+        }
+    }
+}
+
 /// Returns the form with the best numerical quality over the batch, and
 /// its score. The candidates are forms of one expression with equal
 /// values, for example the results of different rewrite rules. Returns
@@ -767,12 +788,7 @@ pub fn select_form(
     candidates
         .into_iter()
         .map(|form| {
-            let stats = ExprStats::collect(&form, batch, Loss::SquaredError);
-            let root = stats.node(stats.index().root());
-            let score = FormScore {
-                errors: root.map_or(0, |r| r.samples() - r.values().count()),
-                rounding_error: root.and_then(|r| r.rounding_error().max()).unwrap_or(0.0),
-            };
+            let score = FormScore::of(&ExprStats::collect(&form, batch, Loss::SquaredError));
             (form, score)
         })
         // `min_by` returns the first of two equal items.
@@ -787,7 +803,8 @@ pub fn select_form(
 /// offset. Give them to
 /// [Parameters::with_log_scale](crate::Parameters::with_log_scale).
 ///
-/// A constant is in the list if [fittable_constants] returns it, it is
+/// A constant is in the list if
+/// [fittable_constants](crate::fittable_constants) returns it, it is
 /// positive, it is an operand of a multiplication or a division, and the
 /// other operand is always positive with values that cover a factor of 100
 /// or more. For such a scale
@@ -822,7 +839,7 @@ pub fn log_space_candidates(expr: &Node, stats: &ExprStats) -> Result<Vec<NodeId
                 .is_some_and(|(min, max)| min > 0.0 && max >= 100.0 * min)
         })
     };
-    let fittable = fittable_constants(expr);
+    let fittable = fittable(program);
     Ok(index
         .ids()
         .zip(expr.iter())
@@ -859,42 +876,35 @@ pub fn log_space_candidates(expr: &Node, stats: &ExprStats) -> Result<Vec<NodeId
 ///   absolute margin of the comparisons that the sample evaluates.
 ///
 /// A term is zero for a sample that does not have the quantity. If each
-/// weight is zero, each sample gets the weight 1. The evaluation uses
-/// `f64` floats, not exact arithmetic.
+/// weight is zero, each sample gets the weight 1. The function does not
+/// evaluate the expression. The residuals and the margins come from the
+/// trace.
 ///
 /// ```
 /// # use minicas_core::ast::Node;
-/// # use minicas_stats::{Batch, resample_weights};
+/// # use minicas_stats::{Batch, BatchTrace, resample_weights};
 /// let n: Node = "2 * x".parse().unwrap();
 /// let batch = Batch::new([("x", vec![1.0, 2.0, 3.0])])
 ///     .unwrap()
 ///     .with_targets(vec![2.0, 4.0, 9.0])
 ///     .unwrap();
 /// // Only the last sample has a residual.
-/// assert_eq!(resample_weights(&n, &batch, 1.0), vec![0.0, 0.0, 3.0]);
+/// let trace = BatchTrace::collect(&n, &batch);
+/// assert_eq!(resample_weights(&trace, 1.0), vec![0.0, 0.0, 3.0]);
 /// ```
-pub fn resample_weights(expr: &Node, batch: &Batch, boundary_weight: f64) -> Vec<f64> {
-    let program = Program::new(expr);
-    let constants: Vec<f64> = program
-        .constants(expr)
-        .expect("the program is the program of the expression");
-    let comparisons: Vec<NodeId> = program
-        .ops()
-        .filter(|(_, op)| matches!(op, Op::Binary(BinaryOp::Cmp(_))))
-        .map(|(id, _)| id)
-        .collect();
-    let mut evaluator = program.evaluator::<f64>(batch);
+pub fn resample_weights(trace: &BatchTrace<'_>, boundary_weight: f64) -> Vec<f64> {
     // The absolute residual and the smallest absolute margin of each
     // sample.
-    let samples: Vec<(Option<f64>, Option<f64>)> = (0..evaluator.sample_count())
-        .filter_map(|row| {
-            let forward = evaluator.forward(row, &constants)?;
-            let margin = comparisons
+    let samples: Vec<(Option<f64>, Option<f64>)> = trace
+        .rows()
+        .map(|row| {
+            let margin = row
+                .margins
                 .iter()
-                .filter_map(|id| forward.margin(*id))
-                .map(f64::abs)
+                .flatten()
+                .map(|margin| margin.abs())
                 .min_by(f64::total_cmp);
-            Some((forward.residual().map(f64::abs), margin))
+            (row.residual.map(f64::abs), margin)
         })
         .collect();
     let mean = |values: Moments| values.mean().filter(|m| *m > 0.0);

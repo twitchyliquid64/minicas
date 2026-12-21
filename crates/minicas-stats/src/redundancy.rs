@@ -1,10 +1,9 @@
 //! The redundant directions of the parameters of an expression: the
 //! changes of the constants that do not change the value of the expression
 //! for any sample.
-use crate::batch::Batch;
-use crate::fit::{FitError, Model, Parameters, solve};
-use crate::program::Program;
-use minicas_core::ast::{Node, NodeId};
+use crate::fit::{FitError, Parameters, evaluation_of, slots, solve};
+use crate::trace::BatchTrace;
+use minicas_core::ast::NodeId;
 
 /// The settings of [redundant_directions].
 ///
@@ -300,10 +299,10 @@ pub(crate) fn minimum_norm_step(
 /// constant change no value. [fit_constants](crate::fit_constants) then
 /// returns one of these sets, and the starting constants select it.
 ///
-/// The function evaluates the batch one time with `f64` floats. It reads
-/// the derivative of the root with respect to each parameter, so the
-/// result is for the constants of `expr` and for the samples of the batch.
-/// The batch needs no targets. A direction can be redundant only to first
+/// The function does not evaluate the expression. It reads the derivative
+/// of the root with respect to each parameter from the trace, so the
+/// result is for the constants of the expression and for the samples of
+/// the batch of the trace. The batch needs no targets. A direction can be redundant only to first
 /// order: in `2 * (3 * x)`, an increase of one factor and a decrease of
 /// the other change no value only for a small change.
 ///
@@ -325,14 +324,15 @@ pub(crate) fn minimum_norm_step(
 ///
 /// ```
 /// # use minicas_core::{EnumTy, ast::{Node, NodeIndex}};
-/// # use minicas_stats::{Batch, RedundancyOptions, redundant_directions};
+/// # use minicas_stats::{Batch, BatchTrace, RedundancyOptions, redundant_directions};
 /// let n: Node = "a[Yes: 1, No: 2] + 10".parse().unwrap();
 /// let answer = EnumTy::new(["Yes", "No"]).unwrap();
 /// let batch = Batch::new([("x", vec![0.0, 0.0])])
 ///     .unwrap()
 ///     .with_categories("a", answer.clone(), answer.variants())
 ///     .unwrap();
-/// let directions = redundant_directions(&n, &batch, &RedundancyOptions::default()).unwrap();
+/// let trace = BatchTrace::collect(&n, &batch);
+/// let directions = redundant_directions(&trace, &RedundancyOptions::default()).unwrap();
 ///
 /// // An increase of each entry and the same decrease of the constant
 /// // change no value.
@@ -351,25 +351,21 @@ pub(crate) fn minimum_norm_step(
 ///     .unwrap()
 ///     .with_categories("a", answer.clone(), answer.variants())
 ///     .unwrap();
-/// assert_eq!(redundant_directions(&n, &batch, &RedundancyOptions::default()), Ok(vec![]));
+/// let trace = BatchTrace::collect(&n, &batch);
+/// assert_eq!(redundant_directions(&trace, &RedundancyOptions::default()), Ok(vec![]));
 /// ```
 pub fn redundant_directions(
-    expr: &Node,
-    batch: &Batch,
+    trace: &BatchTrace<'_>,
     options: &RedundancyOptions,
 ) -> Result<Vec<RedundantDirection>, FitError> {
-    let program = Program::new(expr);
-    let constants: Vec<f64> = program
-        .constants(expr)
-        .expect("the program is the program of the expression");
-    let mut model = Model::<f64>::new(expr, &program, batch, &constants, &options.parameters)?;
-    let evaluation = model.evaluate(&constants);
+    let slots = slots(trace.program(), trace.constants(), &options.parameters)?;
+    let evaluation = evaluation_of(trace, &slots);
     if evaluation.count == 0 {
         return Err(FitError::NoResiduals);
     }
     Ok(null_directions(&evaluation.jtj, options.tolerance)
         .iter()
-        .map(|direction| direction.report(model.slots.iter().map(|slot| slot.id)))
+        .map(|direction| direction.report(slots.iter().map(|slot| slot.id)))
         .collect())
 }
 

@@ -236,9 +236,16 @@ constants, and its `Evaluator` evaluates each sample with `f64` or `f32`
 floats. Use these types for a loop of your own that changes only the
 constants.
 
+`BatchTrace::collect` evaluates the batch one time with floats.
+`tune_thresholds`, `resample_weights` and `redundant_directions` read the
+trace, so they share that evaluation.
+
 ```rust
 use minicas::prelude::*;
-use minicas::stats::{Batch, ExprStats, FitOptions, Loss, fit_constants, prune, tune_thresholds};
+use minicas::stats::{
+    Batch, BatchTrace, ExprStats, FitOptions, Loss, fit_constants, prune, resample_weights,
+    tune_thresholds,
+};
 
 // The target is 3x - 1 below 1.5, and x / 2 + 4 from 1.5.
 let xs: Vec<f64> = (-8..=12).map(|i| f64::from(i) * 0.5).collect();
@@ -260,7 +267,10 @@ assert!(fitted.final_loss < fitted.initial_loss);
 // A comparison has no gradient. Move the threshold with a search over the
 // batch, and fit the constants again.
 let n = fitted.expr;
-let n = tune_thresholds(&n, &batch, Loss::SquaredError).unwrap()[0].apply(&n).unwrap();
+let trace = BatchTrace::collect(&n, &batch);
+// The weights for the next batch come from the same trace.
+assert_eq!(resample_weights(&trace, 1.0).len(), 21);
+let n = tune_thresholds(&trace, Loss::SquaredError).unwrap()[0].apply(&n).unwrap();
 let refitted = fit_constants(&n, &batch, &FitOptions::default()).unwrap();
 assert!(refitted.final_loss < fitted.final_loss);
 ```
@@ -290,7 +300,7 @@ assert_eq!(fitted.expr, "a[Yes: 2, No: 3] * x".parse().unwrap());
 Some expressions have more than one set of constants with the same values.
 In `a[Yes: 1, No: 2] + 10`, an increase of each entry and the same decrease
 of the constant change no value. `redundant_directions` returns these
-changes for an expression and a batch. With `Gauge::MinimumNorm`,
+changes for the trace of an expression and a batch. With `Gauge::MinimumNorm`,
 `fit_constants` returns one set that does not depend on the starting
 constants: the entries of an embedding plus a constant have a mean of zero.
 

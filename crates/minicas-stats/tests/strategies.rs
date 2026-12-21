@@ -2,9 +2,10 @@
 //! the flow from statistics to a better expression.
 use minicas_core::ast::Node;
 use minicas_stats::{
-    Batch, ErrorKind, ExprStats, FitOptions, HealthLimits, Loss, Parameters, ProposalKind,
-    StrategyError, WarningKind, affine_corrections, fit_constants, health, log_space_candidates,
-    prune, rank_blame, resample_weights, residual_splits, select_form, tune_thresholds,
+    Batch, BatchTrace, ErrorKind, ExprStats, FitOptions, HealthLimits, Loss, Parameters,
+    ProposalKind, StrategyError, WarningKind, affine_corrections, fit_constants, health,
+    log_space_candidates, prune, rank_blame, resample_weights, residual_splits, select_form,
+    tune_thresholds,
 };
 
 fn parse(s: &str) -> Node {
@@ -254,8 +255,7 @@ fn prune_keeps_the_value_of_each_sample() {
 fn threshold_tuning_needs_targets() {
     assert_eq!(
         tune_thresholds(
-            &parse("{0 if x < 0; otherwise 1}"),
-            &xs(&XS),
+            &BatchTrace::collect(&parse("{0 if x < 0; otherwise 1}"), &xs(&XS)),
             Loss::SquaredError
         ),
         Err(StrategyError::NoTargets)
@@ -266,7 +266,7 @@ fn threshold_tuning_needs_targets() {
 fn threshold_tuning_moves_a_constant_to_the_best_position() {
     let n = parse("{0 if x < 0; otherwise 10}");
     let batch = xs_with(&XS, |x| if x < 1.5 { 0.0 } else { 10.0 });
-    let proposals = tune_thresholds(&n, &batch, Loss::SquaredError).unwrap();
+    let proposals = tune_thresholds(&BatchTrace::collect(&n, &batch), Loss::SquaredError).unwrap();
     assert!(matches!(proposals[0].kind, ProposalKind::Threshold { .. }));
     let tuned = proposals[0].apply(&n).unwrap();
     // The new threshold is between the samples 1 and 2.
@@ -279,7 +279,7 @@ fn threshold_tuning_moves_a_constant_to_the_best_position() {
 fn threshold_tuning_handles_a_greater_than_comparison() {
     let n = parse("{10 if x > 3; otherwise 0}");
     let batch = xs_with(&XS, |x| if x > -1.5 { 10.0 } else { 0.0 });
-    let proposals = tune_thresholds(&n, &batch, Loss::SquaredError).unwrap();
+    let proposals = tune_thresholds(&BatchTrace::collect(&n, &batch), Loss::SquaredError).unwrap();
     let tuned = proposals[0].apply(&n).unwrap();
     assert_eq!(mean_loss(&tuned, &batch), 0.0);
 }
@@ -288,7 +288,7 @@ fn threshold_tuning_handles_a_greater_than_comparison() {
 fn threshold_tuning_shifts_an_operand_that_is_not_a_constant() {
     let n = parse("{0 if x < x * 0; otherwise 10}");
     let batch = xs_with(&XS, |x| if x < 1.5 { 0.0 } else { 10.0 });
-    let proposals = tune_thresholds(&n, &batch, Loss::SquaredError).unwrap();
+    let proposals = tune_thresholds(&BatchTrace::collect(&n, &batch), Loss::SquaredError).unwrap();
     let tuned = proposals[0].apply(&n).unwrap();
     assert_eq!(tuned, parse("{0 if x < x * 0 + 1.5; otherwise 10}"));
     assert_eq!(mean_loss(&tuned, &batch), 0.0);
@@ -298,7 +298,7 @@ fn threshold_tuning_shifts_an_operand_that_is_not_a_constant() {
 fn threshold_tuning_can_make_a_condition_always_true() {
     let n = parse("{5 if x < 0; otherwise 10}");
     let batch = xs_with(&XS, |_| 5.0);
-    let proposals = tune_thresholds(&n, &batch, Loss::SquaredError).unwrap();
+    let proposals = tune_thresholds(&BatchTrace::collect(&n, &batch), Loss::SquaredError).unwrap();
     assert_eq!(mean_loss(&proposals[0].apply(&n).unwrap(), &batch), 0.0);
 }
 
@@ -307,7 +307,7 @@ fn threshold_tuning_makes_no_proposal_for_a_threshold_that_is_right() {
     let n = parse("{0 if x < 0; otherwise 10}");
     let batch = xs_with(&XS, |x| if x < 0.0 { 0.0 } else { 10.0 });
     assert!(
-        tune_thresholds(&n, &batch, Loss::SquaredError)
+        tune_thresholds(&BatchTrace::collect(&n, &batch), Loss::SquaredError)
             .unwrap()
             .is_empty()
     );
@@ -318,7 +318,7 @@ fn threshold_tuning_ignores_an_equality() {
     let n = parse("{0 if x == 1; otherwise 10}");
     let batch = xs_with(&XS, |_| 0.0);
     assert!(
-        tune_thresholds(&n, &batch, Loss::SquaredError)
+        tune_thresholds(&BatchTrace::collect(&n, &batch), Loss::SquaredError)
             .unwrap()
             .is_empty()
     );
@@ -461,7 +461,7 @@ fn log_space_candidates_improve_the_fit_of_a_scale() {
 #[test]
 fn resample_weights_have_a_mean_of_one() {
     let n = parse("{x if x < 0; otherwise 2 * x}");
-    let weights = resample_weights(&n, &xs_with(&XS, |x| x * x), 1.0);
+    let weights = resample_weights(&BatchTrace::collect(&n, &xs_with(&XS, |x| x * x)), 1.0);
     assert_eq!(weights.len(), XS.len());
     assert!((weights.iter().sum::<f64>() / XS.len() as f64 - 1.0).abs() < 1e-12);
     assert!(weights.iter().all(|w| *w >= 0.0));
@@ -471,7 +471,10 @@ fn resample_weights_have_a_mean_of_one() {
 fn resample_weights_grow_near_a_boundary() {
     // The batch has no targets, so only the margin gives weight.
     let n = parse("{x if x < 0; otherwise 2 * x}");
-    let weights = resample_weights(&n, &xs(&[-10.0, -0.1, 0.1, 10.0]), 1.0);
+    let weights = resample_weights(
+        &BatchTrace::collect(&n, &xs(&[-10.0, -0.1, 0.1, 10.0])),
+        1.0,
+    );
     assert!(weights[1] > 5.0 * weights[0]);
     assert!(weights[2] > 5.0 * weights[3]);
     assert_eq!(weights[1], weights[2]);
@@ -481,20 +484,26 @@ fn resample_weights_grow_near_a_boundary() {
 fn resample_weights_without_a_boundary_weight_use_only_the_residual() {
     let n = parse("{x if x < 0; otherwise 2 * x}");
     let batch = xs_with(&[-1.0, 1.0, 2.0], |x| if x < 0.0 { x } else { 3.0 * x });
-    assert_eq!(resample_weights(&n, &batch, 0.0), vec![0.0, 1.0, 2.0]);
+    assert_eq!(
+        resample_weights(&BatchTrace::collect(&n, &batch), 0.0),
+        vec![0.0, 1.0, 2.0]
+    );
 }
 
 #[test]
 fn resample_weights_are_uniform_when_no_sample_has_information() {
     let n = parse("2 * x");
-    assert_eq!(resample_weights(&n, &xs(&[1.0, 2.0]), 1.0), vec![1.0, 1.0]);
+    assert_eq!(
+        resample_weights(&BatchTrace::collect(&n, &xs(&[1.0, 2.0])), 1.0),
+        vec![1.0, 1.0]
+    );
 }
 
 #[test]
 fn resampled_batch_holds_more_of_the_samples_with_a_large_error() {
     let n = parse("x");
     let batch = xs_with(&[1.0, 2.0, 3.0, 4.0], |x| if x > 3.5 { x + 8.0 } else { x });
-    let weights = resample_weights(&n, &batch, 1.0);
+    let weights = resample_weights(&BatchTrace::collect(&n, &batch), 1.0);
     let drawn = batch.resample(&weights, 4).unwrap();
     assert_eq!(drawn.column("x"), Some(&[4.0, 4.0, 4.0, 4.0][..]));
 }
@@ -527,7 +536,7 @@ fn statistics_drive_an_expression_to_the_target() {
     let fitted_loss = mean_loss(&n, &batch);
     assert!(fitted_loss < initial_loss);
     let n = (0..4).fold(n, |n, _| {
-        let moved = tune_thresholds(&n, &batch, Loss::SquaredError)
+        let moved = tune_thresholds(&BatchTrace::collect(&n, &batch), Loss::SquaredError)
             .unwrap()
             .first()
             .and_then(|proposal| proposal.apply(&n))

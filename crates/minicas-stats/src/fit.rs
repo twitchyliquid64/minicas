@@ -5,6 +5,7 @@ use crate::float::Float;
 use crate::program::{Op, Program};
 use crate::redundancy::{RedundantDirection, minimum_norm_step, null_directions};
 use crate::stats::Loss;
+use crate::trace::BatchTrace;
 use minicas_core::TyValue;
 use minicas_core::ast::{BinaryOp, Node, NodeId, UnaryOp};
 use std::borrow::Cow;
@@ -301,7 +302,12 @@ pub enum FitError {
 /// );
 /// ```
 pub fn fittable_constants(expr: &Node) -> Vec<NodeId> {
-    let program = Program::new(expr);
+    fittable(&Program::new(expr))
+}
+
+/// Returns the fittable constants of the expression of the program. See
+/// [fittable_constants].
+pub(crate) fn fittable(program: &Program) -> Vec<NodeId> {
     let index = program.index();
     let is_exponent = |id: NodeId| {
         index.parent(id).is_some_and(|parent| {
@@ -350,6 +356,32 @@ pub(crate) struct Evaluation {
 }
 
 impl Evaluation {
+    /// Returns the sums of no samples for `k` parameters.
+    fn empty(k: usize) -> Self {
+        Self {
+            count: 0,
+            sum_of_squares: 0.0,
+            jtj: vec![vec![0.0; k]; k],
+            jtr: vec![0.0; k],
+            sum_of_squared_targets: 0.0,
+        }
+    }
+
+    /// Adds one sample for which the expression has a real value. `root`
+    /// is the value of the root and `r` is the residual. `row` is the row
+    /// of `J`: the position of each parameter that has an effect on the
+    /// sample, and the derivative of the root with respect to it.
+    fn add(&mut self, root: f64, r: f64, row: &[(usize, f64)]) {
+        self.count += 1;
+        self.sum_of_squares += r * r;
+        // The target is the value of the root plus the residual.
+        self.sum_of_squared_targets += (root + r) * (root + r);
+        row.iter().for_each(|(i, a)| {
+            row.iter().for_each(|(j, b)| self.jtj[*i][*j] += a * b);
+            self.jtr[*i] += a * r;
+        });
+    }
+
     /// Returns the mean squared-error loss.
     fn loss(&self) -> f64 {
         Loss::SquaredError.value(1.0) * self.sum_of_squares / self.count as f64
@@ -369,25 +401,20 @@ pub(crate) struct Model<'a, F> {
 }
 
 impl<'a, F: Float> Model<'a, F> {
-    /// Returns the model of the expression for the batch and the
-    /// parameters. `program` is the program of `expr`, and `constants`
-    /// holds the value of each constant of the program.
+    /// Returns the model of the program for the batch and the parameters.
+    /// `constants` holds the value of each constant of the program.
     ///
     /// # Errors
     ///
     /// Returns [FitError::NoParameters] if there is no parameter, and the
     /// errors of a parameter that [fit_constants] lists.
-    pub(crate) fn new(
-        expr: &Node,
+    fn new(
         program: &'a Program,
         batch: &Batch,
         constants: &[f64],
         parameters: &Parameters,
     ) -> Result<Self, FitError> {
-        let slots = slots(expr, program, constants, parameters)?;
-        if slots.is_empty() {
-            return Err(FitError::NoParameters);
-        }
+        let slots = slots(program, constants, parameters)?;
         let slot_of_node = slots.iter().enumerate().fold(
             vec![None; program.index().node_count()],
             |mut slot_of_node, (position, slot)| {
@@ -420,7 +447,7 @@ impl<'a, F: Float> Model<'a, F> {
     /// The residual of a sample is zero if the batch has no targets. The
     /// sums are `f64` for each float type, so the rounding error of a sum
     /// does not grow with the number of samples.
-    pub(crate) fn evaluate(&mut self, constants: &[f64]) -> Evaluation {
+    fn evaluate(&mut self, constants: &[f64]) -> Evaluation {
         let Self {
             evaluator,
             slots,
@@ -428,13 +455,7 @@ impl<'a, F: Float> Model<'a, F> {
             ..
         } = self;
         let k = slots.len();
-        let empty = Evaluation {
-            count: 0,
-            sum_of_squares: 0.0,
-            jtj: vec![vec![0.0; k]; k],
-            jtr: vec![0.0; k],
-            sum_of_squared_targets: 0.0,
-        };
+        let empty = Evaluation::empty(k);
         let floats: Vec<F> = constants.iter().map(|c| F::from_f64(*c)).collect();
         // The buffer for the row of `J` for one sample: the position of
         // each parameter that has an effect on the sample, and the
@@ -465,14 +486,7 @@ impl<'a, F: Float> Model<'a, F> {
                 };
                 (derivative != 0.0).then_some((position, derivative))
             }));
-            sums.count += 1;
-            sums.sum_of_squares += r * r;
-            // The target is the value of the root plus the residual.
-            sums.sum_of_squared_targets += (root + r) * (root + r);
-            row.iter().for_each(|(i, a)| {
-                row.iter().for_each(|(j, b)| sums.jtj[*i][*j] += a * b);
-                sums.jtr[*i] += a * r;
-            });
+            sums.add(root, r, &row);
             sums
         })
     }
@@ -617,19 +631,26 @@ fn step_for(method: Method, evaluation: &Evaluation, damping: f64) -> Option<Vec
 
 /// Returns the position and the scale of each parameter of the options.
 /// `constants` holds the value of each constant of the program.
-fn slots(
-    expr: &Node,
+///
+/// # Errors
+///
+/// Returns [FitError::NoParameters] if there is no parameter, and the
+/// errors of a parameter that [fit_constants] lists.
+pub(crate) fn slots(
     program: &Program,
     constants: &[f64],
     parameters: &Parameters,
 ) -> Result<Vec<Slot>, FitError> {
     let parameters: Cow<'_, [Parameter]> = match parameters {
-        Parameters::Constants => fittable_constants(expr)
+        Parameters::Constants => fittable(program)
             .into_iter()
             .map(Parameter::linear)
             .collect(),
         Parameters::Only(parameters) => Cow::Borrowed(parameters),
     };
+    if parameters.is_empty() {
+        return Err(FitError::NoParameters);
+    }
     parameters
         .iter()
         .enumerate()
@@ -654,6 +675,46 @@ fn slots(
             })
         })
         .collect()
+}
+
+/// Returns the sums of the trace for the parameters in `slots`, which
+/// [slots] returns for the program of the trace. The sums are equal to
+/// the sums of [Model::evaluate] with `f64` floats and the constants of
+/// the expression of the trace.
+pub(crate) fn evaluation_of(trace: &BatchTrace<'_>, slots: &[Slot]) -> Evaluation {
+    let constants = trace.constants();
+    // For each constant of the program, the position of its parameter in
+    // `slots`, or `None` if the constant is not a parameter.
+    let slot_of_constant = slots.iter().enumerate().fold(
+        vec![None; constants.len()],
+        |mut slot_of_constant, (position, slot)| {
+            slot_of_constant[slot.position] = Some(position);
+            slot_of_constant
+        },
+    );
+    // The buffer for the row of `J` for one sample.
+    let mut row: Vec<(usize, f64)> = Vec::with_capacity(slots.len());
+    trace
+        .rows()
+        .fold(Evaluation::empty(slots.len()), |mut sums, sample| {
+            let Some(root) = sample.root else {
+                return sums;
+            };
+            // For a logarithmic parameter p with c = e^p, the derivative
+            // with respect to p is c times the derivative with respect to
+            // c.
+            row.clear();
+            row.extend(sample.derivatives.iter().filter_map(|(constant, s)| {
+                let position = slot_of_constant[*constant]?;
+                let derivative = match slots[position].scale {
+                    Scale::Linear => *s,
+                    Scale::Log => s * constants[*constant],
+                };
+                (derivative != 0.0).then_some((position, derivative))
+            }));
+            sums.add(root, sample.residual.unwrap_or(0.0), &row);
+            sums
+        })
 }
 
 /// Changes the constants of the expression to decrease the mean squared
@@ -717,7 +778,7 @@ fn fit<F: Float>(expr: &Node, batch: &Batch, options: &FitOptions) -> Result<Fit
     let constants: Vec<f64> = program
         .constants(expr)
         .expect("the program is the program of the expression");
-    let mut model = Model::<F>::new(expr, &program, batch, &constants, &options.parameters)?;
+    let mut model = Model::<F>::new(&program, batch, &constants, &options.parameters)?;
 
     let initial = model.evaluate(&constants);
     if initial.count == 0 {

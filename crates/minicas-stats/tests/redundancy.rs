@@ -4,8 +4,9 @@
 use minicas_core::EnumTy;
 use minicas_core::ast::{Node, NodeId, NodeIndex};
 use minicas_stats::{
-    Batch, FitError, FitOptions, FitReport, Gauge, Method, Parameter, Parameters, Precision,
-    Program, RedundancyOptions, RedundantDirection, Scale, fit_constants, redundant_directions,
+    Batch, BatchTrace, FitError, FitOptions, FitReport, Gauge, Method, Parameter, Parameters,
+    Precision, Program, RedundancyOptions, RedundantDirection, Scale, fit_constants,
+    redundant_directions,
 };
 
 fn parse(text: &str) -> Node {
@@ -51,7 +52,11 @@ fn full_batch() -> Batch {
 }
 
 fn directions(n: &Node, batch: &Batch) -> Vec<RedundantDirection> {
-    redundant_directions(n, batch, &RedundancyOptions::default()).unwrap()
+    redundant_directions(
+        &BatchTrace::collect(n, batch),
+        &RedundancyOptions::default(),
+    )
+    .unwrap()
 }
 
 /// Returns the weight of the parameter at the path in the direction, or
@@ -182,7 +187,7 @@ fn only_the_given_parameters_are_checked() {
         ..RedundancyOptions::default()
     };
     assert_eq!(
-        redundant_directions(&n, &full_batch(), &options),
+        redundant_directions(&BatchTrace::collect(&n, &full_batch()), &options),
         Ok(vec![])
     );
 }
@@ -198,7 +203,7 @@ fn larger_tolerance_reports_a_direction_with_a_small_effect() {
         tolerance: 1e-5,
         ..RedundancyOptions::default()
     };
-    let found = redundant_directions(&n, &batch, &options).unwrap();
+    let found = redundant_directions(&BatchTrace::collect(&n, &batch), &options).unwrap();
     assert_eq!(found.len(), 1);
     assert!(found[0].curvature > 1e-9 && found[0].curvature < 1e-5);
 }
@@ -207,11 +212,17 @@ fn larger_tolerance_reports_a_direction_with_a_small_effect() {
 fn errors_are_the_errors_of_the_fit() {
     let batch = full_batch();
     assert_eq!(
-        redundant_directions(&parse("x + y"), &batch, &RedundancyOptions::default()),
+        redundant_directions(
+            &BatchTrace::collect(&parse("x + y"), &batch),
+            &RedundancyOptions::default()
+        ),
         Err(FitError::NoParameters)
     );
     assert_eq!(
-        redundant_directions(&parse("2 * y"), &batch, &RedundancyOptions::default()),
+        redundant_directions(
+            &BatchTrace::collect(&parse("2 * y"), &batch),
+            &RedundancyOptions::default()
+        ),
         Err(FitError::NoResiduals)
     );
 }
