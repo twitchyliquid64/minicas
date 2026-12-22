@@ -162,19 +162,12 @@ fn prune_replaces_a_subexpression_with_one_value() {
 }
 
 #[test]
-fn prune_keeps_the_exact_value_of_a_constant_subexpression() {
-    // 1/3 has no exact float.
+fn prune_gives_a_constant_the_exact_value_of_the_float() {
+    // 1/3 has no exact float. The constant is the float nearest to 1/3.
     let n = parse("x + (x + 5) / (3 * x + 15)");
-    let expected = Node::var("x") + Node::constant(num_rational(1, 3));
+    let third = minicas_core::TyValue::try_from(1.0 / 3.0).unwrap();
+    let expected = Node::var("x") + Node::constant(third);
     assert_eq!(pruned(&n, &xs(&XS)), expected);
-}
-
-/// Returns the exact value of the fraction.
-fn num_rational(numerator: i32, denominator: i32) -> minicas_core::TyValue {
-    let ctx: [(&str, minicas_core::TyValue); 0] = [];
-    parse(&format!("{numerator} / {denominator}"))
-        .finite_eval(&ctx)
-        .unwrap()
 }
 
 #[test]

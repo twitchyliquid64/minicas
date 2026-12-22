@@ -26,14 +26,14 @@ implemented" lists the rest.
 - A piecewise function evaluates its conditions up to the first that is true or has an error, then only the selected branch. The other parts are `NotReached`.
 - An embedding evaluates only the entry that its selector selects. The other entries are `NotReached`.
 - `±` gives `EvalError::Multiple` at its node. Its operands have values.
-- The trace is exact. The statistics convert the values to `f64`.
+- The trace is exact. `minicas-stats` does not use it for a batch: it evaluates with floats (section 6), with the same rules. A test compares the float evaluation with the trace.
 
 ### 3. Batch and reverse pass (`minicas-stats`)
 
 - `Batch`: one column for each variable, plus an optional target column. A rational variable has a column of finite `f64` values. A variable that selects the entry of an embedding has a column of variants of one enumeration type (`Batch::with_categories`). The batch has no boolean variables.
 - `Loss`: `SquaredError` (half of the square of the residual) or `AbsoluteError`.
 - The residual `r` is the target minus the root.
-- Forward: trace each sample. Reverse: the root has the sensitivity 1, and each operand gets the sensitivity of its node times the local partial derivative.
+- Forward: evaluate each sample with `f64` floats (`Evaluator`, section 6). Reverse: the root has the sensitivity 1, and each operand gets the sensitivity of its node times the local partial derivative.
 - `abs`, `min`, `max` use a subgradient. A piecewise function passes the sensitivity to the selected branch only, and an embedding to the selected entry only. A condition and its subexpressions have no sensitivity; a comparison records its margin (`lhs - rhs`).
 - Each sample gives, per node: the value `v`, the sensitivity `s` (d root / d node), the gradient `g` (d loss / d node) and an estimate of the rounding error.
 
@@ -44,7 +44,7 @@ All accumulators are streaming and have `merge`, so batches can be split and com
 - Reach: samples, reached samples, errors that start at the node per `ErrorKind`, errors that come from an operand.
 - Value distribution: `Moments` (mean, variance, skewness, kurtosis, minimum, maximum) and a `Histogram` with logarithmic bins for quantiles.
 - Value classes: counts of zero, negative and integer values. Truth rate for boolean nodes. Margin moments for comparisons.
-- `Distinct`: none, one exact value, or many. It keeps the exact rational value.
+- `Distinct`: none, one real value, or many. Two values are equal if their floats are equal.
 - Selection: the operand that `min`/`max` selects, the branch that a piecewise function selects, and the entry that an embedding selects.
 - Gradient: moments of `s` and of `g`, mean of `|g|`, mean of `g·v`, signal-to-noise ratio. The sum of `g²` is the diagonal of the Fisher matrix.
 - Error coupling: covariance and correlation of `v` and `r`, and the mean residual per value bin.
@@ -70,7 +70,7 @@ Based on the distributions:
 - B. Blame ranking (`rank_blame`). Rank nodes by the loss decrease that A predicts. This targets a mutation or replacement in a structure search.
 - C. Residual by value bin (`residual_splits`). The value of a node where the mean residual changes sign. It is a place for a piecewise split or a non-linear term.
 - D. Threshold tuning (`tune_thresholds`). A condition has no gradient. Try shifts of the right operand between the observed margins (at most 32 for one comparison) and measure the loss over the batch. The margins and the loss with no shift come from the `BatchTrace`. A shift changes only a constant, so one program evaluates each shift of one comparison, and the comparisons with a constant as the right operand share one evaluator.
-- E. Pruning (`prune`). One rational value for each sample: a constant. `min`/`max` with one operand always selected: that operand. A piecewise function loses the branches that no sample selects. An embedding gets no proposal, because its table keeps one entry for each variant.
+- E. Pruning (`prune`). One real value for each sample: a constant with the exact value of that float. `min`/`max` with one operand always selected: that operand. A piecewise function loses the branches that no sample selects. An embedding gets no proposal, because its table keeps one entry for each variant.
 - F. Numerical health (`health`, `select_form`). Warnings for cancellation, rounding error and errors at their origin. `FormScore::of` gives the score of a form from its statistics. `select_form` chooses the best of several equivalent forms; the caller produces the forms, for example with `minicas-crs`.
 - G. Reparameterisation (`log_space_candidates`, `Parameters::with_log_scale`). A positive, fittable scale constant whose other operand is positive and covers a factor of 100 is fitted in log space.
 - H. Resampling (`resample_weights`, `Batch::resample`). Weight the next batch toward samples with a large residual or a small margin. The residuals and the margins come from the `BatchTrace`. The draw is systematic and uses no random numbers.
@@ -82,7 +82,7 @@ The strategies return proposals (`Proposal { path, replacement, kind }`). The ca
 
 ### 6. Float evaluator (`Program`, `Evaluator`, `Float`)
 
-The exact trace is too slow for a loop that evaluates the batch many times. Such a loop changes only the constants, so the structure and the constants are separate:
+The exact trace is too slow for a batch: each sample is an evaluation with rational numbers. Each evaluation of a batch uses floats. A loop that evaluates the batch many times changes only the constants, so the structure and the constants are separate:
 
 - `Program`: the structure of an expression. It holds the `NodeIndex`, the operator of each node, the variables, the selectors of the embeddings with their enumeration types, and the identifiers of the rational constants. It does not hold the values of the constants. Two programs are equal if the structures are equal. `Program::describes` is the check for an expression.
 - The constants are a slice of floats, one for each identifier in `Program::constant_ids`. `Program::constants` reads them from an expression, and `Program::with_constants` writes them to an expression.
@@ -92,9 +92,11 @@ The exact trace is too slow for a loop that evaluates the batch many times. Such
 - The evaluator keeps the list of the nodes that the last sample reached. `forward` clears only those nodes, and `backward` visits only those nodes (`Backward::reached`). The cost of a sample depends on the nodes that it reaches, not on the size of the expression.
 - An embedding selects its entry with one indexed lookup in a column of `u32` positions. The evaluator compares the enumeration type of the column with the type of the embedding one time, when it is built. In the reverse pass, the selected entry reads the sensitivity of its embedding, so the embedding does not search for the entry.
 - The float evaluation has the rules of the trace: all operands are evaluated, the error of the left operand has priority, a piecewise function evaluates only the selected branch, and an embedding evaluates only the selected entry. It differs in the rounding, in the overflow of the float type and in `==`, which compares the rounded values.
-- The exact pass and the float evaluator use the same reverse pass (`Program::backward`) and the same partial derivatives.
+- `ExprStats::collect` uses `Evaluator<f64>`: it needs the value and the sensitivity of each node that a sample reaches, which `Evaluator` gives. `Program::rounding` computes the estimate of the rounding error from the float values.
 
 Measured for one fit of 5 constants over 2000 samples (release build, 11 to 12 iterations): 377 ms with the exact trace, 8 ms with the `f64` evaluator.
+
+Measured for `ExprStats::collect` of a polynomial with 14 nodes over 10000 samples (release build): 92 ms with the exact trace, 8 ms with the `f64` evaluator. The construction of the batch needed 17 ms for the exact value of each sample, and needs 0.02 ms now.
 
 Measured for one forward and one backward evaluation of one sample of `s[...] * x` (release build, `cargo run --release -p minicas-stats --example embed_cost`): 30 ns with 3 variants, 28 ns with 30 and 28 ns with 300. The piecewise function with the same values needs 54 ns, 259 ns and 2047 ns. A fit of the 300 entries over 20000 samples needs 116 ms. The solution of the linear system of the Levenberg-Marquardt method is dense, so it grows with the cube of the number of parameters.
 
@@ -137,7 +139,7 @@ One forward evaluation of the polynomial needs 3 ns for each sample, and one for
 
 ## Decisions on the open questions
 
-- The trace is exact and the statistics are `f64`. Speed is the cost: each sample is a rational evaluation. `ExprStats::collect` keeps the exact trace, because `Distinct`, `prune` and the rounding error estimate need exact values. The functions that evaluate the batch many times use the float evaluator.
+- Each evaluation of a batch uses floats. The first version of `ExprStats::collect` used the exact trace; it was removed for speed. The results that change: `Distinct` compares floats, `prune` gives a constant the exact value of a float (`x / (3 * x)` becomes the float nearest to 1/3, not 1/3), and `==` compares rounded values. `Batch` does not keep an exact value for each sample.
 - `ExprStats` does not own its expression. The statistics depend on the constants, so the check for stale statistics compares the constants too. A `Program` does not depend on the constants.
 - The float type is a type parameter of the evaluator, not of the whole crate. The statistics and the sums of the fit are `f64`.
 - The statistics are in a new crate, not in `minicas-core`.
@@ -146,7 +148,7 @@ One forward evaluation of the polynomial needs 3 ns for each sample, and one for
 ## Not implemented
 
 - A machine-code compiler for a program. The block evaluator has no interpreter cost for each sample, and the output for each sample has the larger part of the time that remains.
-- Statistics from the float evaluator. `ExprStats::collect` evaluates each sample with rational numbers, and it allocates for each sample.
+- Statistics from the block evaluator. `ExprStats::collect` evaluates one sample at a time with `Evaluator`, and the sums of each node for each sample have the larger part of its time.
 - A loss function other than the squared error in `fit_constants`, `rank_blame`, `affine_corrections` and `residual_splits`. `Loss::AbsoluteError` changes the gradient statistics and the loss of `tune_thresholds` only.
 - One trace per sign choice of `±`. An expression with `±` has an error for each sample.
 - Boolean variables in a batch.

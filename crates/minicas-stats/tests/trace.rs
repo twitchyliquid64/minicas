@@ -32,7 +32,7 @@ fn sample_with_an_error_has_no_residual() {
 }
 
 #[test]
-fn mean_loss_agrees_with_the_exact_statistics() {
+fn mean_loss_agrees_with_the_statistics() {
     let n = parse("{3 * x if x < 1; otherwise x + 2}");
     let batch = xs(&[-1.0, 0.5, 1.0, 4.0])
         .with_targets(vec![0.0, 1.0, 2.0, 8.0])

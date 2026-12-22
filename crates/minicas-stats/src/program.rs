@@ -1,11 +1,7 @@
-//! The structure of an expression for the numeric evaluation, the exact
-//! evaluation of one sample, and the derivative of the root with respect
-//! to each node.
-use crate::batch::Sample;
+//! The structure of an expression for the numeric evaluation, and the
+//! derivative of the root with respect to each node.
 use crate::float::Float;
-use minicas_core::ast::{
-    BinaryOp, EvalError, Node, NodeId, NodeIndex, Observation, Trace, UnaryOp,
-};
+use minicas_core::ast::{BinaryOp, EvalError, Node, NodeId, NodeIndex, UnaryOp};
 use minicas_core::{EnumTy, NonFiniteFloat, TyValue};
 use std::fmt;
 
@@ -413,49 +409,6 @@ impl Program {
         self.index.ids().zip(self.ops.iter().copied())
     }
 
-    /// Evaluates the expression for the sample with exact arithmetic.
-    /// `expr` must have the structure of the program.
-    pub(crate) fn run(&self, expr: &Node, sample: &Sample<'_>) -> SamplePass {
-        let trace = expr.trace(sample);
-        let values: Vec<NodeValue<f64>> = trace
-            .iter()
-            .map(|(id, observation)| match observation {
-                Observation::Value(TyValue::Bool(b)) => NodeValue::Bool(*b),
-                Observation::Value(TyValue::Variant(v)) => NodeValue::Variant(v.index()),
-                Observation::Value(v) => match v.to_f64().filter(|x| x.is_finite()) {
-                    Some(x) => NodeValue::Real(x),
-                    None => NodeValue::Error {
-                        kind: ErrorKind::Overflow,
-                        origin: true,
-                    },
-                },
-                Observation::Error(e) => NodeValue::Error {
-                    kind: e.into(),
-                    origin: !self
-                        .index
-                        .children(id)
-                        .iter()
-                        .any(|child| matches!(trace.get(*child), Some(Observation::Error(_)))),
-                },
-                Observation::NotReached => NodeValue::NotReached,
-            })
-            .collect();
-        let residual = sample
-            .target()
-            .zip(values.first().and_then(NodeValue::real))
-            .map(|(target, value)| target - value);
-        let mut sensitivities = vec![None; values.len()];
-        self.backward(&values, &mut sensitivities);
-        let rounding = self.rounding(&values);
-        SamplePass {
-            trace,
-            values,
-            sensitivities,
-            rounding,
-            residual,
-        }
-    }
-
     /// Returns the values of the operands of the node.
     pub(crate) fn operands<F: Float>(
         &self,
@@ -481,20 +434,14 @@ impl Program {
         }
     }
 
-    /// Writes the derivative of the root with respect to each node to
-    /// `out`. The derivative is `None` for a node that has no real value,
-    /// and for a node that changes the root only through a condition.
+    /// Writes the derivative of the root with respect to each node in
+    /// `ids` to `out`. The derivative is `None` for a node that has no
+    /// real value, and for a node that changes the root only through a
+    /// condition.
     ///
     /// `abs`, `min` and `max` use a subgradient where they have no
     /// derivative. A piecewise function has the derivative 1 for the
     /// selected branch, and an embedding for the selected entry.
-    pub(crate) fn backward<F: Float>(&self, values: &[NodeValue<F>], out: &mut [Option<F>]) {
-        out.fill(None);
-        self.backward_over(self.index.ids(), values, out);
-    }
-
-    /// Writes the derivative of the root with respect to each node in
-    /// `ids` to `out`. See [Program::backward].
     ///
     /// `ids` must hold each node that has a value, and each node must come
     /// after the node that it is an operand of. `out` must be `None` for
@@ -581,29 +528,50 @@ impl Program {
         }
     }
 
-    /// Returns an estimate of the absolute rounding error of each node, if
-    /// floats with 53 bits evaluate the expression. Each arithmetic
+    /// Writes an estimate of the absolute rounding error of each node to
+    /// `out`, for an evaluation with `f64` floats. Each arithmetic
     /// operation adds a relative error of one unit in the last place, and
     /// passes on the errors of its operands, scaled by its partial
     /// derivatives. The estimate is `None` for a node with no real value.
-    fn rounding(&self, values: &[NodeValue<f64>]) -> Vec<Option<f64>> {
-        let mut out = vec![None; values.len()];
+    pub(crate) fn rounding(&self, values: &[NodeValue<f64>], out: &mut [Option<f64>]) {
+        out.fill(None);
         // Reverse pre-order visits the subexpressions of a node before the
-        // node.
+        // node. The loop writes to `out` at each step.
         for id in self.index.ids().rev() {
             let NodeValue::Real(value) = values[id.index()] else {
                 continue;
             };
-            let op = self.op(id);
-            let passed: f64 = self
-                .index
-                .children(id)
-                .iter()
-                .zip(self.partials(id, value, values))
-                .filter_map(|(child, partial)| Some(partial?.abs() * out[child.index()]?))
-                .filter(|e: &f64| e.is_finite())
-                .sum();
-            let own = match op {
+            // Returns the error that the operand passes on to the node.
+            // `partial` is the derivative of the node with respect to the
+            // operand.
+            let pass = |operand: NodeId, partial: Option<f64>| {
+                partial
+                    .filter(|p| p.is_finite())
+                    .zip(out[operand.index()])
+                    .map(|(p, error)| p.abs() * error)
+                    .filter(|error| error.is_finite())
+                    .unwrap_or(0.0)
+            };
+            let passed = match (self.op(id), self.index.children(id)) {
+                (Op::Unary(op), [a]) => {
+                    pass(*a, values[a.index()].real().map(|x| unary_partial(op, x)))
+                }
+                (Op::Binary(op), [a, b]) => self.real_operands(id, values).map_or(0.0, |(x, y)| {
+                    let (lhs, rhs) = binary_partials(op, x, y, value);
+                    pass(*a, lhs) + pass(*b, rhs)
+                }),
+                (Op::Piecewise, operands) => selected_operand(self.operands(id, values))
+                    .and_then(|position| operands.get(position))
+                    .map_or(0.0, |selected| pass(*selected, Some(1.0))),
+                // The selected entry is the one entry with a value.
+                (Op::Embed(_), entries) => entries
+                    .iter()
+                    .filter(|entry| matches!(values[entry.index()], NodeValue::Real(_)))
+                    .map(|entry| pass(*entry, Some(1.0)))
+                    .sum(),
+                _ => 0.0,
+            };
+            let own = match self.op(id) {
                 Op::Binary(
                     BinaryOp::Add
                     | BinaryOp::Sub
@@ -615,39 +583,6 @@ impl Program {
                 _ => 0.0,
             };
             out[id.index()] = Some(own + passed);
-        }
-        out
-    }
-
-    /// Returns the partial derivative of the node with respect to each of
-    /// its operands. `value` is the real value of the node. A derivative
-    /// is `None` if it does not exist or if the operand is not a real
-    /// number.
-    fn partials(&self, id: NodeId, value: f64, values: &[NodeValue<f64>]) -> Vec<Option<f64>> {
-        let children = self.index.children(id);
-        match (self.op(id), children) {
-            (Op::Unary(op), [a]) => vec![values[a.index()].real().map(|x| unary_partial(op, x))],
-            (Op::Binary(op), [_, _]) => match self.real_operands(id, values) {
-                Some((x, y)) => {
-                    let (lhs, rhs) = binary_partials(op, x, y, value);
-                    vec![lhs.filter(|p| p.is_finite()), rhs.filter(|p| p.is_finite())]
-                }
-                None => vec![None; 2],
-            },
-            (Op::Piecewise, operands) => {
-                let selected = selected_operand(self.operands(id, values));
-                operands
-                    .iter()
-                    .enumerate()
-                    .map(|(i, _)| (Some(i) == selected).then_some(1.0))
-                    .collect()
-            }
-            // The selected entry is the one entry with a value.
-            (Op::Embed(_), entries) => entries
-                .iter()
-                .map(|entry| values[entry.index()].real().map(|_| 1.0))
-                .collect(),
-            _ => vec![None; children.len()],
         }
     }
 }
@@ -689,22 +624,6 @@ impl<F: Float> NodeValue<F> {
             _ => None,
         }
     }
-}
-
-/// The exact evaluation of an expression for one sample.
-#[derive(Debug, Clone)]
-pub(crate) struct SamplePass {
-    /// The exact result of each node.
-    pub(crate) trace: Trace,
-    /// The value of each node, in pre-order.
-    pub(crate) values: Vec<NodeValue<f64>>,
-    /// The derivative of the root with respect to each node.
-    pub(crate) sensitivities: Vec<Option<f64>>,
-    /// The estimate of the absolute rounding error of each node.
-    pub(crate) rounding: Vec<Option<f64>>,
-    /// The target minus the value of the root. `None` if the batch has no
-    /// targets or the root has no real value.
-    pub(crate) residual: Option<f64>,
 }
 
 /// Returns the index of the operand that a piecewise function selects, or
@@ -781,13 +700,47 @@ mod tests {
     use super::*;
     use crate::Batch;
 
+    /// The results of each node for one sample.
+    struct SamplePass {
+        values: Vec<NodeValue<f64>>,
+        sensitivities: Vec<Option<f64>>,
+        rounding: Vec<Option<f64>>,
+        residual: Option<f64>,
+    }
+
+    /// Evaluates the expression for the first sample of the batch.
+    fn run_batch(n: &Node, batch: &Batch) -> (Program, SamplePass) {
+        let program = Program::new(n);
+        let constants: Vec<f64> = program.constants(n).unwrap();
+        let pass = {
+            let mut evaluator = program.evaluator::<f64>(batch);
+            let backward = evaluator.forward(0, &constants).unwrap().backward();
+            let values: Vec<_> = program
+                .index()
+                .ids()
+                .map(|id| backward.value(id).unwrap())
+                .collect();
+            let mut rounding = vec![None; values.len()];
+            program.rounding(&values, &mut rounding);
+            SamplePass {
+                sensitivities: program
+                    .index()
+                    .ids()
+                    .map(|id| backward.sensitivity(id))
+                    .collect(),
+                residual: backward.residual(),
+                values,
+                rounding,
+            }
+        };
+        (program, pass)
+    }
+
     /// Evaluates the expression for one sample with the given variables.
     fn run(expr: &str, vars: &[(&str, f64)]) -> (Program, SamplePass) {
         let n: Node = expr.parse().unwrap();
         let batch = Batch::new(vars.iter().map(|(name, x)| (*name, vec![*x]))).unwrap();
-        let program = Program::new(&n);
-        let pass = program.run(&n, &batch.samples().next().unwrap());
-        (program, pass)
+        run_batch(&n, &batch)
     }
 
     /// Returns the derivative of the expression with respect to the
@@ -875,8 +828,7 @@ mod tests {
             .unwrap()
             .with_targets(vec![5.0])
             .unwrap();
-        let program = Program::new(&n);
-        let pass = program.run(&n, &batch.samples().next().unwrap());
+        let (_, pass) = run_batch(&n, &batch);
         assert_eq!(
             pass.values[0],
             NodeValue::Error {
@@ -915,7 +867,7 @@ mod tests {
             .unwrap()
             .with_targets(vec![10.0])
             .unwrap();
-        let pass = Program::new(&n).run(&n, &batch.samples().next().unwrap());
+        let (_, pass) = run_batch(&n, &batch);
         assert_eq!(pass.residual, Some(4.0));
     }
 

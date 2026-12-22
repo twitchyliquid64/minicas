@@ -1,10 +1,11 @@
 //! The statistics of each node of an expression over a batch.
 use crate::batch::Batch;
+use crate::eval::Backward;
 use crate::histogram::{BinnedMean, Histogram};
 use crate::moments::Moments;
-use crate::program::{ErrorKind, NodeValue, Op, Program, SamplePass, selected_operand};
+use crate::program::{ErrorKind, NodeValue, Op, Program, selected_operand};
 use minicas_core::TyValue;
-use minicas_core::ast::{BinaryOp, Node, NodeId, NodeIndex, Observation};
+use minicas_core::ast::{BinaryOp, Node, NodeId, NodeIndex};
 use std::collections::BTreeMap;
 
 /// The function that gives the loss of one sample from its residual. The
@@ -45,24 +46,35 @@ impl Loss {
     }
 }
 
-/// The distinct exact values that a node had.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+/// The distinct real values that a node had. Two values are equal if
+/// their floats are equal.
+///
+/// ```
+/// # use minicas_core::ast::Node;
+/// # use minicas_stats::{Batch, Distinct, ExprStats, Loss};
+/// let n: Node = "x - x".parse().unwrap();
+/// let batch = Batch::new([("x", vec![1.0, 2.0])]).unwrap();
+/// let stats = ExprStats::collect(&n, &batch, Loss::SquaredError);
+/// let root = stats.node(stats.index().root()).unwrap();
+/// assert_eq!(root.distinct(), Distinct::One(0.0));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Distinct {
-    /// The node had no value.
+    /// The node had no real value.
     #[default]
     None,
     /// The node had this value each time.
-    One(TyValue),
+    One(f64),
     /// The node had more than one value.
     Many,
 }
 
 impl Distinct {
     /// Returns the state after the node has the value.
-    fn with(self, value: &TyValue) -> Self {
+    fn with(self, value: f64) -> Self {
         match self {
-            Self::None => Self::One(value.clone()),
-            Self::One(seen) if seen == *value => Self::One(seen),
+            Self::None => Self::One(value),
+            Self::One(seen) if seen == value => Self::One(seen),
             Self::One(_) | Self::Many => Self::Many,
         }
     }
@@ -71,7 +83,7 @@ impl Distinct {
     fn merge(self, other: &Self) -> Self {
         match other {
             Self::None => self,
-            Self::One(value) => self.with(value),
+            Self::One(value) => self.with(*value),
             Self::Many => Self::Many,
         }
     }
@@ -225,10 +237,9 @@ pub struct NodeStats {
 }
 
 /// What one sample gives to the statistics of one node.
-struct NodeView<'a> {
+struct NodeView {
     op: Op,
     value: NodeValue<f64>,
-    exact: &'a Observation,
     /// The values of the operands of a binary operation, if the two are
     /// real numbers.
     operands: Option<(f64, f64)>,
@@ -259,7 +270,7 @@ impl NodeStats {
     }
 
     /// Adds one sample to the statistics.
-    fn observe(&mut self, view: &NodeView<'_>) {
+    fn observe(&mut self, view: &NodeView) {
         self.samples += 1;
         let value = match view.value {
             NodeValue::NotReached => return,
@@ -286,13 +297,11 @@ impl NodeStats {
                 self.zeros += u64::from(v == 0.0);
                 self.negatives += u64::from(v < 0.0);
                 self.integers += u64::from(v.fract() == 0.0);
+                self.distinct = self.distinct.with(v);
                 Some(v)
             }
         };
         self.reached += 1;
-        if let Some(exact) = view.exact.value() {
-            self.distinct = std::mem::take(&mut self.distinct).with(exact);
-        }
 
         match (view.op, view.operands) {
             (Op::Binary(BinaryOp::Cmp(_)), Some((a, b))) => {
@@ -300,8 +309,9 @@ impl NodeStats {
             }
             (Op::Binary(BinaryOp::Add | BinaryOp::Sub), Some((a, b))) => {
                 let magnitude = a.abs() + b.abs();
-                // Evaluation is exact, so a result of zero means that the
-                // operands are equal. That result has no rounding error.
+                // A sum or a difference of floats is zero only if the
+                // operands cancel exactly. That result has no rounding
+                // error.
                 if let Some(v) = value.filter(|v| *v != 0.0 && magnitude > 0.0) {
                     self.cancellation.push(v.abs() / magnitude);
                 }
@@ -422,9 +432,9 @@ impl NodeStats {
         self.propagated_errors
     }
 
-    /// Returns the distinct exact values of the node.
-    pub fn distinct(&self) -> &Distinct {
-        &self.distinct
+    /// Returns the distinct real values of the node.
+    pub fn distinct(&self) -> Distinct {
+        self.distinct
     }
 
     /// Returns the moments of the real values of the node.
@@ -546,17 +556,16 @@ impl NodeStats {
     /// Returns the moments of the cancellation ratio `|a + b| / (|a| +
     /// |b|)` of a sum, or `|a - b| / (|a| + |b|)` of a difference. A ratio
     /// near zero means that the operands cancel and the result has few
-    /// correct digits if floats evaluate the expression. A sample with a
-    /// result of exactly zero is not counted. The moments are empty for
+    /// correct digits. A sample with a result of exactly zero is not
+    /// counted. The moments are empty for
     /// other nodes.
     pub fn cancellation(&self) -> &Moments {
         &self.cancellation
     }
 
     /// Returns the moments of the estimate of the relative rounding error
-    /// of the node, if floats with 53 bits evaluate the expression. Each
-    /// arithmetic operation adds one unit in the last place and passes on
-    /// the errors of its operands.
+    /// of the node. Each arithmetic operation adds one unit in the last
+    /// place of an `f64` and passes on the errors of its operands.
     pub fn rounding_error(&self) -> &Moments {
         &self.rounding
     }
@@ -574,6 +583,11 @@ pub enum MergeError {
 }
 
 /// The statistics of each node of one expression over a batch.
+///
+/// [ExprStats::collect] evaluates the expression with `f64` floats, with
+/// the rules of [Evaluator](crate::Evaluator): a sample adds to the
+/// statistics of the nodes that it reaches, and a result that is too large
+/// for a float is an overflow error.
 ///
 /// The statistics are valid for the expression that they were collected
 /// from. [ExprStats::describes] detects a change to the expression.
@@ -615,69 +629,76 @@ pub struct ExprStats {
 }
 
 impl ExprStats {
-    /// Returns statistics with no samples for the expression.
-    fn empty(expr: &Node, loss: Loss) -> Self {
-        let program = Program::new(expr);
-        let nodes = program
-            .ops()
-            .map(|(id, op)| NodeStats::new(op, program.index().children(id).len()))
-            .collect();
-        Self {
-            program,
-            nodes,
-            loss,
-            samples: 0,
-            losses: Moments::default(),
-        }
-    }
-
-    /// Adds one sample to the statistics.
-    fn observe(&mut self, pass: &SamplePass) {
+    /// Adds one sample to the statistics. `rounding` holds the estimate
+    /// of the absolute rounding error of each node for the sample.
+    fn observe(&mut self, sample: &Backward<'_, f64>, rounding: &[Option<f64>]) {
         self.samples += 1;
-        if let Some(residual) = pass.residual {
+        let residual = sample.residual();
+        if let Some(residual) = residual {
             self.losses.push(self.loss.value(residual));
         }
         let (program, loss) = (&self.program, self.loss);
+        let (values, sensitivities) = (sample.values(), sample.sensitivities());
         self.nodes
             .iter_mut()
             .zip(program.ops())
-            .zip(pass.trace.iter())
-            .for_each(|((node, (id, op)), (_, exact))| {
+            .for_each(|(node, (id, op))| {
                 node.observe(&NodeView {
                     op,
-                    value: pass.values[id.index()],
-                    exact,
-                    operands: program.real_operands(id, &pass.values),
+                    value: values[id.index()],
+                    operands: program.real_operands(id, values),
                     selected: match op {
-                        Op::Piecewise => selected_operand(program.operands(id, &pass.values)),
+                        Op::Piecewise => selected_operand(program.operands(id, values)),
                         // The selected entry is the one entry that the
                         // evaluation reached.
                         Op::Embed(_) => program
-                            .operands(id, &pass.values)
+                            .operands(id, values)
                             .position(|entry| !matches!(entry, NodeValue::NotReached)),
                         _ => None,
                     },
-                    sensitivity: pass.sensitivities[id.index()],
-                    rounding: pass.rounding[id.index()],
-                    residual: pass.residual,
+                    sensitivity: sensitivities[id.index()],
+                    rounding: rounding[id.index()],
+                    residual,
                     loss,
                 });
             });
     }
 
-    /// Evaluates the expression for each sample of the batch and returns
-    /// the statistics of each node.
+    /// Evaluates the expression for each sample of the batch with `f64`
+    /// floats and returns the statistics of each node.
     ///
     /// A sample for which the expression has an error adds to the error
     /// counts and to the statistics of the nodes that have a value. If the
     /// batch has no targets, the statistics have no residuals and no
     /// gradients.
     pub fn collect(expr: &Node, batch: &Batch, loss: Loss) -> Self {
-        let mut stats = Self::empty(expr, loss);
-        batch.samples().for_each(|sample| {
-            let pass = stats.program.run(expr, &sample);
-            stats.observe(&pass);
-        });
+        let program = Program::new(expr);
+        let constants: Vec<f64> = program
+            .constants(expr)
+            .expect("the program is the program of the expression");
+        let mut stats = Self {
+            nodes: program
+                .ops()
+                .map(|(id, op)| NodeStats::new(op, program.index().children(id).len()))
+                .collect(),
+            // The evaluator borrows `program`, and the statistics own
+            // their program.
+            program: program.clone(),
+            loss,
+            samples: 0,
+            losses: Moments::default(),
+        };
+        let mut evaluator = program.evaluator::<f64>(batch);
+        let mut rounding = vec![None; program.index().node_count()];
+        // The loop adds each sample to the statistics.
+        for row in 0..batch.sample_count() {
+            let sample = evaluator
+                .forward(row, &constants)
+                .expect("the evaluator has the row and the constants of the program")
+                .backward();
+            program.rounding(sample.values(), &mut rounding);
+            stats.observe(&sample, &rounding);
+        }
         stats
     }
 

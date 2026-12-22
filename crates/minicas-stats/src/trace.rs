@@ -51,9 +51,8 @@ pub(crate) struct Row<'a, F> {
 /// uses the float type of the trace. The trace is for the constants of the
 /// expression. Collect a new trace after the expression changes.
 ///
-/// The trace is the float counterpart of
-/// [ExprStats](crate::ExprStats), which evaluates with exact arithmetic
-/// and keeps statistics, not the results of each sample.
+/// [ExprStats](crate::ExprStats) also evaluates the batch with floats. It
+/// keeps statistics of each node, not the results of each sample.
 ///
 /// ```
 /// # use minicas_core::ast::Node;

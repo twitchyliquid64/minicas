@@ -229,10 +229,10 @@ errors, the selected branches and the gradient of the loss against the
 targets. The functions of `minicas::stats` use the statistics to change the
 expression. `PLAN_STATS.md` describes the design.
 
-`ExprStats::collect` uses exact arithmetic. `fit_constants`,
-`tune_thresholds`, `resample_weights` and `redundant_directions` use
-floats. Each of them reads a `BatchTrace`: one evaluation of the batch,
-which the functions share. `BatchTrace::collect` evaluates with `f64`, and
+Each evaluation of a batch uses floats. `ExprStats::collect` evaluates
+with `f64`. `fit_constants`, `tune_thresholds`, `resample_weights` and
+`redundant_directions` each read a `BatchTrace`: one evaluation of the
+batch, which the functions share. `BatchTrace::collect` evaluates with `f64`, and
 `BatchTrace::collect_as` with `f64` or `f32`.
 
 `fit_constants` and `tune_thresholds` also evaluate the batch many times

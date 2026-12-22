@@ -256,6 +256,17 @@ impl<F: Float> Backward<'_, F> {
         self.residual
     }
 
+    /// Returns the result of each node, in pre-order.
+    pub(crate) fn values(&self) -> &[NodeValue<F>] {
+        self.values
+    }
+
+    /// Returns the derivative of the root with respect to each node, in
+    /// pre-order. See [Backward::sensitivity].
+    pub(crate) fn sensitivities(&self) -> &[Option<F>] {
+        self.sensitivities
+    }
+
     /// Returns the derivative of the root with respect to the node.
     /// Returns `None` for a node that has no real value, for a node that
     /// changes the root only through a condition, and for an identifier
@@ -544,7 +555,35 @@ fn root<F: Float>(x: F, index: F) -> Result<F, ErrorKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use minicas_core::ast::Node;
+    use minicas_core::TyValue;
+    use minicas_core::ast::{Node, NodeIndex, Observation};
+
+    /// Returns the result of each node of the exact evaluation of the
+    /// expression, in the form of a float result.
+    fn exact(n: &Node, vars: &[(&str, f64)]) -> Vec<NodeValue<f64>> {
+        let ctx: Vec<(&str, TyValue)> = vars
+            .iter()
+            .map(|(name, x)| (*name, TyValue::try_from(*x).unwrap()))
+            .collect();
+        let index = NodeIndex::new(n);
+        let trace = n.trace(ctx.as_slice());
+        trace
+            .iter()
+            .map(|(id, observation)| match observation {
+                Observation::Value(TyValue::Bool(b)) => NodeValue::Bool(*b),
+                Observation::Value(TyValue::Variant(v)) => NodeValue::Variant(v.index()),
+                Observation::Value(v) => NodeValue::Real(v.to_f64().unwrap()),
+                Observation::Error(e) => NodeValue::Error {
+                    kind: e.into(),
+                    origin: !index
+                        .children(id)
+                        .iter()
+                        .any(|child| matches!(trace.get(*child), Some(Observation::Error(_)))),
+                },
+                Observation::NotReached => NodeValue::NotReached,
+            })
+            .collect()
+    }
 
     /// Returns the exact result and the float result of each node of the
     /// expression for one sample.
@@ -552,7 +591,6 @@ mod tests {
         let n: Node = expr.parse().unwrap();
         let batch = Batch::new(vars.iter().map(|(name, x)| (*name, vec![*x]))).unwrap();
         let program = Program::new(&n);
-        let exact = program.run(&n, &batch.samples().next().unwrap()).values;
         let constants = program.constants(&n).unwrap();
         let mut evaluator = program.evaluator::<f64>(&batch);
         let forward = evaluator.forward(0, &constants).unwrap();
@@ -561,7 +599,7 @@ mod tests {
             .ids()
             .map(|id| forward.value(id).unwrap())
             .collect();
-        (exact, floats)
+        (exact(&n, vars), floats)
     }
 
     /// Returns true if the two results are the same kind of result, and
@@ -612,27 +650,6 @@ mod tests {
             exact.iter().zip(&floats).for_each(|(a, b)| {
                 assert!(agree(*a, *b), "{expr}: exact {a:?}, float {b:?}");
             });
-        });
-    }
-
-    #[test]
-    fn sensitivities_agree_with_the_exact_pass() {
-        let n: Node = "{x * pow(y, 2) / 3 if x > y; otherwise |x| - min(y, 2)}"
-            .parse()
-            .unwrap();
-        let batch = Batch::new([("x", vec![2.5, -1.0]), ("y", vec![1.5, 4.0])]).unwrap();
-        let program = Program::new(&n);
-        let constants = program.constants(&n).unwrap();
-        let mut evaluator = program.evaluator::<f64>(&batch);
-        batch.samples().enumerate().for_each(|(row, sample)| {
-            let exact = program.run(&n, &sample).sensitivities;
-            let backward = evaluator.forward(row, &constants).unwrap().backward();
-            let floats: Vec<_> = program
-                .index()
-                .ids()
-                .map(|id| backward.sensitivity(id))
-                .collect();
-            assert_eq!(exact, floats);
         });
     }
 

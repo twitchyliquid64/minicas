@@ -1,5 +1,6 @@
 //! Benchmarks of the float evaluation of a batch: the collection of a
-//! [BatchTrace], the fit of the constants and the search for thresholds.
+//! [BatchTrace] and of an [ExprStats], the fit of the constants and the
+//! search for thresholds.
 //!
 //! Run all benchmarks with `cargo bench -p minicas-stats`. Give a filter to
 //! run a part of them, for example `cargo bench -p minicas-stats -- trace`.
@@ -17,7 +18,9 @@
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use minicas_core::EnumTy;
 use minicas_core::ast::Node;
-use minicas_stats::{Batch, BatchTrace, FitOptions, Loss, fit_constants, tune_thresholds};
+use minicas_stats::{
+    Batch, BatchTrace, ExprStats, FitOptions, Loss, fit_constants, tune_thresholds,
+};
 use std::hint::black_box;
 
 /// The number of samples of each batch. It is not a multiple of a power
@@ -156,6 +159,22 @@ fn trace(c: &mut Criterion) {
     group.finish();
 }
 
+/// Measures [ExprStats::collect]: one forward and one backward evaluation
+/// of each sample, and the statistics of each node.
+fn stats(c: &mut Criterion) {
+    let mut group = c.benchmark_group("stats");
+    group.throughput(Throughput::Elements(SAMPLES as u64));
+    for case in cases() {
+        group.bench_function(case.name, |b| {
+            b.iter(|| {
+                ExprStats::collect(black_box(&case.expr), &case.batch, Loss::SquaredError)
+                    .residual_count()
+            });
+        });
+    }
+    group.finish();
+}
+
 /// Measures [fit_constants] with a trace that exists: some forward and
 /// backward evaluations of the batch with different constants.
 fn fit(c: &mut Criterion) {
@@ -187,5 +206,5 @@ fn thresholds(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, trace, fit, thresholds);
+criterion_group!(benches, trace, stats, fit, thresholds);
 criterion_main!(benches);

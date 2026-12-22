@@ -252,9 +252,7 @@ fn prune_node(expr: &Node, stats: &ExprStats, id: NodeId, node: &NodeStats) -> O
         // An embedding keeps one entry for each variant, also for a
         // variant that no sample selects. Its entries can get proposals.
         (Node::Embed(_), _) => return None,
-        (_, Distinct::One(value @ TyValue::Rational(_))) => {
-            (Node::constant(value.clone()), ProposalKind::ConstantValue)
-        }
+        (_, Distinct::One(value)) => (constant(value)?, ProposalKind::ConstantValue),
         (Node::Binary(b), _) if matches!(b.op(), BinaryOp::Min | BinaryOp::Max) => {
             match node.selection() {
                 [_, 0] => (b.lhs().clone(), ProposalKind::SingleOperand),
@@ -292,8 +290,8 @@ fn prune_node(expr: &Node, stats: &ExprStats, id: NodeId, node: &NodeStats) -> O
 /// Returns a proposal for each subexpression that the batch shows to be
 /// redundant:
 ///
-/// - a subexpression that had the same rational value for each sample
-///   becomes a constant,
+/// - a subexpression that had the same real value for each sample becomes
+///   a constant with the exact value of that float,
 /// - a `min` or `max` that selected the same operand for each sample
 ///   becomes that operand,
 /// - a piecewise function loses the branches that no sample selected. If

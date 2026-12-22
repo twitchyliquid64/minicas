@@ -1,6 +1,5 @@
 //! A batch of samples for an expression.
-use minicas_core::ast::EvalContext;
-use minicas_core::{EnumTy, NonFiniteFloat, TyValue, Variant};
+use minicas_core::{EnumTy, NonFiniteFloat, Variant};
 
 /// An error from the construction of a [Batch].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -45,8 +44,7 @@ pub enum BatchError {
     },
 }
 
-/// The values of one variable for each sample, in the form that the float
-/// evaluation reads.
+/// The values of one variable for each sample.
 #[derive(Debug, Clone, PartialEq)]
 enum Data {
     /// A rational variable: the value for each sample.
@@ -57,30 +55,27 @@ enum Data {
     Category(EnumTy, Vec<u32>),
 }
 
-/// The values of one variable for each sample.
+/// One variable and its values.
 #[derive(Debug, Clone, PartialEq)]
 struct Column {
     name: String,
     data: Data,
-    /// The exact value for each sample.
-    values: Vec<TyValue>,
 }
 
 impl Column {
     /// Returns the column of a rational variable, or an error if a value
     /// is not finite.
     fn new(name: String, floats: Vec<f64>) -> Result<Self, BatchError> {
-        match floats
-            .iter()
-            .map(|x| TyValue::try_from(*x))
-            .collect::<Result<Vec<_>, _>>()
-        {
-            Ok(values) => Ok(Self {
+        if floats.iter().all(|x| x.is_finite()) {
+            Ok(Self {
                 name,
                 data: Data::Real(floats),
-                values,
-            }),
-            Err(source) => Err(BatchError::NonFinite { name, source }),
+            })
+        } else {
+            Err(BatchError::NonFinite {
+                name,
+                source: NonFiniteFloat,
+            })
         }
     }
 
@@ -93,20 +88,27 @@ impl Column {
                 expected: ty,
                 found: found.clone(),
             }),
-            None => Ok(Self {
-                name,
-                data: Data::Category(
-                    ty,
-                    variants
-                        .iter()
-                        .map(|variant| {
-                            u32::try_from(variant.index())
-                                .expect("an enumeration type has fewer than 2^32 variants")
-                        })
-                        .collect(),
-                ),
-                values: variants.into_iter().map(TyValue::from).collect(),
-            }),
+            None => {
+                let positions = variants
+                    .iter()
+                    .map(|variant| {
+                        u32::try_from(variant.index())
+                            .expect("an enumeration type has fewer than 2^32 variants")
+                    })
+                    .collect();
+                Ok(Self {
+                    name,
+                    data: Data::Category(ty, positions),
+                })
+            }
+        }
+    }
+
+    /// Returns the number of values.
+    fn len(&self) -> usize {
+        match &self.data {
+            Data::Real(floats) => floats.len(),
+            Data::Category(_, positions) => positions.len(),
         }
     }
 
@@ -121,7 +123,6 @@ impl Column {
                     Data::Category(ty.clone(), rows.iter().map(|row| positions[*row]).collect())
                 }
             },
-            values: rows.iter().map(|row| self.values[*row].clone()).collect(),
         }
     }
 }
@@ -186,12 +187,12 @@ impl Batch {
             .into_iter()
             .map(|(name, floats)| Column::new(name.into(), floats))
             .collect::<Result<Vec<_>, _>>()?;
-        let sample_count = columns.first().map_or(0, |column| column.values.len());
-        if let Some(column) = columns.iter().find(|c| c.values.len() != sample_count) {
+        let sample_count = columns.first().map_or(0, |column| column.len());
+        if let Some(column) = columns.iter().find(|c| c.len() != sample_count) {
             return Err(BatchError::LengthMismatch {
                 name: column.name.clone(),
                 expected: sample_count,
-                found: column.values.len(),
+                found: column.len(),
             });
         }
         let duplicate = columns.iter().enumerate().find_map(|(i, column)| {
@@ -244,13 +245,13 @@ impl Batch {
     ) -> Result<Self, BatchError> {
         let column = Column::categories(name.into(), ty, variants.into_iter().collect())?;
         if self.columns.is_empty() && self.targets.is_none() {
-            self.sample_count = column.values.len();
+            self.sample_count = column.len();
         }
-        if column.values.len() != self.sample_count {
+        if column.len() != self.sample_count {
             return Err(BatchError::LengthMismatch {
+                found: column.len(),
                 name: column.name,
                 expected: self.sample_count,
-                found: column.values.len(),
             });
         }
         if self.columns.iter().any(|known| known.name == column.name) {
@@ -314,15 +315,13 @@ impl Batch {
     /// the batch has no column of variants with the name. See
     /// [Batch::with_categories].
     pub fn categories(&self, name: &str) -> Option<impl ExactSizeIterator<Item = Variant> + '_> {
-        self.columns
-            .iter()
-            .find(|column| column.name == name && matches!(column.data, Data::Category(..)))
-            .map(|column| {
-                column.values.iter().map(|value| match value {
-                    TyValue::Variant(variant) => variant.clone(),
-                    _ => unreachable!("a column of variants holds only variants"),
-                })
+        self.category_positions(name).map(|(ty, positions)| {
+            positions.iter().map(|position| {
+                // The cast is exact: a position fits in a `usize`.
+                ty.variant_at(*position as usize)
+                    .expect("each position is less than the number of variants of the type")
             })
+        })
     }
 
     /// Returns the enumeration type of the column of variants with the
@@ -347,11 +346,6 @@ impl Batch {
     /// has no targets.
     pub fn targets(&self) -> Option<&[f64]> {
         self.targets.as_deref()
-    }
-
-    /// Returns an iterator over the samples.
-    pub(crate) fn samples(&self) -> impl Iterator<Item = Sample<'_>> {
-        (0..self.sample_count).map(|row| Sample { batch: self, row })
     }
 
     /// Returns the batch with the samples at the given rows, in that
@@ -414,39 +408,9 @@ impl Batch {
     }
 }
 
-/// One sample of a [Batch]. It gives the values of the variables for an
-/// evaluation.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Sample<'a> {
-    batch: &'a Batch,
-    row: usize,
-}
-
-impl Sample<'_> {
-    /// Returns the target value of the sample, or `None` if the batch has
-    /// no targets.
-    pub(crate) fn target(&self) -> Option<f64> {
-        self.batch
-            .targets
-            .as_deref()
-            .and_then(|targets| targets.get(self.row).copied())
-    }
-}
-
-impl EvalContext for Sample<'_> {
-    fn resolve_var(&self, id: &str) -> Option<&TyValue> {
-        self.batch
-            .columns
-            .iter()
-            .find(|column| column.name == id)
-            .and_then(|column| column.values.get(self.row))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use minicas_core::ast::Node;
 
     #[test]
     fn columns_must_have_the_same_length() {
@@ -498,26 +462,18 @@ mod tests {
     fn batch_with_no_columns_has_no_samples() {
         let batch = Batch::new(Vec::<(String, Vec<f64>)>::new()).unwrap();
         assert_eq!(batch.sample_count(), 0);
-        assert_eq!(batch.samples().count(), 0);
     }
 
     #[test]
-    fn sample_gives_the_values_of_its_row() {
-        let batch = Batch::new([("x", vec![1.0, 2.5]), ("y", vec![10.0, 20.0])])
+    fn categories_are_the_variants_of_the_column() {
+        let ty = EnumTy::new(["A", "B"]).unwrap();
+        let variants = vec![ty.variant("B").unwrap(), ty.variant("A").unwrap()];
+        let batch = Batch::new(Vec::<(String, Vec<f64>)>::new())
             .unwrap()
-            .with_targets(vec![7.0, 8.0])
+            .with_categories("s", ty, variants.clone())
             .unwrap();
-        let n: Node = "x + y".parse().unwrap();
-        let values: Vec<_> = batch
-            .samples()
-            .map(|s| n.finite_eval(&s).unwrap())
-            .collect();
-        assert_eq!(
-            values,
-            vec![TyValue::from(11), TyValue::try_from(22.5).unwrap()]
-        );
-        let targets: Vec<_> = batch.samples().map(|s| s.target()).collect();
-        assert_eq!(targets, vec![Some(7.0), Some(8.0)]);
+        assert_eq!(batch.sample_count(), 2);
+        assert_eq!(batch.categories("s").unwrap().collect::<Vec<_>>(), variants);
     }
 
     #[test]

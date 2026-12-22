@@ -223,7 +223,7 @@ fn selector_needs_a_column_of_its_enumeration_type() {
         .unwrap();
     assert_eq!(roots(&n, &wrong), vec![error(ErrorKind::UnexpectedType)]);
 
-    // The exact evaluation has the same kinds of errors.
+    // The statistics have the same kinds of errors.
     for (batch, kind) in [
         (&missing, ErrorKind::UnknownIdent),
         (&rational, ErrorKind::UnexpectedType),

@@ -1,6 +1,5 @@
 //! Tests of the statistics that [ExprStats::collect] records for each
 //! node.
-use minicas_core::TyValue;
 use minicas_core::ast::{Node, NodeId};
 use minicas_stats::{
     Batch, Distinct, ErrorKind, ExprStats, Loss, MergeError, NodeStats, interval_range,
@@ -118,20 +117,16 @@ fn piecewise_records_the_selected_branch() {
 }
 
 #[test]
-fn distinct_values_are_exact() {
+fn distinct_values_are_the_float_values() {
     let stats = collect("{x / 3 - x / 3 if x < 0; otherwise x} + 0 * x", &xs(&XS));
-    assert_eq!(
-        at(&stats, &[0, 0]).distinct(),
-        &Distinct::One(TyValue::from(0))
-    );
-    assert_eq!(
-        at(&stats, &[1]).distinct(),
-        &Distinct::One(TyValue::from(0))
-    );
-    assert_eq!(at(&stats, &[]).distinct(), &Distinct::Many);
+    assert_eq!(at(&stats, &[0, 0]).distinct(), Distinct::One(0.0));
+    assert_eq!(at(&stats, &[1]).distinct(), Distinct::One(0.0));
+    assert_eq!(at(&stats, &[]).distinct(), Distinct::Many);
     // A node that no sample reaches has no value.
     let unreached = collect("{1 if x > 100; otherwise 2}", &xs(&XS));
-    assert_eq!(at(&unreached, &[0]).distinct(), &Distinct::None);
+    assert_eq!(at(&unreached, &[0]).distinct(), Distinct::None);
+    // A boolean value is not a real value.
+    assert_eq!(at(&unreached, &[1]).distinct(), Distinct::None);
 }
 
 #[test]

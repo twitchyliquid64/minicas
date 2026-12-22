@@ -43,11 +43,13 @@
 //! - [resample_weights] and [Batch::resample] draw the next batch from
 //!   the samples with the most information.
 //!
-//! [ExprStats::collect] evaluates with exact rational arithmetic, and the
-//! statistics are floats.
+//! Each evaluation of a batch uses floats. The values of an expression
+//! are exact rational numbers, so a result for a batch can differ from the
+//! exact value by the rounding error. [ExprStats::collect] evaluates with
+//! `f64`.
 //!
 //! [fit_constants], [tune_thresholds], [resample_weights] and
-//! [redundant_directions] use floats. Each of them reads a [BatchTrace]:
+//! [redundant_directions] each read a [BatchTrace]:
 //! one evaluation of the batch with floats, which the functions share.
 //! [BatchTrace::collect] evaluates with `f64`, and
 //! [BatchTrace::collect_as] with the float type that the caller selects.
