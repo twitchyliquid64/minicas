@@ -5,7 +5,7 @@ use minicas_core::TyValue;
 use minicas_core::ast::{Node, NodeId, NodeIndex};
 use minicas_stats::{
     Batch, BatchTrace, ConstantSignificance, FitError, FitOptions, Loss, Parameter, Parameters,
-    SnapOptions, constant_significance, fit_constants, snap_constants,
+    SnapLimit, SnapOptions, constant_significance, fit_constants, snap_constants,
 };
 
 fn parse(text: &str) -> Node {
@@ -195,7 +195,7 @@ fn snap_with_no_allowed_increase_keeps_an_exact_fit() {
     let n = parse("2.5 * x + 0.75");
     let batch = batch(100, 0.0, |x, _| 2.5 * x + 0.75);
     let options = SnapOptions {
-        max_relative_increase: 0.0,
+        limit: SnapLimit::RelativeIncrease(0.0),
         ..SnapOptions::default()
     };
     let report = snap_constants(&n, &batch, &options).unwrap();
@@ -264,4 +264,26 @@ fn invalid_input_is_an_error() {
         snap_constants(&parse("x"), &batch, &SnapOptions::default()),
         Err(FitError::NoParameters)
     );
+}
+
+#[test]
+fn the_default_limit_depends_on_the_number_of_samples() {
+    // The same expression and the same size of the error, for a small and
+    // a large batch. The default limit gives the simple numbers to both.
+    [30, 3000].into_iter().for_each(|count| {
+        let batch = batch(count, 0.3, |x, y| x + 2.0 * y);
+        let (n, loss) = fitted(&parse("3 * x + 1 * y + 1"), &batch, Parameters::Constants);
+        let report = snap_constants(&n, &batch, &SnapOptions::default()).unwrap();
+        assert_eq!(report.expr, parse("1 * x + 2 * y + 0"), "{count} samples");
+        let limit = SnapLimit::default().relative_increase(count, 3);
+        assert!(report.final_loss <= (1.0 + limit) * loss);
+    });
+    // A fixed fraction of 1 percent is too small for the small batch.
+    let batch = batch(30, 0.3, |x, y| x + 2.0 * y);
+    let (n, _) = fitted(&parse("3 * x + 1 * y + 1"), &batch, Parameters::Constants);
+    let fixed = SnapOptions {
+        limit: SnapLimit::RelativeIncrease(0.01),
+        ..SnapOptions::default()
+    };
+    assert!(snap_constants(&n, &batch, &fixed).unwrap().snaps.len() < 3);
 }

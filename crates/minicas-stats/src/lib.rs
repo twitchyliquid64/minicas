@@ -133,7 +133,8 @@ mod structure;
 pub use structure::{StructureKey, StructureSignature};
 mod significance;
 pub use significance::{
-    ConstantSignificance, Snap, SnapOptions, SnapReport, constant_significance, snap_constants,
+    ConstantSignificance, Snap, SnapLimit, SnapOptions, SnapReport, constant_significance,
+    snap_constants,
 };
 mod strategy;
 pub use strategy::{

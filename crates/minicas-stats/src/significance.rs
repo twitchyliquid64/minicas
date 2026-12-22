@@ -252,13 +252,56 @@ fn unidentified(id: NodeId, value: f64) -> ConstantSignificance {
     }
 }
 
+/// The increase of the loss that [snap_constants] accepts, as a fraction
+/// of the initial loss.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SnapLimit {
+    /// The increase of the loss from a change of one constant by this
+    /// number of standard errors: the square of the number divided by
+    /// `n - k`, for `n` samples with a residual and `k` constants that can
+    /// change. The limit is smaller for a larger batch, because a larger
+    /// batch determines each constant better.
+    ///
+    /// With 2, a constant gets a simple number that is in agreement with
+    /// the batch. The fraction is 1 percent for 400 samples and 4 percent
+    /// for 100 samples. If the batch has no more samples than constants,
+    /// `n - k` is 1.
+    StandardErrors(f64),
+    /// This fraction of the initial loss, for each number of samples.
+    RelativeIncrease(f64),
+}
+
+impl Default for SnapLimit {
+    fn default() -> Self {
+        Self::StandardErrors(2.0)
+    }
+}
+
+impl SnapLimit {
+    /// Returns the limit as a fraction of the initial loss, for `samples`
+    /// samples with a residual and `parameters` constants that can
+    /// change.
+    ///
+    /// ```
+    /// # use minicas_stats::SnapLimit;
+    /// assert_eq!(SnapLimit::StandardErrors(2.0).relative_increase(403, 3), 0.01);
+    /// assert_eq!(SnapLimit::RelativeIncrease(0.05).relative_increase(403, 3), 0.05);
+    /// ```
+    pub fn relative_increase(&self, samples: usize, parameters: usize) -> f64 {
+        match self {
+            Self::StandardErrors(z) => z * z / samples.saturating_sub(parameters).max(1) as f64,
+            Self::RelativeIncrease(fraction) => *fraction,
+        }
+    }
+}
+
 /// The options of [snap_constants].
 ///
 /// ```
-/// # use minicas_stats::SnapOptions;
+/// # use minicas_stats::{SnapLimit, SnapOptions};
 /// let options = SnapOptions::default();
 /// assert_eq!(options.max_denominator, 12);
-/// assert_eq!(options.max_relative_increase, 0.01);
+/// assert_eq!(options.limit, SnapLimit::StandardErrors(2.0));
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct SnapOptions {
@@ -269,14 +312,9 @@ pub struct SnapOptions {
     /// The largest denominator of a new value. The default is 12. With 1,
     /// each new value is an integer.
     pub max_denominator: u32,
-    /// The function accepts a final loss that is larger than the initial
-    /// loss by this fraction of the initial loss. The default is 0.01.
-    ///
-    /// A change of a constant by `z` standard errors increases the loss
-    /// by the fraction `z * z / (n - k)`, for `n` samples and `k`
-    /// parameters. So the default accepts a change of 2 standard errors
-    /// for 400 samples. A smaller batch needs a larger value.
-    pub max_relative_increase: f64,
+    /// The increase of the loss that the function accepts. The default is
+    /// 2 standard errors.
+    pub limit: SnapLimit,
     /// The function also accepts a final loss that is larger than the
     /// initial loss by this value. The default is 0. An expression that
     /// fits the targets with no error has an initial loss of almost zero,
@@ -292,7 +330,7 @@ impl Default for SnapOptions {
         Self {
             parameters: Parameters::Constants,
             max_denominator: 12,
-            max_relative_increase: 0.01,
+            limit: SnapLimit::default(),
             max_increase: 0.0,
             fit: FitOptions::default(),
         }
@@ -382,7 +420,8 @@ fn best_candidate(
 ///    can change it.
 ///
 /// The limit is the initial loss plus the increases that [SnapOptions]
-/// allows. A constant with a new value does not change again.
+/// allows. The default limit depends on the number of samples. See
+/// [SnapLimit]. A constant with a new value does not change again.
 ///
 /// The function does not fit the constants first. Fit the constants
 /// before the call, so the initial loss is the loss of the best constants.
@@ -403,15 +442,11 @@ fn best_candidate(
 ///     .unwrap()
 ///     .with_targets(vec![0.1, 2.9, 6.0, 9.1, 11.9])
 ///     .unwrap();
-/// // A batch with few samples needs a larger limit: one standard error
-/// // of a constant is a larger part of the loss.
-/// let options = SnapOptions {
-///     max_relative_increase: 0.5,
-///     ..SnapOptions::default()
-/// };
-/// let report = snap_constants(&n, &batch, &options).unwrap();
+/// let report = snap_constants(&n, &batch, &SnapOptions::default()).unwrap();
 /// assert_eq!(report.expr, "3 * x + 0".parse().unwrap());
-/// assert!(report.final_loss <= 1.5 * report.initial_loss);
+/// // The default limit is 2 standard errors: for 5 samples and 2
+/// // constants, 4 / (5 - 2) of the initial loss.
+/// assert!(report.final_loss <= (1.0 + 4.0 / 3.0) * report.initial_loss);
 /// ```
 pub fn snap_constants(
     expr: &Node,
@@ -423,7 +458,6 @@ pub fn snap_constants(
     }
     let first = BatchTrace::collect(expr, batch);
     let initial_loss = loss_of(&first)?;
-    let limit = initial_loss * (1.0 + options.max_relative_increase) + options.max_increase;
     let index = first.program().index().clone();
     // The constants that can get a new value. The fit changes each of
     // them, and each constant that had no acceptable new value.
@@ -436,6 +470,10 @@ pub fn snap_constants(
         |ids: &[NodeId]| Parameters::Only(ids.iter().copied().map(Parameter::linear).collect());
     // The check of the parameters, also if no constant gets a new value.
     constant_significance(&first, &linear(&candidates))?;
+    let relative = options
+        .limit
+        .relative_increase(first.residual_count(), candidates.len());
+    let limit = initial_loss * (1.0 + relative) + options.max_increase;
     let (mut current, mut loss) = (expr.clone(), initial_loss);
     let mut snaps = Vec::new();
     // Each step changes the expression and the lists of the constants, so
