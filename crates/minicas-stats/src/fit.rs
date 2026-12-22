@@ -308,7 +308,7 @@ pub(crate) fn fittable(program: &Program) -> Vec<NodeId> {
 pub(crate) struct Slot {
     pub(crate) id: NodeId,
     /// The position of the constant in the constants of the program.
-    position: usize,
+    pub(crate) position: usize,
     scale: Scale,
 }
 
@@ -318,12 +318,12 @@ pub(crate) struct Evaluation {
     /// The number of samples for which the expression has a real value.
     pub(crate) count: usize,
     /// The sum of the squares of the residuals.
-    sum_of_squares: f64,
+    pub(crate) sum_of_squares: f64,
     /// The matrix `J^T J`, where the row of `J` for a sample holds the
     /// derivative of the root with respect to each parameter.
     pub(crate) jtj: Vec<Vec<f64>>,
     /// The vector `J^T r`, where `r` holds the residuals.
-    jtr: Vec<f64>,
+    pub(crate) jtr: Vec<f64>,
     /// The sum of the squares of the targets. It gives the size of the
     /// rounding error of the loss.
     sum_of_squared_targets: f64,

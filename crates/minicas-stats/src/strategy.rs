@@ -301,7 +301,7 @@ pub struct PruneOptions {
 /// `x` by at most `tolerance`, or `None` if its denominator is larger than
 /// `max_denominator`. The fraction is a convergent of the continued
 /// fraction of `x`.
-fn simplest_fraction(x: f64, tolerance: f64, max_denominator: u32) -> Option<TyValue> {
+pub(crate) fn simplest_fraction(x: f64, tolerance: f64, max_denominator: u32) -> Option<TyValue> {
     // A float with a larger magnitude is an integer, and its exact value
     // is the simplest fraction.
     if !x.is_finite() || x.abs() >= 2f64.powi(53) {

@@ -48,6 +48,10 @@
 //! exact value by the rounding error. [ExprStats::collect] evaluates with
 //! `f64`.
 //!
+//! [constant_significance] gives the uncertainty of each fitted constant,
+//! and [snap_constants] replaces a constant with a simple number if the
+//! loss stays almost the same.
+//!
 //! [StructureKey] and [StructureSignature] compare the structures of two
 //! expressions without the values of the coefficients, for a search that
 //! keeps different structures.
@@ -127,6 +131,10 @@ pub use dependence::{
 };
 mod structure;
 pub use structure::{StructureKey, StructureSignature};
+mod significance;
+pub use significance::{
+    ConstantSignificance, Snap, SnapOptions, SnapReport, constant_significance, snap_constants,
+};
 mod strategy;
 pub use strategy::{
     Blame, ConstantForm, FormScore, HealthLimits, Proposal, ProposalKind, PruneOptions,
