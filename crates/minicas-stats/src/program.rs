@@ -510,6 +510,22 @@ impl Program {
         if let (Some(root), Some(NodeValue::Real(_))) = (out.first_mut(), values.first()) {
             *root = Some(F::ONE);
         }
+        self.propagate(ids, values, out);
+    }
+
+    /// Gives each node in `ids` that has a derivative in `out` the
+    /// derivative of each of its operands. See [Program::backward_over],
+    /// which first gives the root the derivative 1.
+    ///
+    /// The caller gives the derivative of each node that has no parent in
+    /// `ids`. The entry of an embedding reads its derivative from the
+    /// embedding.
+    pub(crate) fn propagate<F: Float>(
+        &self,
+        ids: impl Iterator<Item = NodeId>,
+        values: &[NodeValue<F>],
+        out: &mut [Option<F>],
+    ) {
         // A node comes before its subexpressions, so the derivative of a
         // node is known before its operands need it. The loop writes to
         // `out` at each step.
@@ -712,7 +728,8 @@ pub(crate) fn selected_operand<F: Float>(
 
 /// Returns the derivative of a unary operation with the operand `a`. `abs`
 /// has the subgradient 0 at zero.
-fn unary_partial<F: Float>(op: UnaryOp, a: F) -> F {
+#[inline]
+pub(crate) fn unary_partial<F: Float>(op: UnaryOp, a: F) -> F {
     match op {
         UnaryOp::Negate => -F::ONE,
         UnaryOp::Abs if a > F::ZERO => F::ONE,
@@ -723,7 +740,13 @@ fn unary_partial<F: Float>(op: UnaryOp, a: F) -> F {
 
 /// Returns the partial derivatives of a binary operation with the operands
 /// `a` and `b` and the result `value`.
-fn binary_partials<F: Float>(op: BinaryOp, a: F, b: F, value: F) -> (Option<F>, Option<F>) {
+#[inline]
+pub(crate) fn binary_partials<F: Float>(
+    op: BinaryOp,
+    a: F,
+    b: F,
+    value: F,
+) -> (Option<F>, Option<F>) {
     // The derivatives of `min` and `max`: 1 for the selected operand.
     let select = |lhs: bool| {
         let flag = |on| Some(if on { F::ONE } else { F::ZERO });

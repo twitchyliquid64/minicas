@@ -1,6 +1,6 @@
 //! The fit of the constants of an expression to the targets of a batch.
 use crate::batch::Batch;
-use crate::eval::Evaluator;
+use crate::block::{BlockEvaluator, Pass};
 use crate::float::Float;
 use crate::program::{Op, Program};
 use crate::redundancy::{RedundantDirection, minimum_norm_step, null_directions};
@@ -351,7 +351,8 @@ impl Evaluation {
         // The target is the value of the root plus the residual.
         self.sum_of_squared_targets += (root + r) * (root + r);
         row.iter().for_each(|(i, a)| {
-            row.iter().for_each(|(j, b)| self.jtj[*i][*j] += a * b);
+            let sums = &mut self.jtj[*i];
+            row.iter().for_each(|(j, b)| sums[*j] += a * b);
             self.jtr[*i] += a * r;
         });
     }
@@ -364,11 +365,8 @@ impl Evaluation {
 
 /// The evaluator of the expression and the parameters of the fit.
 pub(crate) struct Model<'a, F> {
-    evaluator: Evaluator<'a, F>,
+    evaluator: BlockEvaluator<'a, F>,
     pub(crate) slots: Vec<Slot>,
-    /// For each node of the program, the position of its parameter in
-    /// `slots`, or `None` if the node is not a parameter.
-    slot_of_node: Vec<Option<usize>>,
     /// For each parameter, true if it is an entry of an embedding or the
     /// operand of the negation that is an entry.
     is_entry: Vec<bool>,
@@ -389,13 +387,6 @@ impl<'a, F: Float> Model<'a, F> {
         parameters: &Parameters,
     ) -> Result<Self, FitError> {
         let slots = slots(program, constants, parameters)?;
-        let slot_of_node = slots.iter().enumerate().fold(
-            vec![None; program.index().node_count()],
-            |mut slot_of_node, (position, slot)| {
-                slot_of_node[slot.id.index()] = Some(position);
-                slot_of_node
-            },
-        );
         // A negative number in the text of an expression is the negation
         // of a constant. That constant is the entry, with the other sign.
         let is_entry = slots
@@ -409,9 +400,8 @@ impl<'a, F: Float> Model<'a, F> {
             })
             .collect();
         Ok(Self {
-            evaluator: program.evaluator::<F>(batch),
+            evaluator: BlockEvaluator::new(program, batch),
             slots,
-            slot_of_node,
             is_entry,
         })
     }
@@ -423,46 +413,34 @@ impl<'a, F: Float> Model<'a, F> {
     /// does not grow with the number of samples.
     fn evaluate(&mut self, constants: &[f64]) -> Evaluation {
         let Self {
-            evaluator,
-            slots,
-            slot_of_node,
-            ..
+            evaluator, slots, ..
         } = self;
-        let k = slots.len();
-        let empty = Evaluation::empty(k);
+        let slot_of_constant = slot_of_constant(slots, constants.len());
+        let mut sums = Evaluation::empty(slots.len());
         let floats: Vec<F> = constants.iter().map(|c| F::from_f64(*c)).collect();
-        // The buffer for the row of `J` for one sample: the position of
-        // each parameter that has an effect on the sample, and the
-        // derivative of the root with respect to it. A sample reaches few
-        // of the entries of an embedding, so the row has few items.
-        let mut row: Vec<(usize, f64)> = Vec::with_capacity(k);
-        (0..evaluator.sample_count()).fold(empty, |mut sums, sample| {
-            let Some(forward) = evaluator.forward(sample, &floats) else {
-                return sums;
-            };
-            let Some(root) = forward.root().real().map(F::to_f64) else {
-                return sums;
-            };
-            let r = forward.residual().map_or(0.0, F::to_f64);
-            let backward = forward.backward();
-            // A constant in a part that the sample does not reach has no
-            // effect, so only the reached nodes can add to the row. For a
-            // logarithmic parameter p with c = e^p, the derivative with
-            // respect to p is c times the derivative with respect to c.
-            row.clear();
-            row.extend(backward.reached().filter_map(|id| {
-                let position = slot_of_node[id.index()]?;
-                let s = backward.sensitivity(id).map(F::to_f64)?;
-                let slot = &slots[position];
-                let derivative = match slot.scale {
-                    Scale::Linear => s,
-                    Scale::Log => s * constants[slot.position],
+        // The buffer for the derivatives of one sample, and the buffer
+        // for its row of `J`. A sample reaches few of the entries of an
+        // embedding, so the row has few items.
+        let mut derivatives: Vec<(usize, F)> = Vec::new();
+        let mut row: Vec<(usize, f64)> = Vec::with_capacity(slots.len());
+        evaluator.run(&floats, Pass::Backward, |block| {
+            for sample in 0..block.len() {
+                let Some(root) = block.root(sample).map(F::to_f64) else {
+                    continue;
                 };
-                (derivative != 0.0).then_some((position, derivative))
-            }));
-            sums.add(root, r, &row);
-            sums
-        })
+                derivatives.clear();
+                block.derivatives(sample, &mut derivatives);
+                row.clear();
+                row.extend(
+                    derivatives
+                        .iter()
+                        .filter_map(|d| jacobian_item(slots, &slot_of_constant, constants, *d)),
+                );
+                let r = block.residual(sample).map_or(0.0, F::to_f64);
+                sums.add(root, r, &row);
+            }
+        });
+        sums
     }
 
     /// Returns the value of each parameter: the constant, or its logarithm
@@ -657,15 +635,7 @@ pub(crate) fn slots(
 /// constants of the expression of the trace.
 pub(crate) fn evaluation_of<F: Float>(trace: &BatchTrace<'_, F>, slots: &[Slot]) -> Evaluation {
     let constants = trace.constants();
-    // For each constant of the program, the position of its parameter in
-    // `slots`, or `None` if the constant is not a parameter.
-    let slot_of_constant = slots.iter().enumerate().fold(
-        vec![None; constants.len()],
-        |mut slot_of_constant, (position, slot)| {
-            slot_of_constant[slot.position] = Some(position);
-            slot_of_constant
-        },
-    );
+    let slot_of_constant = slot_of_constant(slots, constants.len());
     // The buffer for the row of `J` for one sample.
     let mut row: Vec<(usize, f64)> = Vec::with_capacity(slots.len());
     trace
@@ -674,21 +644,52 @@ pub(crate) fn evaluation_of<F: Float>(trace: &BatchTrace<'_, F>, slots: &[Slot])
             let Some(root) = sample.root.map(F::to_f64) else {
                 return sums;
             };
-            // For a logarithmic parameter p with c = e^p, the derivative
-            // with respect to p is c times the derivative with respect to
-            // c.
             row.clear();
-            row.extend(sample.derivatives.iter().filter_map(|(constant, s)| {
-                let position = slot_of_constant[*constant]?;
-                let derivative = match slots[position].scale {
-                    Scale::Linear => s.to_f64(),
-                    Scale::Log => s.to_f64() * constants[*constant],
-                };
-                (derivative != 0.0).then_some((position, derivative))
-            }));
+            row.extend(
+                sample
+                    .derivatives
+                    .iter()
+                    .filter_map(|d| jacobian_item(slots, &slot_of_constant, constants, *d)),
+            );
             sums.add(root, sample.residual.map_or(0.0, F::to_f64), &row);
             sums
         })
+}
+
+/// Returns for each of the `count` constants of the program the position
+/// of its parameter in `slots`, or `None` if the constant is not a
+/// parameter.
+fn slot_of_constant(slots: &[Slot], count: usize) -> Vec<Option<usize>> {
+    slots.iter().enumerate().fold(
+        vec![None; count],
+        |mut slot_of_constant, (position, slot)| {
+            slot_of_constant[slot.position] = Some(position);
+            slot_of_constant
+        },
+    )
+}
+
+/// Returns the item of the row of `J` for one derivative of a sample: the
+/// position of the parameter in `slots`, and the derivative of the root
+/// with respect to the parameter. `derivative` holds the position of a
+/// constant in the constants of the program and the derivative of the
+/// root with respect to it. Returns `None` if the constant is not a
+/// parameter or the derivative is zero.
+fn jacobian_item<F: Float>(
+    slots: &[Slot],
+    slot_of_constant: &[Option<usize>],
+    constants: &[f64],
+    derivative: (usize, F),
+) -> Option<(usize, f64)> {
+    let (constant, s) = derivative;
+    let position = slot_of_constant[constant]?;
+    // For a logarithmic parameter p with c = e^p, the derivative with
+    // respect to p is c times the derivative with respect to c.
+    let derivative = match slots[position].scale {
+        Scale::Linear => s.to_f64(),
+        Scale::Log => s.to_f64() * constants[constant],
+    };
+    (derivative != 0.0).then_some((position, derivative))
 }
 
 /// Changes the constants of the expression of the trace to decrease the

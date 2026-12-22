@@ -96,6 +96,7 @@ mod float;
 pub use float::Float;
 mod program;
 pub use program::{ErrorKind, NodeValue, Program, ProgramError};
+mod block;
 mod eval;
 pub use eval::{Backward, Evaluator, Forward};
 mod stats;

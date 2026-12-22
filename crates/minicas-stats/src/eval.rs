@@ -380,12 +380,14 @@ impl<F: Float> Sample<'_, F> {
 }
 
 /// Returns an error that starts at the node.
-fn origin<F>(kind: ErrorKind) -> NodeValue<F> {
+#[inline]
+pub(crate) fn origin<F>(kind: ErrorKind) -> NodeValue<F> {
     NodeValue::Error { kind, origin: true }
 }
 
 /// Returns an error that comes from an operand of the node.
-fn propagated<F>(kind: ErrorKind) -> NodeValue<F> {
+#[inline]
+pub(crate) fn propagated<F>(kind: ErrorKind) -> NodeValue<F> {
     NodeValue::Error {
         kind,
         origin: false,
@@ -394,7 +396,8 @@ fn propagated<F>(kind: ErrorKind) -> NodeValue<F> {
 
 /// Returns the result of a node that has the result of one of its
 /// operands. An error of the operand does not start at the node.
-fn passed<F>(value: NodeValue<F>) -> NodeValue<F> {
+#[inline]
+pub(crate) fn passed<F>(value: NodeValue<F>) -> NodeValue<F> {
     match value {
         NodeValue::Error { kind, .. } => propagated(kind),
         value => value,
@@ -403,7 +406,8 @@ fn passed<F>(value: NodeValue<F>) -> NodeValue<F> {
 
 /// Returns the number as the result of a node, or an overflow error if the
 /// number is NaN or infinite.
-fn finite<F: Float>(x: F) -> NodeValue<F> {
+#[inline]
+pub(crate) fn finite<F: Float>(x: F) -> NodeValue<F> {
     if x.is_finite() {
         NodeValue::Real(x)
     } else {
@@ -412,7 +416,8 @@ fn finite<F: Float>(x: F) -> NodeValue<F> {
 }
 
 /// Returns the result of a unary operation.
-fn unary<F: Float>(op: UnaryOp, a: NodeValue<F>) -> NodeValue<F> {
+#[inline]
+pub(crate) fn unary<F: Float>(op: UnaryOp, a: NodeValue<F>) -> NodeValue<F> {
     match (op, a) {
         (_, NodeValue::Error { kind, .. }) => propagated(kind),
         (UnaryOp::Negate, NodeValue::Real(x)) => NodeValue::Real(-x),
@@ -426,7 +431,8 @@ fn unary<F: Float>(op: UnaryOp, a: NodeValue<F>) -> NodeValue<F> {
 
 /// Returns the result of a binary operation. The error of the left operand
 /// has priority.
-fn binary<F: Float>(op: BinaryOp, a: NodeValue<F>, b: NodeValue<F>) -> NodeValue<F> {
+#[inline]
+pub(crate) fn binary<F: Float>(op: BinaryOp, a: NodeValue<F>, b: NodeValue<F>) -> NodeValue<F> {
     match (op, a, b) {
         (_, NodeValue::Error { kind, .. }, _) | (_, _, NodeValue::Error { kind, .. }) => {
             propagated(kind)
@@ -446,7 +452,8 @@ fn binary<F: Float>(op: BinaryOp, a: NodeValue<F>, b: NodeValue<F>) -> NodeValue
 }
 
 /// Returns the result of a comparison. `false` is less than `true`.
-fn compare<T: PartialOrd>(op: CmpOp, x: T, y: T) -> bool {
+#[inline]
+pub(crate) fn compare<T: PartialOrd>(op: CmpOp, x: T, y: T) -> bool {
     match op {
         CmpOp::Equals => x == y,
         CmpOp::LessThan(false) => x < y,
@@ -463,7 +470,11 @@ fn compare<T: PartialOrd>(op: CmpOp, x: T, y: T) -> bool {
 ///
 /// Returns the kind of the error that the exact evaluation gives for the
 /// operands.
-fn arithmetic<F: Float>(op: BinaryOp, x: F, y: F) -> Result<F, ErrorKind> {
+// The evaluation of a block calls this function with a constant operator
+// in a loop. With the function inline, the loop has only the code of that
+// operator.
+#[inline(always)]
+pub(crate) fn arithmetic<F: Float>(op: BinaryOp, x: F, y: F) -> Result<F, ErrorKind> {
     match op {
         BinaryOp::Add => Ok(x + y),
         BinaryOp::Sub => Ok(x - y),

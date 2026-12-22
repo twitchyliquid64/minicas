@@ -100,6 +100,35 @@ Measured for one forward and one backward evaluation of one sample of `s[...] * 
 
 Measured for one fit of an embedding plus a constant over 20000 samples (release build): 21 ms with `Gauge::Free` and 39 ms with `Gauge::MinimumNorm` for 3 variants, 28 ms and 69 ms for 100 variants, 132 ms and 1854 ms for 300 variants. The eigenvalue method for the redundant directions is dense, and it needs several passes over the matrix.
 
+### 7. Block evaluator (`BlockEvaluator`, crate-private)
+
+`Evaluator` reads the operator of each node again for each sample. `BatchTrace::collect`, `fit_constants` and `tune_thresholds` evaluate each sample of the batch, so they use `BlockEvaluator`, which evaluates each node for a block of 512 samples:
+
+- The operators of the program are the instructions. The evaluation of a block visits the nodes in reverse pre-order, reads the operator of a node one time, and computes the values of the block in a loop over slices. The compiler changes the loops of `+`, `-`, `*`, `/`, `min`, `max`, the comparisons and the selection of a piecewise function to vector instructions.
+- The loops call the functions of `Evaluator` for the result and the partial derivatives of an operator (`arithmetic`, `compare`, `unary_partial`, `binary_partials`), each with a constant operator. So the two evaluators have one definition of each operator.
+- A node has one of three buffers for a block: real values, boolean values, or a `NodeValue` for each sample. An operation on real values first computes all samples. If a result is not finite or has an error, it computes the block again with the function for one sample (`unary`, `binary`), which gives the kind of each error.
+- A node with no variable of the batch in its subexpressions is uniform: it has one result for all samples. The evaluator computes the uniform nodes one time for each pass over the batch. Each rational constant is uniform, so a table of constants in an embedding has no cost for a block.
+- The evaluator computes each node that is not uniform for each sample, also in a branch or an entry that a sample does not select. The results of the root, the margins and the derivatives are the results of `Evaluator`. A margin is `None` for a sample that does not reach its comparison; the evaluator finds those samples from the conditions and the selectors above the comparison.
+- The backward pass visits the nodes in pre-order and writes one column of derivatives for each node that has a rational constant in its subexpressions. The derivative with respect to a constant in a uniform node is the derivative with respect to that node times the derivative of the node, which `Program::propagate` computes one time for each pass. An embedding gives the derivative of a sample to its selected entry only, so the cost of a sample does not depend on the number of uniform entries.
+- A test compares the two evaluators for a list of expressions and for random expressions, with `f32` and `f64`.
+
+Measured with `cargo bench -p minicas-stats` for 10000 samples (release build, Apple silicon). The first time is for `Evaluator` and the second time is for `BlockEvaluator`:
+
+| Benchmark | Per sample | In blocks |
+| --- | --- | --- |
+| `trace/f64/polynomial` | 1.32 ms | 0.21 ms |
+| `trace/f64/rational` | 1.17 ms | 0.19 ms |
+| `trace/f64/piecewise` | 0.71 ms | 0.21 ms |
+| `trace/f64/guarded_division` | 0.89 ms | 0.24 ms |
+| `trace/f64/embedding` | 0.44 ms | 0.09 ms |
+| `fit/polynomial` | 43.3 ms | 9.0 ms |
+| `fit/embedding` | 13.6 ms | 3.3 ms |
+| `thresholds/piecewise` | 28.8 ms | 3.4 ms |
+
+The time of `thresholds/piecewise` also has the effect of an accumulator for the mean loss that does not compute the higher moments.
+
+One forward evaluation of the polynomial needs 3 ns for each sample, and one forward and one backward evaluation need 8 ns. The other time of a trace is the list of the derivatives of each sample, and the other time of a fit is the sums of `J^T J`.
+
 ## Crate layout and API impact
 
 - `minicas-core`: adds `Trace`, `Observation`, `NodeId`, `NodeIndex`, `Node::trace`. Additive, not a breaking change.
@@ -116,6 +145,7 @@ Measured for one fit of an embedding plus a constant over 20000 samples (release
 
 ## Not implemented
 
+- A machine-code compiler for a program. The block evaluator has no interpreter cost for each sample, and the output for each sample has the larger part of the time that remains.
 - Statistics from the float evaluator. `ExprStats::collect` evaluates each sample with rational numbers, and it allocates for each sample.
 - A loss function other than the squared error in `fit_constants`, `rank_blame`, `affine_corrections` and `residual_splits`. `Loss::AbsoluteError` changes the gradient statistics and the loss of `tune_thresholds` only.
 - One trace per sign choice of `±`. An expression with `±` has an error for each sample.

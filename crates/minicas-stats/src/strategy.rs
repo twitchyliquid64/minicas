@@ -1,6 +1,6 @@
 //! Changes to an expression that the statistics of a batch suggest.
 use crate::batch::Batch;
-use crate::eval::Evaluator;
+use crate::block::{BlockEvaluator, Pass};
 use crate::fit::fittable;
 use crate::float::Float;
 use crate::moments::Moments;
@@ -351,20 +351,45 @@ pub fn prune(expr: &Node, stats: &ExprStats) -> Result<Vec<Proposal>, StrategyEr
 /// and the number of samples that have a residual. The mean is infinite
 /// if no sample has a residual.
 fn mean_loss<F: Float>(
-    evaluator: &mut Evaluator<'_, F>,
+    evaluator: &mut BlockEvaluator<'_, F>,
     constants: &[F],
     loss: Loss,
 ) -> (f64, usize) {
-    let losses: Moments = (0..evaluator.sample_count())
+    let mut losses = Mean::default();
+    evaluator.run(constants, Pass::Forward, |block| {
         // A sample for which the expression has no real value has no
         // residual. The caller compares the count of residuals.
-        .filter_map(|row| evaluator.forward(row, constants)?.residual())
-        .map(|residual| loss.value(residual.to_f64()))
-        .collect();
+        (0..block.len())
+            .filter_map(|row| block.residual(row))
+            .for_each(|residual| losses.push(loss.value(residual.to_f64())));
+    });
     (
-        losses.mean().unwrap_or(f64::INFINITY),
-        losses.count() as usize,
+        if losses.count == 0 {
+            f64::INFINITY
+        } else {
+            losses.mean
+        },
+        losses.count,
     )
+}
+
+/// The count and the mean of a sequence of numbers. The mean is equal to
+/// the mean that [Moments] gives for the same sequence, so a comparison
+/// with [BatchTrace::mean_loss] is exact. This accumulator does not
+/// compute the other statistics of [Moments], so it is faster.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct Mean {
+    count: usize,
+    mean: f64,
+}
+
+impl Mean {
+    /// Adds the number to the sequence.
+    fn push(&mut self, x: f64) {
+        self.count += 1;
+        // The update of the mean in `Moments::merge` for one new number.
+        self.mean += (x - self.mean) / self.count as f64;
+    }
 }
 
 /// The largest number of thresholds that [tune_thresholds] tries for one
@@ -379,7 +404,7 @@ const THRESHOLD_CANDIDATES: usize = 32;
 /// its value with no shift. `base` is the mean loss and the number of
 /// residuals with no shift.
 fn best_shift<F: Float>(
-    evaluator: &mut Evaluator<'_, F>,
+    evaluator: &mut BlockEvaluator<'_, F>,
     mut constants: Vec<F>,
     constant: (usize, f64),
     loss: Loss,
@@ -412,7 +437,7 @@ fn constant_position(program: &Program, id: NodeId) -> Option<usize> {
 /// expression and the number of residuals.
 fn tune_threshold<F: Float>(
     trace: &BatchTrace<'_, F>,
-    evaluator: &mut Evaluator<'_, F>,
+    evaluator: &mut BlockEvaluator<'_, F>,
     loss: Loss,
     column: usize,
     base: (f64, usize),
@@ -466,7 +491,7 @@ fn tune_threshold<F: Float>(
             let position =
                 constant_position(&program, program.index().id_at(path.iter().chain([1]))?)?;
             best_shift(
-                &mut program.evaluator::<F>(trace.batch()),
+                &mut BlockEvaluator::<F>::new(&program, trace.batch()),
                 program.constants(&with_sum).ok()?,
                 // The new constant is zero.
                 (position, 0.0),
@@ -538,7 +563,7 @@ pub fn tune_thresholds<F: Float>(
         trace.mean_loss(loss).unwrap_or(f64::INFINITY),
         trace.residual_count(),
     );
-    let mut evaluator = program.evaluator::<F>(trace.batch());
+    let mut evaluator = BlockEvaluator::<F>::new(program, trace.batch());
     let mut proposals: Vec<Proposal> = trace
         .comparisons()
         .iter()
@@ -941,5 +966,23 @@ pub fn resample_weights<F: Float>(trace: &BatchTrace<'_, F>, boundary_weight: f6
         raw.iter().map(|w| w * scale).collect()
     } else {
         vec![1.0; raw.len()]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mean_is_equal_to_the_mean_of_the_moments() {
+        let values = [0.1, 0.7, -3.25, 1e-9, 12.5, 0.3, 0.3, 1e6];
+        let mut mean = Mean::default();
+        let mut moments = Moments::default();
+        values.iter().for_each(|x| {
+            mean.push(*x);
+            moments.push(*x);
+            assert_eq!(Some(mean.mean), moments.mean());
+            assert_eq!(mean.count as u64, moments.count());
+        });
     }
 }

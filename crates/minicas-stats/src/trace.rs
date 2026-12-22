@@ -1,5 +1,6 @@
 //! The float evaluation of an expression for each sample of a batch.
 use crate::batch::Batch;
+use crate::block::{BlockEvaluator, Pass};
 use crate::float::Float;
 use crate::moments::Moments;
 use crate::program::{Op, Program};
@@ -135,35 +136,42 @@ impl<'a, F: Float> BatchTrace<'a, F> {
             .map(|(id, _)| id)
             .collect();
         let sample_count = batch.sample_count();
+        let width = comparisons.len();
         let mut samples = Vec::with_capacity(sample_count);
-        let mut margins = Vec::with_capacity(sample_count * comparisons.len());
+        let mut margins = vec![None; sample_count * width];
         let mut derivatives = Vec::new();
         {
             let floats: Vec<F> = constants.iter().map(|c| F::from_f64(*c)).collect();
-            let mut evaluator = program.evaluator::<F>(batch);
-            // The loop writes the results of each sample to three buffers.
-            for row in 0..sample_count {
-                let forward = evaluator
-                    .forward(row, &floats)
-                    .expect("the evaluator has the row and the constants of the program");
-                margins.extend(comparisons.iter().map(|id| forward.margin(*id)));
-                let root = forward.root().real();
-                let backward = forward.backward();
-                // A sample reaches few of the entries of an embedding, so
-                // only the reached constants can have a derivative.
-                derivatives.extend(backward.reached().filter_map(|id| {
-                    let Op::Const(position) = program.op(id) else {
-                        return None;
-                    };
-                    let derivative = backward.sensitivity(id)?;
-                    (derivative != F::ZERO).then_some((position, derivative))
+            // The buffer for the margins of one comparison for one block.
+            let mut column = Vec::new();
+            BlockEvaluator::<F>::new(&program, batch).run(&floats, Pass::Backward, |block| {
+                let first = samples.len();
+                for (position, comparison) in comparisons.iter().enumerate() {
+                    block.margins(*comparison, &mut column);
+                    margins[first * width + position..]
+                        .iter_mut()
+                        .step_by(width)
+                        .zip(&column)
+                        .for_each(|(out, margin)| *out = *margin);
+                }
+                samples.extend((0..block.len()).map(|row| {
+                    // A sample for which the root has no real value has
+                    // no derivatives.
+                    block.derivatives(row, &mut derivatives);
+                    Sample {
+                        root: block.root(row),
+                        residual: block.residual(row),
+                        derivatives_end: derivatives.len(),
+                    }
                 }));
-                samples.push(Sample {
-                    root,
-                    residual: backward.residual(),
-                    derivatives_end: derivatives.len(),
-                });
-            }
+                // The first block gives an estimate of the number of
+                // derivatives of the batch. One allocation of that size
+                // is faster than the growth of the buffer in steps.
+                if first == 0 {
+                    let blocks = sample_count.div_ceil(block.len().max(1));
+                    derivatives.reserve(derivatives.len() * (blocks - 1));
+                }
+            });
         }
         Self {
             expr,
