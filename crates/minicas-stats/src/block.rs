@@ -239,9 +239,16 @@ struct Plan {
     /// The nodes that need a buffer for their results, in pre-order: the
     /// nodes that are not uniform and that are not a column of the batch.
     computed: Vec<NodeId>,
+    /// For each node, true if the node is uniform or the evaluation of a
+    /// block computes its results.
+    evaluated: Vec<bool>,
     /// For each node, true if the backward pass computes the derivative
     /// of the root with respect to the node.
     wants: Vec<bool>,
+    /// For each node, true if the backward pass writes the derivative of
+    /// the root with respect to the node for each sample, because a
+    /// caller requested the node or a node below it.
+    columns: Vec<bool>,
     /// The uniform nodes that give derivatives to their constants. They
     /// have no uniform parent.
     seeds: Vec<NodeId>,
@@ -254,11 +261,14 @@ struct Plan {
 
 impl Plan {
     /// Returns the plan of the program for the inputs and the selectors of
-    /// a batch.
+    /// a batch. The backward pass computes the derivative of the root with
+    /// respect to each node in `requested`, if the node can have one. It
+    /// also computes the derivatives that the constants need.
     fn new<F>(
         program: &Program,
         inputs: &[Input<F>],
         selectors: &[Result<Vec<u32>, ErrorKind>],
+        requested: &[NodeId],
     ) -> Self {
         let index = program.index();
         let ids: Vec<NodeId> = index.ids().collect();
@@ -336,16 +346,33 @@ impl Plan {
         // An embedding does not write the derivative of a uniform entry
         // for each sample. A sample reads the derivative of its selected
         // entry from the embedding.
-        let wants: Vec<bool> = ids
+        let for_constants: Vec<bool> = ids
             .iter()
             .map(|id| {
                 let in_embedding = index.parent(*id).is_some_and(is_embed);
                 has_derivative(*id) && !direct(*id) && !(uniform[id.index()] && in_embedding)
             })
             .collect();
+        // A requested node gets its derivative from its parent, so each
+        // node above it also needs a derivative. A node with a uniform
+        // parent gets no derivative for each sample: the backward pass
+        // does not visit the operands of a uniform node.
+        let in_uniform = |id: NodeId| index.parent(id).is_some_and(|p| uniform[p.index()]);
+        let mut on_request = vec![false; count];
+        for id in requested {
+            std::iter::successors(Some(*id), |id| index.parent(*id))
+                .filter(|id| live[id.index()] && differentiable[id.index()] && !in_uniform(*id))
+                .for_each(|id| on_request[id.index()] = true);
+        }
+        let wants: Vec<bool> = for_constants
+            .iter()
+            .zip(&on_request)
+            .map(|(a, b)| *a || *b)
+            .collect();
+        let evaluated = live.iter().zip(&uniform).map(|(a, b)| *a || *b).collect();
         let emitters = ids
             .iter()
-            .filter(|id| wants[id.index()])
+            .filter(|id| for_constants[id.index()])
             .filter_map(|id| match program.op(*id) {
                 _ if uniform[id.index()] => Some(Emitter::Uniform(*id)),
                 Op::Embed(selector) => Some(Emitter::Embed(*id, selector)),
@@ -361,7 +388,9 @@ impl Plan {
             uniform,
             uniform_ids,
             computed,
+            evaluated,
             wants,
+            columns: on_request,
             seeds,
             constants,
             emitters,
@@ -426,6 +455,18 @@ impl<'a, F: Float> BlockEvaluator<'a, F> {
     /// one time. See [Program::evaluator] for the result of a variable or
     /// a selector that the batch does not have.
     pub(crate) fn new(program: &'a Program, batch: &Batch) -> Self {
+        Self::with_sensitivities(program, batch, &[])
+    }
+
+    /// Returns an evaluator of the program for the samples of the batch.
+    /// See [BlockEvaluator::new]. A backward pass also computes the
+    /// derivative of the root with respect to each node in `nodes`, which
+    /// [Block::sensitivities] returns.
+    pub(crate) fn with_sensitivities(
+        program: &'a Program,
+        batch: &Batch,
+        nodes: &[NodeId],
+    ) -> Self {
         let convert =
             |column: &[f64]| -> Vec<F> { column.iter().map(|x| F::from_f64(*x)).collect() };
         let inputs: Vec<Input<F>> = program
@@ -450,7 +491,7 @@ impl<'a, F: Float> BlockEvaluator<'a, F> {
                 _ => Err(ErrorKind::UnknownIdent),
             })
             .collect();
-        let plan = Plan::new(program, &inputs, &selectors);
+        let plan = Plan::new(program, &inputs, &selectors, nodes);
         let count = program.index().node_count();
         Self {
             program,
@@ -508,6 +549,7 @@ impl<'a, F: Float> BlockEvaluator<'a, F> {
                     rows,
                     root,
                     sources,
+                    pass,
                 });
             });
     }
@@ -1273,6 +1315,7 @@ pub(crate) struct Block<'e, F> {
     /// The sources of the derivatives, in pre-order. Empty for a pass
     /// that is not [Pass::Backward].
     sources: Vec<Source<'e, F>>,
+    pass: Pass,
 }
 
 /// An [Emitter] with its data for one block.
@@ -1302,6 +1345,45 @@ impl<F: Float> Block<'_, F> {
     /// Returns the number of samples of the block.
     pub(crate) fn len(&self) -> usize {
         self.rows.len()
+    }
+
+    /// Returns the position in the batch of the first sample of the
+    /// block.
+    pub(crate) fn first_sample(&self) -> usize {
+        self.rows.start
+    }
+
+    /// Returns the value of the node for the sample at `row`. Returns
+    /// `None` if the node has no real value, or if the evaluation does not
+    /// compute the node: an embedding above it has no column for its
+    /// selector.
+    ///
+    /// For a sample that does not reach the node, the result is the value
+    /// of the subexpression for the sample or `None`.
+    pub(crate) fn real(&self, id: NodeId, row: usize) -> Option<F> {
+        let evaluator = self.evaluator;
+        evaluator.plan.evaluated[id.index()]
+            .then(|| evaluator.values(self.rows.clone()).view(id).get(row).real())
+            .flatten()
+    }
+
+    /// Returns the derivative of the root with respect to the node for
+    /// each sample of the block. The derivative is zero for a sample for
+    /// which the node has no effect on the root. The item of a sample for
+    /// which the root has no real value has no meaning. Returns `None` if the
+    /// pass is not [Pass::Backward], or if the backward pass does not
+    /// write the derivative for each sample:
+    ///
+    /// - the node, and each node below it, was not given to
+    ///   [BlockEvaluator::with_sensitivities],
+    /// - the node changes the root only through a condition,
+    /// - the parent of the node is uniform. The derivative with respect
+    ///   to the node is then the derivative with respect to the uniform
+    ///   node that has no uniform parent, times one number for the batch.
+    pub(crate) fn sensitivities(&self, id: NodeId) -> Option<&[F]> {
+        let evaluator = self.evaluator;
+        (self.pass == Pass::Backward && evaluator.plan.columns[id.index()])
+            .then(|| evaluator.sensitivities[id.index()].as_slice())
     }
 
     /// Returns the value of the root for the sample at `row`, or `None`
@@ -1666,6 +1748,89 @@ mod tests {
             let expr = random.expr(1 + i % 3);
             assert_agrees::<f64>(&expr, &batch);
             assert_agrees::<f32>(&expr, &batch);
+        });
+    }
+
+    /// Asserts that the two evaluators give the same value and the same
+    /// derivative of the root for each node, if each node is requested.
+    fn assert_nodes_agree(expr: &str, batch: &Batch) {
+        let n: Node = expr.parse().unwrap_or_else(|e| panic!("{expr}: {e:?}"));
+        let program = Program::new(&n);
+        let constants: Vec<f64> = program.constants(&n).unwrap();
+        let ids: Vec<NodeId> = program.index().ids().collect();
+        let names: Vec<&str> = batch.names().collect();
+        // For each sample, the value and the derivative of each node.
+        type Row = Vec<(NodeValue<f64>, Option<f64>)>;
+        let mut evaluator = program.evaluator::<f64>(batch);
+        let expected: Vec<Row> = (0..batch.sample_count())
+            .map(|row| {
+                let backward = evaluator.forward(row, &constants).unwrap().backward();
+                let values = backward.values().iter().copied();
+                values
+                    .zip(backward.sensitivities().iter().copied())
+                    .collect()
+            })
+            .collect();
+        BlockEvaluator::<f64>::with_sensitivities(&program, batch, &ids).run(
+            &constants,
+            Pass::Backward,
+            |block| {
+                ids.iter().for_each(|id| {
+                    let column = block.sensitivities(*id);
+                    // A node with a uniform parent has no column.
+                    let in_uniform = program.index().parent(*id).is_some_and(|parent| {
+                        let parent = program.index().node(&n, parent).unwrap();
+                        !parent.variables().any(|v| names.contains(&v.ident()))
+                    });
+                    if in_uniform {
+                        assert_eq!(column, None, "{expr}, {id:?}");
+                        return;
+                    }
+                    (0..block.len()).for_each(|row| {
+                        let sample = block.first_sample() + row;
+                        let (value, sensitivity) = expected[sample][id.index()];
+                        if let NodeValue::Real(value) = value {
+                            assert_eq!(block.real(*id, row), Some(value), "{expr}, {id:?}");
+                        }
+                        if block.root(row).is_none() {
+                            return;
+                        }
+                        let (x, y) = (
+                            sensitivity.unwrap_or(0.0),
+                            column.map_or(0.0, |column| column[row]),
+                        );
+                        assert!(
+                            (x - y).abs() <= 8.0 * f64::EPSILON * x.abs(),
+                            "{expr}, sample {sample}, {id:?}: derivative {x} and {y}"
+                        );
+                    });
+                });
+            },
+        );
+    }
+
+    #[test]
+    fn requested_sensitivities_agree_with_the_evaluation_of_each_sample() {
+        let batch = batch();
+        EXPRESSIONS
+            .iter()
+            .for_each(|expr| assert_nodes_agree(expr, &batch));
+        let mut random = Random(13);
+        (0..300).for_each(|i| assert_nodes_agree(&random.expr(1 + i % 3), &batch));
+    }
+
+    #[test]
+    fn sensitivities_need_a_backward_pass() {
+        let n: Node = "2 * x".parse().unwrap();
+        let batch = Batch::new([("x", vec![1.0, 2.0])]).unwrap();
+        let program = Program::new(&n);
+        let x = program.index().id_at([1]).unwrap();
+        let mut evaluator = BlockEvaluator::<f64>::with_sensitivities(&program, &batch, &[x]);
+        evaluator.run(&[2.0], Pass::Forward, |block| {
+            assert_eq!(block.sensitivities(x), None);
+        });
+        evaluator.run(&[2.0], Pass::Backward, |block| {
+            assert_eq!(block.sensitivities(x), Some([2.0, 2.0].as_slice()));
         });
     }
 

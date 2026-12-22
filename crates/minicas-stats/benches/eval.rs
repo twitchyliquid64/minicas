@@ -1,6 +1,6 @@
 //! Benchmarks of the float evaluation of a batch: the collection of a
-//! [BatchTrace] and of an [ExprStats], the fit of the constants and the
-//! search for thresholds.
+//! [BatchTrace] and of an [ExprStats], the search for a dependence, the
+//! fit of the constants and the search for thresholds.
 //!
 //! Run all benchmarks with `cargo bench -p minicas-stats`. Give a filter to
 //! run a part of them, for example `cargo bench -p minicas-stats -- trace`.
@@ -19,7 +19,8 @@ use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_m
 use minicas_core::EnumTy;
 use minicas_core::ast::Node;
 use minicas_stats::{
-    Batch, BatchTrace, ExprStats, FitOptions, Loss, fit_constants, tune_thresholds,
+    Batch, BatchTrace, DependenceOptions, ExprStats, FitOptions, Loss, dependences, fit_constants,
+    tune_thresholds,
 };
 use std::hint::black_box;
 
@@ -175,6 +176,24 @@ fn stats(c: &mut Criterion) {
     group.finish();
 }
 
+/// Measures [dependences] with the default options: one backward
+/// evaluation of 1024 samples, and the sums for each pair of a
+/// subexpression and a column of the batch.
+fn dependence(c: &mut Criterion) {
+    let mut group = c.benchmark_group("dependences");
+    let options = DependenceOptions::default();
+    for case in cases() {
+        group.bench_function(case.name, |b| {
+            b.iter(|| {
+                dependences(black_box(&case.expr), &case.batch, &options)
+                    .expect("the batch has targets")
+                    .len()
+            });
+        });
+    }
+    group.finish();
+}
+
 /// Measures [fit_constants] with a trace that exists: some forward and
 /// backward evaluations of the batch with different constants.
 fn fit(c: &mut Criterion) {
@@ -206,5 +225,5 @@ fn thresholds(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, trace, stats, fit, thresholds);
+criterion_group!(benches, trace, stats, dependence, fit, thresholds);
 criterion_main!(benches);

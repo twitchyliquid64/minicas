@@ -1,0 +1,292 @@
+//! Tests of the search for a dependence on a different variable or
+//! subexpression.
+
+use minicas_core::EnumTy;
+use minicas_core::ast::{Node, NodeId};
+use minicas_stats::{
+    Batch, Dependence, DependenceError, DependenceForm, DependenceOptions, ExprStats, Loss,
+    Regressor, Regressors, Targets, dependences,
+};
+
+fn parse(text: &str) -> Node {
+    text.parse().unwrap()
+}
+
+/// Returns `count` numbers in the range from `low` to `high`. Two
+/// different seeds give two sequences with no relation.
+fn column(seed: u64, count: usize, low: f64, high: f64) -> Vec<f64> {
+    // The constants of the linear congruential generator of Knuth.
+    let step = |state: &u64| {
+        Some(
+            state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407),
+        )
+    };
+    std::iter::successors(step(&seed), step)
+        .take(count)
+        .map(|state| low + (high - low) * (state >> 40) as f64 / (1u64 << 24) as f64)
+        .collect()
+}
+
+/// Returns a batch with the columns `x`, `y` and `z`, and the targets that
+/// the function gives for each sample.
+fn batch(count: usize, target: impl Fn(f64, f64, f64) -> f64) -> Batch {
+    let (x, y, z) = (
+        column(1, count, -2.0, 2.0),
+        column(2, count, -1.0, 3.0),
+        column(3, count, 0.5, 4.0),
+    );
+    let targets = x
+        .iter()
+        .zip(&y)
+        .zip(&z)
+        .map(|((x, y), z)| target(*x, *y, *z))
+        .collect();
+    Batch::new([("x", x), ("y", y), ("z", z)])
+        .unwrap()
+        .with_targets(targets)
+        .unwrap()
+}
+
+fn id(n: &Node, path: &[usize]) -> NodeId {
+    ExprStats::collect(n, &Batch::new([("x", vec![])]).unwrap(), Loss::SquaredError)
+        .index()
+        .id_at(path.iter().copied())
+        .unwrap()
+}
+
+fn mean_loss(n: &Node, batch: &Batch) -> f64 {
+    ExprStats::collect(n, batch, Loss::SquaredError)
+        .mean_loss()
+        .unwrap()
+}
+
+fn variable(name: &str) -> Regressor {
+    Regressor::Variable(name.to_string())
+}
+
+fn find(n: &Node, batch: &Batch) -> Vec<Dependence> {
+    dependences(n, batch, &DependenceOptions::default()).unwrap()
+}
+
+#[test]
+fn a_different_variable_replaces_an_operand() {
+    let n = parse("x * z + 1");
+    let batch = batch(200, |_, y, z| y * z + 1.0);
+    let found = find(&n, &batch);
+    let best = &found[0];
+    assert_eq!(
+        (best.id, &best.regressor, best.form),
+        (id(&n, &[0, 0]), &variable("y"), DependenceForm::Replace)
+    );
+    // The root is a linear function of the operand, so the prediction is
+    // exact.
+    let before = mean_loss(&n, &batch);
+    assert!((best.predicted_gain - before).abs() < 1e-9 * before);
+    let after = mean_loss(&best.proposal.apply(&n).unwrap(), &batch);
+    assert!(after < 1e-18 * before, "{after}");
+    assert_eq!(best.proposal.gain(), Some(best.predicted_gain));
+}
+
+#[test]
+fn a_constant_gets_a_dependence_on_a_variable() {
+    let n = parse("3 * x");
+    let batch = batch(200, |x, y, _| (3.0 + 2.0 * y) * x);
+    let found = find(&n, &batch);
+    let best = &found[0];
+    assert_eq!(
+        (best.id, &best.regressor, best.form),
+        (id(&n, &[0]), &variable("y"), DependenceForm::Add)
+    );
+    let after = mean_loss(&best.proposal.apply(&n).unwrap(), &batch);
+    assert!(after < 1e-18, "{after}");
+}
+
+#[test]
+fn a_column_of_variants_gives_an_embedding() {
+    let n = parse("2 * x + 1");
+    let ty = EnumTy::new(["A", "B", "C"]).unwrap();
+    let offsets = [1.0, 5.0, -2.0];
+    let x = column(1, 90, -2.0, 2.0);
+    let targets = x
+        .iter()
+        .enumerate()
+        .map(|(i, x)| 2.0 * x + offsets[i % 3])
+        .collect();
+    let batch = Batch::new([("x", x)])
+        .unwrap()
+        .with_categories(
+            "s",
+            ty.clone(),
+            (0..90).map(|i| ty.variant_at(i % 3).unwrap()),
+        )
+        .unwrap()
+        .with_targets(targets)
+        .unwrap();
+    let found = find(&n, &batch);
+    let best = &found[0];
+    assert_eq!(
+        (&best.regressor, best.form),
+        (
+            &Regressor::Categories("s".to_string()),
+            DependenceForm::Entries
+        )
+    );
+    // The baseline is the best offset, which removes only the mean of the
+    // offsets.
+    assert!(best.baseline_gain > 0.0 && best.baseline_gain < best.predicted_gain);
+    let after = mean_loss(&best.proposal.apply(&n).unwrap(), &batch);
+    assert!(after < 1e-18, "{after}");
+}
+
+#[test]
+fn a_constant_becomes_an_embedding() {
+    let n = parse("3 * x");
+    let ty = EnumTy::new(["A", "B"]).unwrap();
+    let x = column(1, 60, 0.5, 2.0);
+    let targets = x
+        .iter()
+        .enumerate()
+        .map(|(i, x)| [2.0, 7.0][i % 2] * x)
+        .collect();
+    let batch = Batch::new([("x", x)])
+        .unwrap()
+        .with_categories(
+            "s",
+            ty.clone(),
+            (0..60).map(|i| ty.variant_at(i % 2).unwrap()),
+        )
+        .unwrap()
+        .with_targets(targets)
+        .unwrap();
+    let options = DependenceOptions {
+        targets: Targets::Only(vec![id(&n, &[0])]),
+        ..DependenceOptions::default()
+    };
+    let found = dependences(&n, &batch, &options).unwrap();
+    let after = found[0].proposal.apply(&n).unwrap();
+    assert!(matches!(after.get([0]), Some(Node::Embed(_))), "{after}");
+    assert!(mean_loss(&after, &batch) < 1e-18);
+}
+
+#[test]
+fn a_subexpression_is_a_regressor() {
+    // The target is 2 * pow(x, 2).
+    let n = parse("pow(x, 2) + y");
+    let batch = batch(200, |x, _, _| 2.0 * x * x);
+    let square = id(&n, &[0]);
+    let options = DependenceOptions {
+        regressors: Regressors::Only(vec![Regressor::Subexpression(square)]),
+        ..DependenceOptions::default()
+    };
+    let found = dependences(&n, &batch, &options).unwrap();
+    let best = found
+        .iter()
+        .find(|d| (d.id, d.form) == (id(&n, &[1]), DependenceForm::Replace))
+        .unwrap();
+    assert!(mean_loss(&best.proposal.apply(&n).unwrap(), &batch) < 1e-18);
+    // The regressor gets no score for the subexpression that it is.
+    assert!(found.iter().all(|d| d.id != square));
+}
+
+#[test]
+fn a_fit_with_no_error_has_no_dependence() {
+    let n = parse("x * z + 1");
+    assert_eq!(find(&n, &batch(100, |x, _, z| x * z + 1.0)), vec![]);
+}
+
+#[test]
+fn a_regressor_with_no_relation_has_a_small_advantage() {
+    // The error needs `y`. `z` has no relation to it.
+    let n = parse("2 * x");
+    let found = find(&n, &batch(1000, |x, y, _| 2.0 * x + y));
+    let advantage = |name: &str| {
+        found
+            .iter()
+            .filter(|d| d.regressor == variable(name))
+            .map(Dependence::advantage)
+            .fold(0.0, f64::max)
+    };
+    assert!(advantage("z") < 0.02 * advantage("y"));
+}
+
+#[test]
+fn an_added_term_gets_one_score_for_equal_effects() {
+    // A term that is added to `3 * x`, to `x` or to `1` has the effect of
+    // a term that is added to the root.
+    let n = parse("3 * x + 1");
+    let found = find(&n, &batch(100, |x, y, _| 3.0 * x + 1.0 + y));
+    let added: Vec<NodeId> = found
+        .iter()
+        .filter(|d| d.form == DependenceForm::Add && d.regressor == variable("y"))
+        .map(|d| d.id)
+        .collect();
+    assert_eq!(added, vec![id(&n, &[]), id(&n, &[0, 0])]);
+}
+
+#[test]
+fn the_score_uses_a_limited_number_of_samples() {
+    let n = parse("x * z");
+    let batch = batch(5000, |_, y, z| y * z);
+    let options = DependenceOptions {
+        max_samples: 100,
+        ..DependenceOptions::default()
+    };
+    let found = dependences(&n, &batch, &options).unwrap();
+    assert_eq!(found[0].samples, 100);
+    assert_eq!(found[0].regressor, variable("y"));
+}
+
+#[test]
+fn a_condition_gets_no_score() {
+    let n = parse("{x if z < 2; otherwise 0}");
+    let found = find(&n, &batch(200, |x, y, _| x + y));
+    assert!(!found.is_empty());
+    let in_condition = [parse("z"), parse("2"), parse("z < 2")];
+    found.iter().for_each(|d| {
+        let target = n.get(d.proposal.path.iter()).unwrap();
+        assert!(!in_condition.contains(target), "{target}");
+    });
+}
+
+#[test]
+fn invalid_options_are_errors() {
+    let n = parse("2 * x");
+    let with_targets = batch(10, |x, _, _| x);
+    let run = |batch: &Batch, options: DependenceOptions| dependences(&n, batch, &options);
+    let no_targets = Batch::new([("x", vec![1.0])]).unwrap();
+    assert_eq!(
+        run(&no_targets, DependenceOptions::default()),
+        Err(DependenceError::NoTargets)
+    );
+    let only = |regressor| DependenceOptions {
+        regressors: Regressors::Only(vec![regressor]),
+        ..DependenceOptions::default()
+    };
+    assert_eq!(
+        run(&with_targets, only(variable("w"))),
+        Err(DependenceError::NoColumn {
+            name: "w".to_string()
+        })
+    );
+    assert_eq!(
+        run(&with_targets, only(Regressor::Categories("x".to_string()))),
+        Err(DependenceError::NoCategories {
+            name: "x".to_string()
+        })
+    );
+    let missing = id(&parse("x + y + z"), &[1]);
+    assert_eq!(
+        run(&with_targets, only(Regressor::Subexpression(missing))),
+        Err(DependenceError::NoNode(missing))
+    );
+    let targets = DependenceOptions {
+        targets: Targets::Only(vec![missing]),
+        ..DependenceOptions::default()
+    };
+    assert_eq!(
+        run(&with_targets, targets),
+        Err(DependenceError::NoNode(missing))
+    );
+}

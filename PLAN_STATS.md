@@ -74,11 +74,19 @@ Based on the distributions:
 - F. Numerical health (`health`, `select_form`). Warnings for cancellation, rounding error and errors at their origin. `FormScore::of` gives the score of a form from its statistics. `select_form` chooses the best of several equivalent forms; the caller produces the forms, for example with `minicas-crs`.
 - G. Reparameterisation (`log_space_candidates`, `Parameters::with_log_scale`). A positive, fittable scale constant whose other operand is positive and covers a factor of 100 is fitted in log space.
 - H. Resampling (`resample_weights`, `Batch::resample`). Weight the next batch toward samples with a large residual or a small margin. The residuals and the margins come from the `BatchTrace`. The draw is systematic and uses no random numbers.
+- I. Dependence on a different quantity (`dependences`). For a target subexpression with the value `v` and the sensitivity `s`, and a regressor `u`, the function solves by least squares for the change `d` that makes `s * d` nearest to the residual:
+  - `DependenceForm::Add`: `v` becomes `v + (a + b * u)`. For a constant, this is a constant that depends on `u`.
+  - `DependenceForm::Replace`: `v` becomes `a + b * u`.
+  - `DependenceForm::Entries`: `u` is a column of variants, and `v` gets one offset for each variant (an embedding).
+  - A `Regressor` is a column of the batch (real values or variants) or a subexpression. The default is each column of the batch.
+  - The gain is a prediction to first order, and the dependence is linear in `u`. The caller applies the proposal, fits the constants and measures the loss.
+  - The choice of the pairs has the larger effect on the cost and on the quality. `Targets::Distinct` gives no score to a target for which an added term has the same effect as for its parent (an operand of a sum, a difference or a negation, and the other operand of a product or a quotient with a subexpression that has no variable). A regressor that is the target gets no score. Each result has a `baseline_gain`: the gain of the same number of new constants with no regressor (an offset for `Add` and `Entries`, an offset and a scale of `v` for `Replace`). A result must have a gain above its baseline. `max_samples` (default 1024) limits the samples; the function uses samples at equal distances.
+  - `BlockEvaluator::with_sensitivities` gives the column of derivatives of each requested node. One backward evaluation gives the sums for all pairs.
 
 The strategies return proposals (`Proposal { path, replacement, kind }`). The caller applies a proposal with `Proposal::apply` and collects new statistics.
 
 - A proposal names its subexpression by the path only. A path stays valid when a different subexpression is replaced. A `NodeId` does not.
-- `ProposalKind` holds the effect on the loss: `AffineCorrection { predicted_gain }` (squared error, to first order), `Threshold { gain }` (measured, for the given loss function), and three kinds that keep the value of the expression for each sample. `Proposal::gain` returns the gain or `None`.
+- `ProposalKind` holds the effect on the loss: `AffineCorrection { predicted_gain }` (squared error, to first order), `Dependence { predicted_gain }` (squared error, to first order), `Threshold { gain }` (measured, for the given loss function), and three kinds that keep the value of the expression for each sample. `Proposal::gain` returns the gain or `None`.
 
 ### 6. Float evaluator (`Program`, `Evaluator`, `Float`)
 
@@ -152,6 +160,7 @@ One forward evaluation of the polynomial needs 3 ns for each sample, and one for
 - A loss function other than the squared error in `fit_constants`, `rank_blame`, `affine_corrections` and `residual_splits`. `Loss::AbsoluteError` changes the gradient statistics and the loss of `tune_thresholds` only.
 - One trace per sign choice of `±`. An expression with `±` has an error for each sample.
 - Boolean variables in a batch.
+- For `dependences`: a choice of the targets from the gradient statistics, regressors that are not in the batch or in the expression (a product of two columns, a power of a column), a dependence that is not linear in the regressor (a binned mean of the residual against the regressor shows its shape), and a measured gain after a fit of the constants.
 - A sparse solution of the linear system of the Levenberg-Marquardt method. The entries of one embedding do not interact, but the solution treats the matrix as dense. The search for the redundant directions also treats the matrix as dense.
 - A move along a direction that is almost redundant. `redundant_directions` reports such a direction if the tolerance is larger, with its curvature.
 - A warning for a redundant direction in `health`. `health` reads `ExprStats`, which has no cross terms between the parameters.

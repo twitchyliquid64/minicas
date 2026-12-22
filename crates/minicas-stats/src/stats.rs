@@ -152,7 +152,7 @@ pub struct AffineFit {
 /// The sums for the affine fit of a node. `s` is the sensitivity, `r` is
 /// the residual and `v` is the value.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
-struct AffineSums {
+pub(crate) struct AffineSums {
     ss: f64,
     ssv: f64,
     ssvv: f64,
@@ -161,7 +161,8 @@ struct AffineSums {
 }
 
 impl AffineSums {
-    fn push(&mut self, s: f64, r: f64, v: f64) {
+    /// Adds one sample.
+    pub(crate) fn push(&mut self, s: f64, r: f64, v: f64) {
         self.ss += s * s;
         self.ssv += s * s * v;
         self.ssvv += s * s * v * v;
@@ -179,8 +180,15 @@ impl AffineSums {
         }
     }
 
+    /// Returns the decrease of the sum of the squares of the residuals
+    /// from the best offset with no scale, or `None` if no sample has a
+    /// sensitivity.
+    pub(crate) fn offset_gain(&self) -> Option<f64> {
+        (self.ss > 0.0).then(|| self.sr * self.sr / self.ss)
+    }
+
     /// Solves the least squares problem `r = s * (offset + scale * v)`.
-    fn fit(&self) -> Option<AffineFit> {
+    pub(crate) fn fit(&self) -> Option<AffineFit> {
         if self.ss <= 0.0 {
             return None;
         }

@@ -46,6 +46,13 @@ pub enum ProposalKind {
         /// given to [tune_thresholds].
         gain: f64,
     },
+    /// A dependence of a subexpression on a different variable or
+    /// subexpression. See [dependences](crate::dependences).
+    Dependence {
+        /// The predicted decrease of the mean squared-error loss. The
+        /// prediction is to first order.
+        predicted_gain: f64,
+    },
 }
 
 /// A change to one subexpression. A function of this module returns
@@ -105,7 +112,8 @@ impl Proposal {
     /// ```
     pub fn gain(&self) -> Option<f64> {
         match self.kind {
-            ProposalKind::AffineCorrection { predicted_gain } => Some(predicted_gain),
+            ProposalKind::AffineCorrection { predicted_gain }
+            | ProposalKind::Dependence { predicted_gain } => Some(predicted_gain),
             ProposalKind::Threshold { gain } => Some(gain),
             ProposalKind::ConstantValue
             | ProposalKind::UnreachedBranch
@@ -131,7 +139,7 @@ fn check(expr: &Node, stats: &ExprStats) -> Result<(), StrategyError> {
 
 /// Returns a constant with the exact value of the float, or `None` if the
 /// float is not finite.
-fn constant(x: f64) -> Option<Node> {
+pub(crate) fn constant(x: f64) -> Option<Node> {
     TyValue::try_from(x).ok().map(Node::constant)
 }
 

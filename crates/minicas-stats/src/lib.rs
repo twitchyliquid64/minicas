@@ -48,6 +48,10 @@
 //! exact value by the rounding error. [ExprStats::collect] evaluates with
 //! `f64`.
 //!
+//! [dependences] evaluates a limited number of samples of the batch, and
+//! finds the subexpressions that fit the targets better if they depend on
+//! a different variable or subexpression.
+//!
 //! [fit_constants], [tune_thresholds], [resample_weights] and
 //! [redundant_directions] each read a [BatchTrace]:
 //! one evaluation of the batch with floats, which the functions share.
@@ -112,6 +116,11 @@ pub use fit::{
 };
 mod redundancy;
 pub use redundancy::{RedundancyOptions, RedundantDirection, redundant_directions};
+mod dependence;
+pub use dependence::{
+    Dependence, DependenceError, DependenceForm, DependenceOptions, Regressor, Regressors, Targets,
+    dependences,
+};
 mod strategy;
 pub use strategy::{
     Blame, ConstantForm, FormScore, HealthLimits, Proposal, ProposalKind, PruneOptions,

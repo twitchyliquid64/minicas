@@ -350,7 +350,7 @@ impl Batch {
 
     /// Returns the batch with the samples at the given rows, in that
     /// order. A row can occur more than one time.
-    fn select(&self, rows: &[usize]) -> Self {
+    pub(crate) fn select(&self, rows: &[usize]) -> Self {
         let pick = |xs: &[f64]| rows.iter().map(|row| xs[*row]).collect::<Vec<_>>();
         Self {
             columns: self
