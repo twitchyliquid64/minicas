@@ -5,7 +5,7 @@ use minicas_core::EnumTy;
 use minicas_core::ast::{Node, NodeId};
 use minicas_stats::{
     Batch, Dependence, DependenceError, DependenceForm, DependenceOptions, ExprStats, Loss,
-    Regressor, Regressors, Targets, dependences,
+    Program, Regressor, Regressors, Targets, dependences,
 };
 
 fn parse(text: &str) -> Node {
@@ -289,4 +289,119 @@ fn invalid_options_are_errors() {
         run(&with_targets, targets),
         Err(DependenceError::NoNode(missing))
     );
+}
+
+/// Returns the options for the given targets and regressors.
+fn only(targets: &[NodeId], regressors: &[Regressor]) -> DependenceOptions {
+    DependenceOptions {
+        targets: Targets::Only(targets.to_vec()),
+        regressors: Regressors::Only(regressors.to_vec()),
+        ..DependenceOptions::default()
+    }
+}
+
+/// Asserts that the proposal of the dependence removes the error of the
+/// expression for the batch.
+fn assert_removes_the_error(n: &Node, batch: &Batch, dependence: &Dependence) {
+    let before = mean_loss(n, batch);
+    let after = mean_loss(&dependence.proposal.apply(n).unwrap(), batch);
+    assert!(before > 1e-3, "{before}");
+    assert!(after < 1e-12 * before, "{after}");
+}
+
+#[test]
+fn the_square_of_a_variable_is_the_best_of_the_given_regressors() {
+    // The target is 3 * pow(x, 2) + pow(x, 2). The operand `y` must be
+    // the square of `x`, which the expression has as a subexpression.
+    let n = parse("3 * y + pow(x, 2)");
+    let batch = batch(300, |x, _, _| 4.0 * x * x);
+    let index = Program::new(&n).index().clone();
+    let (operand, square) = (index.id_at([0, 1]).unwrap(), index.id_at([1]).unwrap());
+    let regressors = [
+        variable("x"),
+        variable("z"),
+        Regressor::Subexpression(square),
+    ];
+    let found = dependences(&n, &batch, &only(&[operand], &regressors)).unwrap();
+    let best = &found[0];
+    assert_eq!(
+        (best.id, &best.regressor, best.form),
+        (
+            operand,
+            &Regressor::Subexpression(square),
+            DependenceForm::Replace
+        )
+    );
+    assert_removes_the_error(&n, &batch, best);
+    // `x` has no linear relation to its square for a range with the
+    // centre 0, so the variable is a much worse regressor.
+    let gain_of_x = found
+        .iter()
+        .filter(|d| d.regressor == variable("x"))
+        .map(|d| d.predicted_gain)
+        .fold(0.0, f64::max);
+    assert!(gain_of_x < 0.1 * best.predicted_gain);
+}
+
+#[test]
+fn a_column_of_variants_is_the_best_of_the_columns() {
+    // The coefficient of `x` is 2, 7 or -3. The variant of `s` selects
+    // it. `y` and `z` have no relation to the coefficient.
+    let n = parse("3 * x");
+    let ty = EnumTy::new(["A", "B", "C"]).unwrap();
+    let count = 300;
+    let (x, y, z) = (
+        column(1, count, 0.5, 2.0),
+        column(2, count, -1.0, 3.0),
+        column(3, count, 0.5, 4.0),
+    );
+    let targets = x
+        .iter()
+        .enumerate()
+        .map(|(i, x)| [2.0, 7.0, -3.0][i % 3] * x)
+        .collect();
+    let batch = Batch::new([("x", x), ("y", y), ("z", z)])
+        .unwrap()
+        .with_categories(
+            "s",
+            ty.clone(),
+            (0..count).map(|i| ty.variant_at(i % 3).unwrap()),
+        )
+        .unwrap()
+        .with_targets(targets)
+        .unwrap();
+    // The default regressors are the columns of the batch.
+    let found = find(&n, &batch);
+    let best = &found[0];
+    let coefficient = id(&n, &[0]);
+    assert_eq!(
+        (best.id, &best.regressor, best.form),
+        (
+            coefficient,
+            &Regressor::Categories("s".to_string()),
+            DependenceForm::Entries
+        )
+    );
+    assert_removes_the_error(&n, &batch, best);
+    let after = best.proposal.apply(&n).unwrap();
+    assert!(matches!(after.get([0]), Some(Node::Embed(_))), "{after}");
+}
+
+#[test]
+fn a_variable_is_the_best_of_the_given_regressors() {
+    // The target is 2.5 * x * y + 1, so the coefficient of `x` must
+    // depend on `y`.
+    let n = parse("2.5 * x + 1");
+    let batch = batch(300, |x, y, _| 2.5 * x * y + 1.0);
+    let coefficient = id(&n, &[0, 0]);
+    let regressors = [variable("y"), variable("z")];
+    let found = dependences(&n, &batch, &only(&[coefficient], &regressors)).unwrap();
+    let best = &found[0];
+    assert_eq!(
+        (best.id, &best.regressor, best.form),
+        (coefficient, &variable("y"), DependenceForm::Add)
+    );
+    assert_removes_the_error(&n, &batch, best);
+    // Each result is for the given target.
+    assert!(found.iter().all(|d| d.id == coefficient));
 }
