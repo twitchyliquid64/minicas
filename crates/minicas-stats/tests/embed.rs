@@ -5,7 +5,7 @@ use minicas_core::EnumTy;
 use minicas_core::ast::{Node, NodeId, NodeIndex};
 use minicas_stats::{
     Batch, BatchTrace, ErrorKind, ExprStats, FitOptions, Loss, Method, NodeValue, Program,
-    fit_constants, fittable_constants, prune,
+    PruneOptions, fit_constants, fittable_constants, prune,
 };
 
 fn answer() -> EnumTy {
@@ -260,7 +260,7 @@ fn prune_keeps_an_embedding() {
     let n = parse("a[Yes: 4, No: x, Maybe: 1 + 1] + x");
     let samples = [(1.0, "Yes", 0.0), (2.0, "Yes", 0.0)];
     let stats = ExprStats::collect(&n, &batch(&samples), Loss::SquaredError);
-    assert_eq!(prune(&n, &stats).unwrap(), vec![]);
+    assert_eq!(prune(&n, &stats, &PruneOptions::default()).unwrap(), vec![]);
 }
 
 #[test]

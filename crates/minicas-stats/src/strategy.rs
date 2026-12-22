@@ -7,7 +7,7 @@ use crate::moments::Moments;
 use crate::program::{ErrorKind, Op, Program};
 use crate::stats::{Distinct, ExprStats, Loss, NodeStats};
 use crate::trace::BatchTrace;
-use minicas_core::ast::{BinaryOp, CmpOp, Node, NodeId, Piecewise};
+use minicas_core::ast::{Binary, BinaryOp, CmpOp, Node, NodeId, Piecewise};
 use minicas_core::{Path, TyValue};
 
 /// An error from a function that uses the statistics of an expression.
@@ -87,7 +87,9 @@ impl Proposal {
     ///
     /// ```
     /// # use minicas_core::ast::Node;
-    /// # use minicas_stats::{Batch, BatchTrace, ExprStats, Loss, prune, tune_thresholds};
+    /// # use minicas_stats::{
+    /// #     Batch, BatchTrace, ExprStats, Loss, PruneOptions, prune, tune_thresholds,
+    /// # };
     /// let n: Node = "{0 if x < 0; otherwise 10}".parse().unwrap();
     /// let batch = Batch::new([("x", vec![-1.0, 1.0, 3.0])])
     ///     .unwrap()
@@ -99,7 +101,7 @@ impl Proposal {
     ///
     /// let n: Node = "min(x, 100)".parse().unwrap();
     /// let stats = ExprStats::collect(&n, &batch, Loss::SquaredError);
-    /// assert_eq!(prune(&n, &stats).unwrap()[0].gain(), None);
+    /// assert_eq!(prune(&n, &stats, &PruneOptions::default()).unwrap()[0].gain(), None);
     /// ```
     pub fn gain(&self) -> Option<f64> {
         match self.kind {
@@ -240,9 +242,117 @@ pub fn affine_corrections(
         .collect())
 }
 
+/// The value of the constant that [prune] gives to a subexpression that
+/// had one value for each sample. See [PruneOptions::constants].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ConstantForm {
+    /// The exact value of the float that the subexpression had.
+    #[default]
+    Float,
+    /// The fraction with a small denominator that is equal to the float
+    /// within the rounding error of the subexpression, if there is one. If
+    /// not, the exact value of the float.
+    ///
+    /// The evaluation of `x / (3 * x)` gives the float nearest to 1/3.
+    /// With this form, the constant is 1/3.
+    ///
+    /// The fraction is a guess. The rounding error is the estimate of
+    /// [NodeStats::rounding_error], with a lower limit of 4 units in the
+    /// last place and an upper limit of 1e-12 of the value. A float that
+    /// is not the result of a rounding error is near such a fraction by
+    /// chance about one time in 10^6 for a denominator limit of 1000.
+    SimplestFraction {
+        /// The largest denominator of the fraction.
+        max_denominator: u32,
+    },
+}
+
+/// The options of [prune].
+///
+/// ```
+/// # use minicas_core::ast::Node;
+/// # use minicas_stats::{Batch, ConstantForm, ExprStats, Loss, PruneOptions, prune};
+/// let third = "1 / 3".parse::<Node>().unwrap().finite_eval(&()).unwrap();
+/// let n: Node = "x / (3 * x) + x".parse().unwrap();
+/// let batch = Batch::new([("x", vec![1.0, 2.0, 5.0])]).unwrap();
+/// let stats = ExprStats::collect(&n, &batch, Loss::SquaredError);
+/// let options = PruneOptions {
+///     constants: ConstantForm::SimplestFraction { max_denominator: 1000 },
+/// };
+/// let proposals = prune(&n, &stats, &options).unwrap();
+/// assert_eq!(proposals[0].apply(&n), Some(Node::constant(third) + Node::var("x")));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct PruneOptions {
+    /// The value of the constant for a subexpression that had one value
+    /// for each sample. The default is [ConstantForm::Float].
+    pub constants: ConstantForm,
+}
+
+/// Returns the fraction with the smallest denominator that differs from
+/// `x` by at most `tolerance`, or `None` if its denominator is larger than
+/// `max_denominator`. The fraction is a convergent of the continued
+/// fraction of `x`.
+fn simplest_fraction(x: f64, tolerance: f64, max_denominator: u32) -> Option<TyValue> {
+    // A float with a larger magnitude is an integer, and its exact value
+    // is the simplest fraction.
+    if !x.is_finite() || x.abs() >= 2f64.powi(53) {
+        return None;
+    }
+    let magnitude = x.abs();
+    // The convergents h/k of the continued fraction. Each step is the
+    // state: the two last convergents and the number that remains.
+    let start = ((0i64, 1i64), (1i64, 0i64), magnitude);
+    std::iter::successors(Some(start), |&((h0, k0), (h1, k1), rest)| {
+        let fraction = rest - rest.floor();
+        // The cast is exact: the floor of the number is an integer below
+        // 2^53 for the first step, and below the denominator limit times
+        // itself after it.
+        let a = rest.floor() as i64;
+        let next = (
+            a.checked_mul(h1)?.checked_add(h0)?,
+            a.checked_mul(k1)?.checked_add(k0)?,
+        );
+        (fraction > 0.0 || next != (h1, k1)).then_some(((h1, k1), next, 1.0 / fraction))
+    })
+    .skip(1)
+    .map(|(_, convergent, _)| convergent)
+    .take_while(|(_, k)| *k <= i64::from(max_denominator))
+    .find(|(h, k)| (*h as f64 / *k as f64 - magnitude).abs() <= tolerance)
+    .and_then(|(h, k)| {
+        let h = if x < 0.0 { -h } else { h };
+        // The division of two integer constants has no error, because the
+        // denominator is not zero.
+        Node::from(Binary::div(h, k)).finite_eval(&()).ok()
+    })
+}
+
+/// Returns the constant for a subexpression that had the value `x` for
+/// each sample. `node` holds the statistics of the subexpression.
+fn constant_value(x: f64, node: &NodeStats, form: ConstantForm) -> Option<Node> {
+    let fraction = match form {
+        ConstantForm::Float => None,
+        ConstantForm::SimplestFraction { max_denominator } => {
+            let relative = node
+                .rounding_error()
+                .max()
+                .unwrap_or(0.0)
+                .clamp(4.0 * f64::EPSILON, 1e-12);
+            simplest_fraction(x, relative * x.abs(), max_denominator)
+        }
+    };
+    fraction.map(Node::constant).or_else(|| constant(x))
+}
+
 /// Returns the proposal for a node that the batch shows to be redundant,
 /// if there is one.
-fn prune_node(expr: &Node, stats: &ExprStats, id: NodeId, node: &NodeStats) -> Option<Proposal> {
+fn prune_node(
+    expr: &Node,
+    stats: &ExprStats,
+    id: NodeId,
+    node: &NodeStats,
+    options: &PruneOptions,
+) -> Option<Proposal> {
     if node.reached() == 0 || node.error_count() > 0 {
         return None;
     }
@@ -252,7 +362,10 @@ fn prune_node(expr: &Node, stats: &ExprStats, id: NodeId, node: &NodeStats) -> O
         // An embedding keeps one entry for each variant, also for a
         // variant that no sample selects. Its entries can get proposals.
         (Node::Embed(_), _) => return None,
-        (_, Distinct::One(value)) => (constant(value)?, ProposalKind::ConstantValue),
+        (_, Distinct::One(value)) => (
+            constant_value(value, node, options.constants)?,
+            ProposalKind::ConstantValue,
+        ),
         (Node::Binary(b), _) if matches!(b.op(), BinaryOp::Min | BinaryOp::Max) => {
             match node.selection() {
                 [_, 0] => (b.lhs().clone(), ProposalKind::SingleOperand),
@@ -291,7 +404,8 @@ fn prune_node(expr: &Node, stats: &ExprStats, id: NodeId, node: &NodeStats) -> O
 /// redundant:
 ///
 /// - a subexpression that had the same real value for each sample becomes
-///   a constant with the exact value of that float,
+///   a constant. [PruneOptions::constants] selects the value of the
+///   constant: the exact value of that float, or a fraction near it,
 /// - a `min` or `max` that selected the same operand for each sample
 ///   becomes that operand,
 /// - a piecewise function loses the branches that no sample selected. If
@@ -316,21 +430,25 @@ fn prune_node(expr: &Node, stats: &ExprStats, id: NodeId, node: &NodeStats) -> O
 ///
 /// ```
 /// # use minicas_core::ast::Node;
-/// # use minicas_stats::{Batch, ExprStats, Loss, prune};
+/// # use minicas_stats::{Batch, ExprStats, Loss, PruneOptions, prune};
 /// let n: Node = "{0 - x if x < 0; otherwise x} + min(x, 100)".parse().unwrap();
 /// let batch = Batch::new([("x", vec![1.0, 2.0, 3.0])]).unwrap();
 /// let stats = ExprStats::collect(&n, &batch, Loss::SquaredError);
-/// let pruned = prune(&n, &stats)
+/// let pruned = prune(&n, &stats, &PruneOptions::default())
 ///     .unwrap()
 ///     .iter()
 ///     .try_fold(n.clone(), |n, proposal| proposal.apply(&n));
 /// assert_eq!(pruned, Some("x + x".parse().unwrap()));
 /// ```
-pub fn prune(expr: &Node, stats: &ExprStats) -> Result<Vec<Proposal>, StrategyError> {
+pub fn prune(
+    expr: &Node,
+    stats: &ExprStats,
+    options: &PruneOptions,
+) -> Result<Vec<Proposal>, StrategyError> {
     check(expr, stats)?;
     let proposals: Vec<Proposal> = stats
         .iter()
-        .filter_map(|(id, node)| prune_node(expr, stats, id, node))
+        .filter_map(|(id, node)| prune_node(expr, stats, id, node, options))
         .collect();
     // Keep a proposal only if no node that contains its node has a
     // proposal.
@@ -970,6 +1088,53 @@ pub fn resample_weights<F: Float>(trace: &BatchTrace<'_, F>, boundary_weight: f6
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Returns the exact value of the fraction.
+    fn fraction(numerator: i64, denominator: i64) -> TyValue {
+        Node::from(Binary::div(numerator, denominator))
+            .finite_eval(&())
+            .unwrap()
+    }
+
+    #[test]
+    fn simplest_fraction_finds_the_fraction_of_a_rounded_division() {
+        let tolerance = |x: f64| 4.0 * f64::EPSILON * x.abs();
+        [
+            (1, 3),
+            (-2, 7),
+            (22, 7),
+            (5, 1),
+            (-1, 1),
+            (0, 1),
+            (355, 113),
+            (1, 1000),
+        ]
+        .into_iter()
+        .for_each(|(h, k)| {
+            let x = h as f64 / k as f64;
+            assert_eq!(
+                simplest_fraction(x, tolerance(x), 1000),
+                Some(fraction(h, k)),
+                "{h}/{k}"
+            );
+        });
+    }
+
+    #[test]
+    fn simplest_fraction_rejects_a_denominator_above_the_limit() {
+        let x = 1.0 / 1001.0;
+        assert_eq!(simplest_fraction(x, 4.0 * f64::EPSILON * x, 1000), None);
+        // The square root of 2 is not near a fraction with a small
+        // denominator.
+        let x = 2f64.sqrt();
+        assert_eq!(simplest_fraction(x, 4.0 * f64::EPSILON * x, 1000), None);
+    }
+
+    #[test]
+    fn simplest_fraction_rejects_a_float_with_a_large_magnitude() {
+        assert_eq!(simplest_fraction(1e300, 1e290, 1000), None);
+        assert_eq!(simplest_fraction(f64::INFINITY, 1.0, 1000), None);
+    }
 
     #[test]
     fn mean_is_equal_to_the_mean_of_the_moments() {

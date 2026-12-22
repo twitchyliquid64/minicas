@@ -2,10 +2,10 @@
 //! the flow from statistics to a better expression.
 use minicas_core::ast::Node;
 use minicas_stats::{
-    Batch, BatchTrace, ErrorKind, ExprStats, FitOptions, HealthLimits, Loss, Parameters,
-    ProposalKind, StrategyError, WarningKind, affine_corrections, fit_constants, health,
-    log_space_candidates, prune, rank_blame, resample_weights, residual_splits, select_form,
-    tune_thresholds,
+    Batch, BatchTrace, ConstantForm, ErrorKind, ExprStats, FitOptions, HealthLimits, Loss,
+    Parameters, ProposalKind, PruneOptions, StrategyError, WarningKind, affine_corrections,
+    fit_constants, health, log_space_candidates, prune, rank_blame, resample_weights,
+    residual_splits, select_form, tune_thresholds,
 };
 
 fn parse(s: &str) -> Node {
@@ -46,7 +46,7 @@ fn values(expr: &Node, batch: &Batch) -> Vec<Option<f64>> {
 /// Applies each proposal of [prune]. No proposal is inside another, so
 /// the paths of the other proposals stay valid.
 fn pruned(expr: &Node, batch: &Batch) -> Node {
-    prune(expr, &collect(expr, batch))
+    prune(expr, &collect(expr, batch), &PruneOptions::default())
         .unwrap()
         .iter()
         .try_fold(expr.clone(), |n, proposal| proposal.apply(&n))
@@ -63,7 +63,10 @@ fn functions_reject_stale_statistics() {
         affine_corrections(&other, &stats, 0.0),
         Err(StrategyError::StaleStatistics)
     );
-    assert_eq!(prune(&other, &stats), Err(StrategyError::StaleStatistics));
+    assert_eq!(
+        prune(&other, &stats, &PruneOptions::default()),
+        Err(StrategyError::StaleStatistics)
+    );
     assert_eq!(
         log_space_candidates(&other, &stats),
         Err(StrategyError::StaleStatistics)
@@ -153,7 +156,7 @@ fn affine_correction_has_nothing_to_do_for_an_exact_expression() {
 #[test]
 fn prune_replaces_a_subexpression_with_one_value() {
     let n = parse("x + (|x| - |x|) * 7");
-    let proposals = prune(&n, &collect(&n, &xs(&XS))).unwrap();
+    let proposals = prune(&n, &collect(&n, &xs(&XS)), &PruneOptions::default()).unwrap();
     // Only the outer node with one value gets a proposal.
     assert_eq!(proposals.len(), 1);
     assert_eq!(proposals[0].kind, ProposalKind::ConstantValue);
@@ -171,6 +174,40 @@ fn prune_gives_a_constant_the_exact_value_of_the_float() {
 }
 
 #[test]
+fn prune_gives_a_constant_the_simplest_fraction_on_request() {
+    let n = parse("x + (x + 5) / (3 * x + 15)");
+    let options = PruneOptions {
+        constants: ConstantForm::SimplestFraction {
+            max_denominator: 1000,
+        },
+    };
+    let proposals = prune(&n, &collect(&n, &xs(&XS)), &options).unwrap();
+    let expected = Node::var("x") + Node::constant(num_rational(1, 3));
+    assert_eq!(proposals[0].apply(&n), Some(expected));
+}
+
+#[test]
+fn prune_keeps_the_float_with_no_fraction_below_the_denominator_limit() {
+    // The subexpression is 1/7 for each sample.
+    let n = parse("x + (x + 5) / (7 * x + 35)");
+    let options = PruneOptions {
+        constants: ConstantForm::SimplestFraction { max_denominator: 5 },
+    };
+    let proposals = prune(&n, &collect(&n, &xs(&XS)), &options).unwrap();
+    let seventh = minicas_core::TyValue::try_from(1.0 / 7.0).unwrap();
+    let expected = Node::var("x") + Node::constant(seventh);
+    assert_eq!(proposals[0].apply(&n), Some(expected));
+}
+
+/// Returns the exact value of the fraction.
+fn num_rational(numerator: i32, denominator: i32) -> minicas_core::TyValue {
+    let ctx: [(&str, minicas_core::TyValue); 0] = [];
+    parse(&format!("{numerator} / {denominator}"))
+        .finite_eval(&ctx)
+        .unwrap()
+}
+
+#[test]
 fn prune_replaces_min_and_max_with_the_selected_operand() {
     let n = parse("min(x, 10) + max(x, -10) + min(x, 0)");
     assert_eq!(pruned(&n, &xs(&XS)), parse("x + x + min(x, 0)"));
@@ -179,7 +216,7 @@ fn prune_replaces_min_and_max_with_the_selected_operand() {
 #[test]
 fn prune_removes_the_branches_that_no_sample_selects() {
     let n = parse("{1 if x < -100; 2 * x if x < 0; 3 if x > 100; otherwise x}");
-    let proposals = prune(&n, &collect(&n, &xs(&XS))).unwrap();
+    let proposals = prune(&n, &collect(&n, &xs(&XS)), &PruneOptions::default()).unwrap();
     assert_eq!(proposals.len(), 1);
     assert_eq!(proposals[0].kind, ProposalKind::UnreachedBranch);
     assert_eq!(
@@ -205,7 +242,11 @@ fn prune_keeps_an_otherwise_value_when_two_branches_are_used() {
     // No sample selects the otherwise value, but a piecewise function
     // must have one.
     let n = parse("{x if x < 0; 2 * x if x < 100; otherwise 3}");
-    assert!(prune(&n, &collect(&n, &xs(&XS))).unwrap().is_empty());
+    assert!(
+        prune(&n, &collect(&n, &xs(&XS)), &PruneOptions::default())
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -221,7 +262,11 @@ fn prune_does_not_replace_a_condition_with_a_constant() {
             .truth_rate(),
         Some(1.0)
     );
-    assert!(prune(&n, &stats).unwrap().is_empty());
+    assert!(
+        prune(&n, &stats, &PruneOptions::default())
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -229,7 +274,11 @@ fn prune_makes_no_proposal_for_a_node_with_an_error() {
     // min always selects x, but the node has an error for x = 0.
     let n = parse("min(1 / x, 1000)");
     let batch = xs(&[0.0, 1.0, 2.0]);
-    assert!(prune(&n, &collect(&n, &batch)).unwrap().is_empty());
+    assert!(
+        prune(&n, &collect(&n, &batch), &PruneOptions::default())
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -544,6 +593,10 @@ fn statistics_drive_an_expression_to_the_target() {
     // The result has no numerical problems and nothing to prune.
     let stats = collect(&n, &batch);
     assert!(health(&stats, &HealthLimits::default()).is_empty());
-    assert!(prune(&n, &stats).unwrap().is_empty());
+    assert!(
+        prune(&n, &stats, &PruneOptions::default())
+            .unwrap()
+            .is_empty()
+    );
     assert!(affine_corrections(&n, &stats, 1e-9).unwrap().is_empty());
 }

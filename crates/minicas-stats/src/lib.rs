@@ -114,7 +114,8 @@ mod redundancy;
 pub use redundancy::{RedundancyOptions, RedundantDirection, redundant_directions};
 mod strategy;
 pub use strategy::{
-    Blame, FormScore, HealthLimits, Proposal, ProposalKind, ResidualSplit, StrategyError, Warning,
-    WarningKind, affine_corrections, health, log_space_candidates, prune, rank_blame,
-    resample_weights, residual_splits, select_form, tune_thresholds,
+    Blame, ConstantForm, FormScore, HealthLimits, Proposal, ProposalKind, PruneOptions,
+    ResidualSplit, StrategyError, Warning, WarningKind, affine_corrections, health,
+    log_space_candidates, prune, rank_blame, resample_weights, residual_splits, select_form,
+    tune_thresholds,
 };

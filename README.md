@@ -245,7 +245,8 @@ constants.
 ```rust
 use minicas::prelude::*;
 use minicas::stats::{
-    Batch, BatchTrace, ExprStats, FitOptions, Loss, fit_constants, prune, resample_weights,
+    Batch, BatchTrace, ExprStats, FitOptions, Loss, PruneOptions, fit_constants, prune,
+    resample_weights,
     tune_thresholds,
 };
 
@@ -259,7 +260,7 @@ let stats = ExprStats::collect(&n, &batch, Loss::SquaredError);
 
 // No sample selects the first branch.
 assert_eq!(stats.node(stats.index().root()).unwrap().selection(), &[0, 8, 13]);
-let n = prune(&n, &stats).unwrap()[0].apply(&n).unwrap();
+let n = prune(&n, &stats, &PruneOptions::default()).unwrap()[0].apply(&n).unwrap();
 assert_eq!(n, "{1 * x + 0 if x < 0; otherwise 1 * x + 0}".parse().unwrap());
 
 // Fit the constants with the gradients.
