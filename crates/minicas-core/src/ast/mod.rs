@@ -234,11 +234,11 @@ impl<'a> TryFrom<parse::ParseNode<'a>> for Node {
         let convert = |n: Box<ParseNode<'a>>| Node::try_from(*n);
         match n {
             ParseNode::Bool(b) => Ok(Node::constant(b)),
-            ParseNode::Int(i) => Ok(Node::constant(i)),
+            ParseNode::Int(digits) => integer(digits).map(Node::constant),
             ParseNode::Decimal(major, minor) => decimal(major, minor).map(Node::constant),
             ParseNode::Ident(i) => Ok(Node::var(i)),
             ParseNode::IdentWithCoefficient(coefficient, i) => {
-                Ok(Binary::mul(Node::constant(coefficient), Node::var(i)).into())
+                Ok(Binary::mul(Node::constant(integer(coefficient)?), Node::var(i)).into())
             }
             ParseNode::Abs(operand) => Ok(Unary::abs(convert(operand)?).into()),
             ParseNode::Unary { op: "-", operand } => Ok(-convert(operand)?),
@@ -311,6 +311,15 @@ impl std::str::FromStr for Node {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         Node::try_from(s)
     }
+}
+
+/// Returns the exact value of an integer from its decimal digits. The
+/// integer can have any number of digits.
+fn integer(digits: &str) -> Result<TyValue, ParseError> {
+    digits
+        .parse::<num::BigInt>()
+        .map(|i| TyValue::Rational(num::BigRational::from_integer(i)))
+        .map_err(|_| ParseError::InvalidNumber(digits.to_string()))
 }
 
 /// Returns the exact value of a decimal number from the digits before and
@@ -956,6 +965,30 @@ mod tests {
         );
         let long = format!("{}.5", "9".repeat(400));
         assert!(Node::try_from(long.as_str()).is_ok());
+    }
+
+    #[test]
+    fn integers_have_any_size() {
+        let big: num::BigInt = num::BigInt::from(2).pow(100u32);
+        let expected = |i: num::BigInt| Node::constant(num::BigRational::from_integer(i));
+        assert_eq!(
+            Node::try_from(big.to_string().as_str()),
+            Ok(expected(big.clone()))
+        );
+        assert_eq!(
+            Node::try_from(format!("{big}x").as_str()),
+            Ok(Binary::mul(expected(big), Node::var("x")).into())
+        );
+    }
+
+    #[test]
+    fn printed_small_constant_parses_to_same_value() {
+        let value = TyValue::Rational(num::BigRational::new(
+            (-3).into(),
+            num::BigInt::from(2).pow(104u32),
+        ));
+        let printed = Node::constant(value.clone()).to_string();
+        assert_eq!(eval_const(&printed), Ok(value));
     }
 
     #[test]
