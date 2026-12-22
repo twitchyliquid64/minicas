@@ -82,6 +82,9 @@ Based on the distributions:
   - The gain is a prediction to first order, and the dependence is linear in `u`. The caller applies the proposal, fits the constants and measures the loss.
   - The choice of the pairs has the larger effect on the cost and on the quality. `Targets::Distinct` gives no score to a target for which an added term has the same effect as for its parent (an operand of a sum, a difference or a negation, and the other operand of a product or a quotient with a subexpression that has no variable). A regressor that is the target gets no score. Each result has a `baseline_gain`: the gain of the same number of new constants with no regressor (an offset for `Add` and `Entries`, an offset and a scale of `v` for `Replace`). A result must have a gain above its baseline. `max_samples` (default 1024) limits the samples; the function uses samples at equal distances.
   - `BlockEvaluator::with_sensitivities` gives the column of derivatives of each requested node. One backward evaluation gives the sums for all pairs.
+- J. Structure of an expression (`StructureKey`, `StructureSignature`), for a search that keeps different structures. They do not need a batch.
+  - `StructureKey::of`: a 64-bit hash of the expression without the values of the fittable constants. The exponent of a power, the index of a root and each constant in a comparison keep their values. The order and the grouping of the operands of a sum, a product, a minimum or a maximum have no effect. The name of a variable is part of the structure. The key uses no algebra, so the caller folds and simplifies first.
+  - `StructureSignature::of`: the key and the number of nodes of each subexpression. `similarity` is the weighted Jaccard index of two signatures, with the number of nodes as the weight. It is 1 for the same structure. One minus the similarity is a distance.
 
 The strategies return proposals (`Proposal { path, replacement, kind }`). The caller applies a proposal with `Proposal::apply` and collects new statistics.
 
@@ -160,6 +163,7 @@ One forward evaluation of the polynomial needs 3 ns for each sample, and one for
 - A loss function other than the squared error in `fit_constants`, `rank_blame`, `affine_corrections` and `residual_splits`. `Loss::AbsoluteError` changes the gradient statistics and the loss of `tune_thresholds` only.
 - One trace per sign choice of `±`. An expression with `±` has an error for each sample.
 - Boolean variables in a batch.
+- A similarity of two expressions from their residuals, and a selection of different candidates for a beam.
 - For `dependences`: a choice of the targets from the gradient statistics, regressors that are not in the batch or in the expression (a product of two columns, a power of a column), a dependence that is not linear in the regressor (a binned mean of the residual against the regressor shows its shape), and a measured gain after a fit of the constants.
 - A sparse solution of the linear system of the Levenberg-Marquardt method. The entries of one embedding do not interact, but the solution treats the matrix as dense. The search for the redundant directions also treats the matrix as dense.
 - A move along a direction that is almost redundant. `redundant_directions` reports such a direction if the tolerance is larger, with its curvature.

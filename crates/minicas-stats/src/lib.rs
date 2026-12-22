@@ -48,6 +48,10 @@
 //! exact value by the rounding error. [ExprStats::collect] evaluates with
 //! `f64`.
 //!
+//! [StructureKey] and [StructureSignature] compare the structures of two
+//! expressions without the values of the coefficients, for a search that
+//! keeps different structures.
+//!
 //! [dependences] evaluates a limited number of samples of the batch, and
 //! finds the subexpressions that fit the targets better if they depend on
 //! a different variable or subexpression.
@@ -121,6 +125,8 @@ pub use dependence::{
     Dependence, DependenceError, DependenceForm, DependenceOptions, Regressor, Regressors, Targets,
     dependences,
 };
+mod structure;
+pub use structure::{StructureKey, StructureSignature};
 mod strategy;
 pub use strategy::{
     Blame, ConstantForm, FormScore, HealthLimits, Proposal, ProposalKind, PruneOptions,
