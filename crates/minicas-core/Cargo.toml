@@ -9,6 +9,12 @@ rust-version.workspace = true
 repository.workspace = true
 keywords.workspace = true
 
+[lib]
+# The library has no benchmarks of the default harness. Without this
+# setting, `cargo bench` gives the options of criterion to that harness,
+# which rejects them.
+bench = false
+
 [features]
 default = ["parsing"]
 parsing = ["dep:nom", "dep:nom-language"]
@@ -24,3 +30,10 @@ thiserror.workspace = true
 
 nom = { workspace = true, optional = true}
 nom-language = { workspace = true, optional = true}
+
+[dev-dependencies]
+criterion.workspace = true
+
+[[bench]]
+name = "collect"
+harness = false

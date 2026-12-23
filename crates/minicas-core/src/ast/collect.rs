@@ -9,7 +9,7 @@
 
 use crate::TyValue;
 use crate::ast::{Binary, BinaryOp, Node, Unary, UnaryOp};
-use num::{BigInt, BigRational, One, Signed, Zero};
+use num::{BigInt, BigRational, Integer, One, Signed, ToPrimitive, Zero};
 
 /// The sign of a term in a sum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -380,6 +380,108 @@ pub(super) fn factor_powers(side: Side, factor: &Node) -> Vec<(&Node, BigInt)> {
     }
 }
 
+/// Returns true if the magnitude of the integer is a power of two.
+fn is_power_of_two(x: &BigInt) -> bool {
+    x.trailing_zeros()
+        .is_some_and(|zeros| x.bits() == zeros + 1)
+}
+
+/// Returns the greatest common divisor of two integers. The result is not
+/// negative.
+///
+/// A constant that comes from a float has a denominator that is a power of
+/// two. If one integer is a power of two, the greatest common divisor is
+/// the largest power of two that divides the two integers. The count of
+/// the trailing zero bits gives that power. The general algorithm is much
+/// slower for these integers.
+///
+/// The result is the same as the result of [Integer::gcd].
+fn gcd(a: &BigInt, b: &BigInt) -> BigInt {
+    match (a.trailing_zeros(), b.trailing_zeros()) {
+        (Some(x), Some(y)) if is_power_of_two(a) || is_power_of_two(b) => BigInt::one() << x.min(y),
+        // The significand of a float has 53 bits, so most other operands
+        // have a magnitude of one machine integer. The algorithm for
+        // machine integers does not allocate memory.
+        _ => match (a.magnitude().to_u128(), b.magnitude().to_u128()) {
+            (Some(x), Some(y)) => x.gcd(&y).into(),
+            _ => Integer::gcd(a, b),
+        },
+    }
+}
+
+/// Returns the quotient of `x` and a divisor of `x`. A divisor of 1 is
+/// frequent, and it needs no division.
+fn divide(x: BigInt, divisor: &BigInt) -> BigInt {
+    if divisor.is_one() { x } else { x / divisor }
+}
+
+/// Returns the product of two fractions. Each operand must be in lowest
+/// terms with a positive denominator. The result is in lowest terms with a
+/// positive denominator.
+///
+/// The numerator of one operand has no common divisor with its own
+/// denominator. Thus the function divides each numerator and the
+/// denominator of the other operand by their greatest common divisor, and
+/// the products of the quotients are in lowest terms. The operands are
+/// smaller than their products, so this is faster than the reduction of
+/// the products.
+fn multiply(a: BigRational, b: BigRational) -> BigRational {
+    if a.is_one() {
+        return b;
+    }
+    if b.is_one() {
+        return a;
+    }
+    if a.is_zero() || b.is_zero() {
+        return BigRational::zero();
+    }
+    let ((a_numer, a_denom), (b_numer, b_denom)) = (a.into_raw(), b.into_raw());
+    let (g, h) = (gcd(&a_numer, &b_denom), gcd(&b_numer, &a_denom));
+    BigRational::new_raw(
+        divide(a_numer, &g) * divide(b_numer, &h),
+        divide(a_denom, &h) * divide(b_denom, &g),
+    )
+}
+
+/// Returns the sum of two fractions. Each operand must be in lowest terms
+/// with a positive denominator. The result is in lowest terms with a
+/// positive denominator.
+///
+/// The function uses [gcd], so it is faster than the operator `+` for
+/// constants that come from floats.
+fn add(a: BigRational, b: BigRational) -> BigRational {
+    if a.is_zero() {
+        return b;
+    }
+    if b.is_zero() {
+        return a;
+    }
+    let ((a_numer, a_denom), (b_numer, b_denom)) = (a.into_raw(), b.into_raw());
+    // With `g` as the greatest common divisor of the denominators, the sum
+    // is `numer / (a_denom / g * b_denom)`. A common divisor of `numer`
+    // and of that denominator is always a divisor of `g`.
+    let g = gcd(&a_denom, &b_denom);
+    let a_denom = divide(a_denom, &g);
+    let numer = a_numer * divide(b_denom.clone(), &g) + b_numer * &a_denom;
+    if numer.is_zero() {
+        return BigRational::zero();
+    }
+    let h = gcd(&numer, &g);
+    BigRational::new_raw(divide(numer, &h), a_denom * divide(b_denom, &h))
+}
+
+/// Returns the reciprocal of a fraction that is not zero. The fraction
+/// must be in lowest terms with a positive denominator, and the result is
+/// also.
+fn reciprocal(value: BigRational) -> BigRational {
+    let (numer, denom) = value.into_raw();
+    if numer.is_negative() {
+        BigRational::new_raw(-denom, -numer)
+    } else {
+        BigRational::new_raw(denom, numer)
+    }
+}
+
 /// Returns the product of the constants, or `None` if the product divides
 /// by zero.
 pub(super) fn constant_product(
@@ -388,8 +490,8 @@ pub(super) fn constant_product(
     constants
         .into_iter()
         .try_fold(BigRational::one(), |acc, (side, c)| match side {
-            Side::Numerator => Some(acc * c),
-            Side::Denominator => (!c.is_zero()).then(|| acc / c),
+            Side::Numerator => Some(multiply(acc, c)),
+            Side::Denominator => (!c.is_zero()).then(|| multiply(acc, reciprocal(c))),
         })
 }
 
@@ -459,7 +561,10 @@ fn combine_sum(n: &Node, coefficients: Coefficients) -> Option<Node> {
                 .iter_mut()
                 .find(|g| same_factors(&g.factors, &term.factors))
             {
-                Some(group) => group.coefficient += term.coefficient,
+                Some(group) => {
+                    group.coefficient =
+                        add(std::mem::take(&mut group.coefficient), term.coefficient);
+                }
                 None => groups.push(term),
             }
             groups
@@ -739,6 +844,126 @@ mod tests {
             }
         }
         assert!(changed > 1000, "only {changed} expressions changed");
+    }
+
+    #[test]
+    fn add_is_equal_to_the_operator() {
+        let float = |f: f64| BigRational::from_float(f).unwrap();
+        let ratio = |numer: i64, denom: i64| BigRational::new(numer.into(), denom.into());
+        let values = [
+            ratio(0, 1),
+            ratio(1, 1),
+            ratio(-1, 1),
+            ratio(6, 1),
+            ratio(1, 3),
+            ratio(-1, 3),
+            ratio(1, 6),
+            ratio(5, 12),
+            ratio(-9, 4),
+            ratio(1, 1024),
+            float(2.37),
+            float(-2.37),
+            float(-0.1),
+            float(1e-300),
+            float(3e200),
+            float(0.75),
+        ];
+        for a in &values {
+            for b in &values {
+                let sum = add(a.clone(), b.clone());
+                let expected = a + b;
+                assert_eq!(
+                    (sum.numer(), sum.denom()),
+                    (expected.numer(), expected.denom()),
+                    "{a} + {b}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn multiply_is_equal_to_the_operator() {
+        let float = |f: f64| BigRational::from_float(f).unwrap();
+        let ratio = |numer: i64, denom: i64| BigRational::new(numer.into(), denom.into());
+        let values = [
+            ratio(0, 1),
+            ratio(1, 1),
+            ratio(-1, 1),
+            ratio(6, 1),
+            ratio(-8, 1),
+            ratio(1, 3),
+            ratio(-2, 3),
+            ratio(9, 4),
+            ratio(1, 1024),
+            ratio(35, 12),
+            float(2.37),
+            float(-0.1),
+            float(1e-300),
+            float(3e200),
+            float(0.75),
+        ];
+        for a in &values {
+            for b in &values {
+                let product = multiply(a.clone(), b.clone());
+                // The comparison of the parts finds a fraction that is not
+                // in lowest terms. The operator `==` does not.
+                let expected = a * b;
+                assert_eq!(
+                    (product.numer(), product.denom()),
+                    (expected.numer(), expected.denom()),
+                    "{a} * {b}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn gcd_is_equal_to_the_general_algorithm() {
+        let big = |shift: u32| (BigInt::from(0x1234_5678_9abc_def1_u64) << shift) * 45;
+        let values = [
+            BigInt::zero(),
+            BigInt::one(),
+            BigInt::from(-1),
+            BigInt::from(12),
+            BigInt::from(-18),
+            BigInt::from(1024),
+            BigInt::from(-64),
+            BigInt::one() << 200,
+            BigInt::from(u128::MAX),
+            BigInt::from(u128::MAX) + 1,
+            big(3),
+            big(100),
+            -big(150),
+        ];
+        for a in &values {
+            for b in &values {
+                assert_eq!(gcd(a, b), Integer::gcd(a, b), "gcd({a}, {b})");
+            }
+        }
+    }
+
+    #[test]
+    fn constant_product_is_in_lowest_terms() {
+        let float = |f: f64| BigRational::from_float(f).unwrap();
+        let third = BigRational::new(1.into(), 3.into());
+        let constants = [
+            (Side::Numerator, float(2.37)),
+            (Side::Denominator, float(-0.3)),
+            (Side::Numerator, third.clone()),
+            (Side::Denominator, BigRational::from_integer(12.into())),
+            (Side::Numerator, float(48.0)),
+        ];
+        let product = constant_product(constants.clone()).unwrap();
+        let expected =
+            float(2.37) / float(-0.3) * third / BigRational::from_integer(12.into()) * float(48.0);
+        assert_eq!(
+            (product.numer(), product.denom()),
+            (expected.numer(), expected.denom())
+        );
+        assert_eq!(
+            constant_product([(Side::Denominator, BigRational::zero())]),
+            None
+        );
     }
 
     /// Returns the product of the constant `numer / denom` and the factor.

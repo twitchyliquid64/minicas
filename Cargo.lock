@@ -313,6 +313,7 @@ dependencies = [
 name = "minicas-core"
 version = "0.5.4"
 dependencies = [
+ "criterion",
  "itertools 0.16.0",
  "nom",
  "nom-language",
