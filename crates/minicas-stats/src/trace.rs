@@ -143,34 +143,38 @@ impl<'a, F: Float> BatchTrace<'a, F> {
             let floats: Vec<F> = constants.iter().map(|c| F::from_f64(*c)).collect();
             // The buffer for the margins of one comparison for one block.
             let mut column = Vec::new();
-            BlockEvaluator::<F>::new(&program, batch).run(&floats, Pass::Backward, |block| {
-                let first = samples.len();
-                for (position, comparison) in comparisons.iter().enumerate() {
-                    block.margins(*comparison, &mut column);
-                    margins[first * width + position..]
-                        .iter_mut()
-                        .step_by(width)
-                        .zip(&column)
-                        .for_each(|(out, margin)| *out = *margin);
-                }
-                samples.extend((0..block.len()).map(|row| {
-                    // A sample for which the root has no real value has
-                    // no derivatives.
-                    block.derivatives(row, &mut derivatives);
-                    Sample {
-                        root: block.root(row),
-                        residual: block.residual(row),
-                        derivatives_end: derivatives.len(),
+            BlockEvaluator::<F>::new(&program, batch).each_block(
+                &floats,
+                Pass::Backward,
+                |block| {
+                    let first = samples.len();
+                    for (position, comparison) in comparisons.iter().enumerate() {
+                        block.margins(*comparison, &mut column);
+                        margins[first * width + position..]
+                            .iter_mut()
+                            .step_by(width)
+                            .zip(&column)
+                            .for_each(|(out, margin)| *out = *margin);
                     }
-                }));
-                // The first block gives an estimate of the number of
-                // derivatives of the batch. One allocation of that size
-                // is faster than the growth of the buffer in steps.
-                if first == 0 {
-                    let blocks = sample_count.div_ceil(block.len().max(1));
-                    derivatives.reserve(derivatives.len() * (blocks - 1));
-                }
-            });
+                    samples.extend((0..block.len()).map(|row| {
+                        // A sample for which the root has no real value has
+                        // no derivatives.
+                        block.derivatives(row, &mut derivatives);
+                        Sample {
+                            root: block.root(row),
+                            residual: block.residual(row),
+                            derivatives_end: derivatives.len(),
+                        }
+                    }));
+                    // The first block gives an estimate of the number of
+                    // derivatives of the batch. One allocation of that size
+                    // is faster than the growth of the buffer in steps.
+                    if first == 0 {
+                        let blocks = sample_count.div_ceil(block.len().max(1));
+                        derivatives.reserve(derivatives.len() * (blocks - 1));
+                    }
+                },
+            );
         }
         Self {
             expr,

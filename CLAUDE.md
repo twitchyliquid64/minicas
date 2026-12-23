@@ -13,9 +13,9 @@ A small computer algebra system (CAS) in Rust.
   expression over a batch of samples (`ExprStats`), and the algorithms that
   use them: constant fitting, proposals for structural changes and numerical
   checks. It also has the float evaluator (`Program`, `Evaluator`) for a
-  loop that changes only the constants. The crate-private
-  `BlockEvaluator` evaluates blocks of samples for the trace, the fit and
-  the search for thresholds. `benches/eval.rs` measures them. If you
+  loop that changes only the constants. `BlockEvaluator` evaluates
+  blocks of samples for the trace, the fit, the search for thresholds and
+  a loop of a caller. `benches/eval.rs` measures them. If you
   change an operator, the test in `block.rs` compares the two evaluators.
   `PLAN_STATS.md` describes the design.
 - `minicas` (`crates/minicas`): the user-facing crate. It re-exports the other

@@ -266,6 +266,10 @@ with different constants. A
 constants, and its `Evaluator` evaluates each sample with `f64` or `f32`
 floats. Use these types for a loop of your own that changes only the
 constants.
+A `BlockEvaluator` evaluates the same program for blocks of samples. It
+is faster for a loop that evaluates each sample of the batch, and
+`BlockEvaluator::set_column` replaces the values of a variable between two
+evaluations.
 
 ```rust
 use minicas::prelude::*;

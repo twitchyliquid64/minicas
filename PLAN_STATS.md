@@ -116,7 +116,7 @@ Measured for one forward and one backward evaluation of one sample of `s[...] * 
 
 Measured for one fit of an embedding plus a constant over 20000 samples (release build): 21 ms with `Gauge::Free` and 39 ms with `Gauge::MinimumNorm` for 3 variants, 28 ms and 69 ms for 100 variants, 132 ms and 1854 ms for 300 variants. The eigenvalue method for the redundant directions is dense, and it needs several passes over the matrix.
 
-### 7. Block evaluator (`BlockEvaluator`, crate-private)
+### 7. Block evaluator (`BlockEvaluator`)
 
 `Evaluator` reads the operator of each node again for each sample. `BatchTrace::collect`, `fit_constants` and `tune_thresholds` evaluate each sample of the batch, so they use `BlockEvaluator`, which evaluates each node for a block of 512 samples:
 
@@ -127,6 +127,7 @@ Measured for one fit of an embedding plus a constant over 20000 samples (release
 - The evaluator computes each node that is not uniform for each sample, also in a branch or an entry that a sample does not select. The results of the root, the margins and the derivatives are the results of `Evaluator`. A margin is `None` for a sample that does not reach its comparison; the evaluator finds those samples from the conditions and the selectors above the comparison.
 - The backward pass visits the nodes in pre-order and writes one column of derivatives for each node that has a rational constant in its subexpressions. The derivative with respect to a constant in a uniform node is the derivative with respect to that node times the derivative of the node, which `Program::propagate` computes one time for each pass. An embedding gives the derivative of a sample to its selected entry only, so the cost of a sample does not depend on the number of uniform entries.
 - A test compares the two evaluators for a list of expressions and for random expressions, with `f32` and `f64`.
+- `BlockEvaluator` is public for a loop of a caller: `Program::block_evaluator`, `BlockEvaluator::run` and `Block`. `BlockEvaluator::set_column` replaces the values of one variable and keeps the plan and the buffers, for a caller that changes the values of a variable at each step. The plan changes only if the column gets or loses a value that is not finite.
 
 Measured with `cargo bench -p minicas-stats` for 10000 samples (release build, Apple silicon). The first time is for `Evaluator` and the second time is for `BlockEvaluator`:
 

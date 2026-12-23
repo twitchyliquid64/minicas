@@ -9,10 +9,16 @@
 //!
 //! The two evaluators give the same results. They use the same functions
 //! for the result and the partial derivatives of each operator.
+//!
+//! [BlockEvaluator::set_column] replaces the values of one variable, so a
+//! loop that changes the values of a variable at each step builds the
+//! evaluator one time.
 use crate::batch::Batch;
 use crate::eval::{arithmetic, binary, compare, finite, origin, passed, propagated, unary};
 use crate::float::Float;
-use crate::program::{ErrorKind, NodeValue, Op, Program, binary_partials, unary_partial};
+use crate::program::{
+    ErrorKind, NodeValue, Op, Program, ProgramError, binary_partials, unary_partial,
+};
 use minicas_core::ast::{BinaryOp, CmpOp, NodeId, UnaryOp};
 use std::mem::take;
 use std::ops::Range;
@@ -24,13 +30,57 @@ use std::ops::Range;
 pub(crate) const BLOCK_SIZE: usize = 512;
 
 /// The results that [BlockEvaluator::run] computes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Pass {
+///
+/// ```
+/// # use minicas_core::ast::Node;
+/// # use minicas_stats::{Batch, Pass, Program};
+/// let n: Node = "3 * x".parse().unwrap();
+/// let batch = Batch::new([("x", vec![1.0, 2.0])]).unwrap();
+/// let program = Program::new(&n);
+/// let mut evaluator = program.block_evaluator::<f64>(&batch);
+/// let mut derivatives = Vec::new();
+/// // A forward pass computes no derivatives.
+/// evaluator
+///     .run(&[3.0], Pass::Forward, |block| block.derivatives(1, &mut derivatives))
+///     .unwrap();
+/// assert_eq!(derivatives, vec![]);
+/// evaluator
+///     .run(&[3.0], Pass::Backward, |block| block.derivatives(1, &mut derivatives))
+///     .unwrap();
+/// assert_eq!(derivatives, vec![(0, 2.0)]);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Pass {
     /// The value of each node.
     Forward,
     /// The value of each node, and the derivative of the root with respect
     /// to each constant.
     Backward,
+}
+
+/// An error from [BlockEvaluator::set_column].
+#[derive(Debug, Clone, PartialEq, Eq, Hash, thiserror::Error)]
+pub enum ColumnError {
+    /// The program has no variable with the name.
+    #[error("the program has no variable `{0}`")]
+    UnknownVariable(String),
+    /// The batch of the evaluator has no column of real values for the
+    /// variable: it has no column with the name, or the column holds
+    /// variants of an enumeration type.
+    #[error("the batch has no column of real values for the variable `{0}`")]
+    NoRealColumn(String),
+    /// The number of values is not the number of samples.
+    #[error(
+        "there are {found} values for the variable `{name}`, but the batch has {expected} samples"
+    )]
+    LengthMismatch {
+        /// The name of the variable.
+        name: String,
+        /// The number of samples of the batch.
+        expected: usize,
+        /// The number of values.
+        found: usize,
+    },
 }
 
 /// The values of one variable of a program for each sample.
@@ -358,8 +408,9 @@ impl Plan {
         // parent gets no derivative for each sample: the backward pass
         // does not visit the operands of a uniform node.
         let in_uniform = |id: NodeId| index.parent(id).is_some_and(|p| uniform[p.index()]);
+        // An identifier that the program does not have requests nothing.
         let mut on_request = vec![false; count];
-        for id in requested {
+        for id in requested.iter().filter(|id| id.index() < count) {
             std::iter::successors(Some(*id), |id| index.parent(*id))
                 .filter(|id| live[id.index()] && differentiable[id.index()] && !in_uniform(*id))
                 .for_each(|id| on_request[id.index()] = true);
@@ -414,9 +465,55 @@ impl Plan {
 ///   variable is the product of the derivative with respect to that
 ///   subexpression and the derivative of that subexpression. The rounding
 ///   error of the product can differ in the last bit.
+///
+/// [BlockEvaluator::run] evaluates each sample with the constants that the
+/// caller gives, and gives the results of each block of samples to a
+/// function. A [Block] gives the results of each sample.
+///
+/// ```
+/// use minicas_core::ast::Node;
+/// use minicas_stats::{Batch, Pass, Program};
+///
+/// // The target is 3x. Fit the constant with gradient descent.
+/// let n: Node = "1 * x".parse().unwrap();
+/// let batch = Batch::new([("x", vec![1.0, 2.0, 3.0])])
+///     .unwrap()
+///     .with_targets(vec![3.0, 6.0, 9.0])
+///     .unwrap();
+/// let program = Program::new(&n);
+/// let mut evaluator = program.block_evaluator::<f64>(&batch);
+/// let mut constants: Vec<f64> = program.constants(&n).unwrap();
+/// // The buffer for the derivatives of one sample.
+/// let mut derivatives = Vec::new();
+/// for _ in 0..100 {
+///     // The gradient of the loss with respect to each constant.
+///     let mut gradient = vec![0.0; constants.len()];
+///     evaluator
+///         .run(&constants, Pass::Backward, |block| {
+///             for row in 0..block.len() {
+///                 let Some(residual) = block.residual(row) else {
+///                     continue;
+///                 };
+///                 derivatives.clear();
+///                 block.derivatives(row, &mut derivatives);
+///                 for (position, derivative) in &derivatives {
+///                     gradient[*position] -= residual * derivative;
+///                 }
+///             }
+///         })
+///         .unwrap();
+///     constants
+///         .iter_mut()
+///         .zip(&gradient)
+///         .for_each(|(constant, g)| *constant -= 0.05 * g);
+/// }
+/// assert!((constants[0] - 3.0).abs() < 1e-9);
+/// ```
 #[derive(Debug, Clone)]
-pub(crate) struct BlockEvaluator<'a, F> {
+pub struct BlockEvaluator<'a, F> {
     program: &'a Program,
+    /// The nodes that [BlockEvaluator::with_sensitivities] got.
+    requested: Vec<NodeId>,
     /// The values of each variable of the program.
     inputs: Vec<Input<F>>,
     /// For each selector of the program, the position of the selected
@@ -449,24 +546,107 @@ pub(crate) struct BlockEvaluator<'a, F> {
     scratch: (Vec<F>, Vec<F>),
 }
 
+impl Program {
+    /// Returns an evaluator of the program for blocks of samples of the
+    /// batch. See [BlockEvaluator::new].
+    ///
+    /// ```
+    /// # use minicas_core::ast::Node;
+    /// # use minicas_stats::{Batch, Pass, Program};
+    /// let n: Node = "3 * x + 1".parse().unwrap();
+    /// let batch = Batch::new([("x", vec![0.0, 2.0])]).unwrap();
+    /// let program = Program::new(&n);
+    /// let mut evaluator = program.block_evaluator::<f32>(&batch);
+    /// let mut roots = Vec::new();
+    /// evaluator
+    ///     .run(&[3.0, 1.0], Pass::Forward, |block| {
+    ///         roots.extend((0..block.len()).map(|row| block.root(row)));
+    ///     })
+    ///     .unwrap();
+    /// assert_eq!(roots, vec![Some(1.0), Some(7.0)]);
+    /// ```
+    pub fn block_evaluator<F: Float>(&self, batch: &Batch) -> BlockEvaluator<'_, F> {
+        BlockEvaluator::new(self, batch)
+    }
+
+    /// Returns an iterator over the identifiers of the nodes that are the
+    /// variable `name`, in pre-order. The selector of an embedding is not
+    /// a node.
+    ///
+    /// ```
+    /// # use minicas_core::ast::Node;
+    /// # use minicas_stats::Program;
+    /// let n: Node = "x * (y + x)".parse().unwrap();
+    /// let program = Program::new(&n);
+    /// let paths: Vec<Vec<usize>> = program
+    ///     .variable_ids("x")
+    ///     .map(|id| program.index().path(id).unwrap().iter().collect())
+    ///     .collect();
+    /// assert_eq!(paths, vec![vec![0], vec![1, 1]]);
+    /// assert_eq!(program.variable_ids("z").count(), 0);
+    /// ```
+    pub fn variable_ids(&self, name: &str) -> impl Iterator<Item = NodeId> + '_ {
+        let position = self.variables().position(|variable| variable == name);
+        self.ops()
+            .filter(move |(_, op)| matches!(op, Op::Var(p) if Some(*p) == position))
+            .map(|(id, _)| id)
+    }
+}
+
 impl<'a, F: Float> BlockEvaluator<'a, F> {
     /// Returns an evaluator of the program for the samples of the batch.
     /// The evaluator converts the columns of the batch to the float type
     /// one time. See [Program::evaluator] for the result of a variable or
     /// a selector that the batch does not have.
-    pub(crate) fn new(program: &'a Program, batch: &Batch) -> Self {
+    ///
+    /// ```
+    /// # use minicas_core::ast::Node;
+    /// # use minicas_stats::{Batch, BlockEvaluator, Program};
+    /// let n: Node = "3 * x".parse().unwrap();
+    /// let batch = Batch::new([("x", vec![1.0, 2.0])]).unwrap();
+    /// let program = Program::new(&n);
+    /// let evaluator = BlockEvaluator::<f64>::new(&program, &batch);
+    /// assert_eq!(evaluator.sample_count(), 2);
+    /// ```
+    pub fn new(program: &'a Program, batch: &Batch) -> Self {
         Self::with_sensitivities(program, batch, &[])
     }
 
     /// Returns an evaluator of the program for the samples of the batch.
     /// See [BlockEvaluator::new]. A backward pass also computes the
     /// derivative of the root with respect to each node in `nodes`, which
-    /// [Block::sensitivities] returns.
-    pub(crate) fn with_sensitivities(
-        program: &'a Program,
-        batch: &Batch,
-        nodes: &[NodeId],
-    ) -> Self {
+    /// [Block::sensitivities] returns. An identifier that the program does
+    /// not have has no effect.
+    ///
+    /// [Program::variable_ids] gives the nodes of a variable. The
+    /// derivative of the root with respect to a variable is the sum of the
+    /// derivatives with respect to its nodes.
+    ///
+    /// ```
+    /// # use minicas_core::ast::Node;
+    /// # use minicas_stats::{Batch, BlockEvaluator, Pass, Program};
+    /// let n: Node = "x * (y + x)".parse().unwrap();
+    /// let batch = Batch::new([("x", vec![1.0, 2.0]), ("y", vec![5.0, 7.0])]).unwrap();
+    /// let program = Program::new(&n);
+    /// let nodes: Vec<_> = program.variable_ids("x").collect();
+    /// let mut evaluator = BlockEvaluator::<f64>::with_sensitivities(&program, &batch, &nodes);
+    /// // The derivative of the root with respect to `x` for each sample.
+    /// let mut by_x = vec![0.0; evaluator.sample_count()];
+    /// evaluator
+    ///     .run(&[], Pass::Backward, |block| {
+    ///         for node in &nodes {
+    ///             let sensitivities = block.sensitivities(*node).unwrap();
+    ///             by_x[block.first_sample()..][..block.len()]
+    ///                 .iter_mut()
+    ///                 .zip(sensitivities)
+    ///                 .for_each(|(sum, s)| *sum += s);
+    ///         }
+    ///     })
+    ///     .unwrap();
+    /// // The derivative is y + 2x.
+    /// assert_eq!(by_x, vec![7.0, 11.0]);
+    /// ```
+    pub fn with_sensitivities(program: &'a Program, batch: &Batch, nodes: &[NodeId]) -> Self {
         let convert =
             |column: &[f64]| -> Vec<F> { column.iter().map(|x| F::from_f64(*x)).collect() };
         let inputs: Vec<Input<F>> = program
@@ -495,6 +675,7 @@ impl<'a, F: Float> BlockEvaluator<'a, F> {
         let count = program.index().node_count();
         Self {
             program,
+            requested: nodes.to_vec(),
             inputs,
             selectors,
             targets: batch.targets().map(convert),
@@ -511,19 +692,136 @@ impl<'a, F: Float> BlockEvaluator<'a, F> {
     }
 
     /// Returns the number of samples of the batch.
-    pub(crate) fn sample_count(&self) -> usize {
+    pub fn sample_count(&self) -> usize {
         self.sample_count
+    }
+
+    /// Replaces the values of the variable `name` with `values`, which has
+    /// one value for each sample. The next [BlockEvaluator::run] uses the
+    /// new values. The evaluator keeps its buffers, so this is faster
+    /// than a new evaluator for a new batch.
+    ///
+    /// A value that is NaN or infinite gives an [ErrorKind::Overflow]
+    /// error for its sample.
+    ///
+    /// ```
+    /// # use minicas_core::ast::Node;
+    /// # use minicas_stats::{Batch, ColumnError, Pass, Program};
+    /// let n: Node = "3 * x".parse().unwrap();
+    /// let batch = Batch::new([("x", vec![1.0, 2.0])]).unwrap();
+    /// let program = Program::new(&n);
+    /// let mut evaluator = program.block_evaluator::<f64>(&batch);
+    /// evaluator.set_column("x", &[10.0, 20.0]).unwrap();
+    /// let mut roots = Vec::new();
+    /// evaluator
+    ///     .run(&[3.0], Pass::Forward, |block| {
+    ///         roots.extend((0..block.len()).map(|row| block.root(row)));
+    ///     })
+    ///     .unwrap();
+    /// assert_eq!(roots, vec![Some(30.0), Some(60.0)]);
+    /// assert_eq!(
+    ///     evaluator.set_column("y", &[1.0, 2.0]),
+    ///     Err(ColumnError::UnknownVariable("y".to_string()))
+    /// );
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// - [ColumnError::UnknownVariable] if the program has no variable
+    ///   with the name.
+    /// - [ColumnError::NoRealColumn] if the batch of the evaluator has no
+    ///   column of real values for the variable.
+    /// - [ColumnError::LengthMismatch] if the number of values is not the
+    ///   number of samples.
+    ///
+    /// The evaluator does not change if there is an error.
+    pub fn set_column(&mut self, name: &str, values: &[F]) -> Result<(), ColumnError> {
+        let position = self
+            .program
+            .variables()
+            .position(|variable| variable == name)
+            .ok_or_else(|| ColumnError::UnknownVariable(name.to_string()))?;
+        let Input::Real {
+            values: column,
+            finite,
+        } = &mut self.inputs[position]
+        else {
+            return Err(ColumnError::NoRealColumn(name.to_string()));
+        };
+        if values.len() != column.len() {
+            return Err(ColumnError::LengthMismatch {
+                name: name.to_string(),
+                expected: column.len(),
+                found: values.len(),
+            });
+        }
+        column.copy_from_slice(values);
+        let was_finite = std::mem::replace(finite, values.iter().all(|x| x.is_finite()));
+        // The plan has a buffer for a variable only if a value of the
+        // variable is not finite.
+        if was_finite != *finite {
+            self.plan = Plan::new(self.program, &self.inputs, &self.selectors, &self.requested);
+        }
+        Ok(())
     }
 
     /// Evaluates the program for each sample, and calls `visit` with the
     /// results of each block of samples, in the order of the samples.
     /// `constants` has one value for each identifier in
-    /// [Program::constant_ids].
+    /// [Program::constant_ids]. A batch with no samples has no blocks.
+    ///
+    /// ```
+    /// # use minicas_core::ast::Node;
+    /// # use minicas_stats::{Batch, Pass, Program, ProgramError};
+    /// let n: Node = "3 * x".parse().unwrap();
+    /// let batch = Batch::new([("x", vec![1.0, 2.0])]).unwrap();
+    /// let program = Program::new(&n);
+    /// let mut evaluator = program.block_evaluator::<f64>(&batch);
+    /// let mut sum = 0.0;
+    /// // The same evaluator evaluates the batch for each list of constants.
+    /// for constants in [[3.0], [5.0]] {
+    ///     evaluator
+    ///         .run(&constants, Pass::Forward, |block| {
+    ///             sum += (0..block.len()).filter_map(|row| block.root(row)).sum::<f64>();
+    ///         })
+    ///         .unwrap();
+    /// }
+    /// assert_eq!(sum, 24.0);
+    /// assert_eq!(
+    ///     evaluator.run(&[], Pass::Forward, |_| {}),
+    ///     Err(ProgramError::ConstantCount { expected: 1, found: 0 })
+    /// );
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns [ProgramError::ConstantCount] if the number of constants is
+    /// wrong. The evaluator then does not call `visit`.
+    pub fn run(
+        &mut self,
+        constants: &[F],
+        pass: Pass,
+        visit: impl FnMut(&Block<'_, F>),
+    ) -> Result<(), ProgramError> {
+        let expected = self.program.constant_ids().len();
+        if constants.len() != expected {
+            return Err(ProgramError::ConstantCount {
+                expected,
+                found: constants.len(),
+            });
+        }
+        self.each_block(constants, pass, visit);
+        Ok(())
+    }
+
+    /// Evaluates the program for each sample, and calls `visit` with the
+    /// results of each block. See [BlockEvaluator::run]. This is the
+    /// function for a caller that has the constants of the program.
     ///
     /// # Panics
     ///
     /// Panics if the number of constants is wrong.
-    pub(crate) fn run(
+    pub(crate) fn each_block(
         &mut self,
         constants: &[F],
         pass: Pass,
@@ -1310,9 +1608,32 @@ fn embed_block<F: Float>(positions: &[u32], views: &[View<'_, F>], out: &mut Buf
 }
 
 /// The results of a [BlockEvaluator] for one block of samples. A row is
-/// the position of a sample in the block.
+/// the position of a sample in the block. The sample at `row` is the
+/// sample at `first_sample() + row` of the batch.
+///
+/// ```
+/// # use minicas_core::ast::Node;
+/// # use minicas_stats::{Batch, Pass, Program};
+/// let n: Node = "3 * x".parse().unwrap();
+/// let batch = Batch::new([("x", vec![1.0, 2.0])])
+///     .unwrap()
+///     .with_targets(vec![4.0, 4.0])
+///     .unwrap();
+/// let program = Program::new(&n);
+/// let mut evaluator = program.block_evaluator::<f64>(&batch);
+/// evaluator
+///     .run(&[3.0], Pass::Backward, |block| {
+///         assert_eq!((block.first_sample(), block.len()), (0, 2));
+///         assert_eq!(block.root(1), Some(6.0));
+///         assert_eq!(block.residual(1), Some(-2.0));
+///         let mut derivatives = Vec::new();
+///         block.derivatives(1, &mut derivatives);
+///         assert_eq!(derivatives, vec![(0, 2.0)]);
+///     })
+///     .unwrap();
+/// ```
 #[derive(Debug)]
-pub(crate) struct Block<'e, F> {
+pub struct Block<'e, F> {
     evaluator: &'e BlockEvaluator<'e, F>,
     rows: Range<usize>,
     /// The results of the root.
@@ -1346,15 +1667,18 @@ enum Source<'e, F> {
     },
 }
 
+// A block has one sample or more, so `is_empty` has no use.
+#[allow(clippy::len_without_is_empty)]
 impl<F: Float> Block<'_, F> {
-    /// Returns the number of samples of the block.
-    pub(crate) fn len(&self) -> usize {
+    /// Returns the number of samples of the block. The number is not
+    /// zero.
+    pub fn len(&self) -> usize {
         self.rows.len()
     }
 
     /// Returns the position in the batch of the first sample of the
     /// block.
-    pub(crate) fn first_sample(&self) -> usize {
+    pub fn first_sample(&self) -> usize {
         self.rows.start
     }
 
@@ -1382,27 +1706,69 @@ impl<F: Float> Block<'_, F> {
     /// - the node, and each node below it, was not given to
     ///   [BlockEvaluator::with_sensitivities],
     /// - the node changes the root only through a condition,
-    /// - the parent of the node is uniform. The derivative with respect
-    ///   to the node is then the derivative with respect to the uniform
-    ///   node that has no uniform parent, times one number for the batch.
-    pub(crate) fn sensitivities(&self, id: NodeId) -> Option<&[F]> {
+    /// - the parent of the node has no variable of the batch in its
+    ///   subexpressions, so it has the same value for each sample. The
+    ///   derivative with respect to the node is then the derivative with
+    ///   respect to the highest node above it that has the same value for
+    ///   each sample, times one number for the batch,
+    /// - the program has no node with the identifier.
+    ///
+    /// See [BlockEvaluator::with_sensitivities] for an example.
+    pub fn sensitivities(&self, id: NodeId) -> Option<&[F]> {
         let evaluator = self.evaluator;
-        (self.pass == Pass::Backward && evaluator.plan.columns[id.index()])
+        let requested = evaluator.plan.columns.get(id.index()).copied();
+        (self.pass == Pass::Backward && requested == Some(true))
             .then(|| evaluator.sensitivities[id.index()].as_slice())
     }
 
     /// Returns the value of the root for the sample at `row`, or `None`
     /// if the root has no real value.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the block has no sample at `row`.
     #[inline]
-    pub(crate) fn root(&self, row: usize) -> Option<F> {
+    pub fn root(&self, row: usize) -> Option<F> {
         self.root.get(row).real()
+    }
+
+    /// Returns the result of the root for the sample at `row`. The result
+    /// gives the kind of the error of a sample with no value.
+    ///
+    /// ```
+    /// # use minicas_core::ast::Node;
+    /// # use minicas_stats::{Batch, ErrorKind, NodeValue, Pass, Program};
+    /// let n: Node = "1 / x".parse().unwrap();
+    /// let batch = Batch::new([("x", vec![0.0, 2.0])]).unwrap();
+    /// let program = Program::new(&n);
+    /// let mut results = Vec::new();
+    /// program
+    ///     .block_evaluator::<f64>(&batch)
+    ///     .run(&[1.0], Pass::Forward, |block| {
+    ///         results.extend((0..block.len()).map(|row| block.result(row)));
+    ///     })
+    ///     .unwrap();
+    /// let error = NodeValue::Error { kind: ErrorKind::DivByZero, origin: true };
+    /// assert_eq!(results, vec![error, NodeValue::Real(0.5)]);
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics if the block has no sample at `row`.
+    #[inline]
+    pub fn result(&self, row: usize) -> NodeValue<F> {
+        self.root.get(row)
     }
 
     /// Returns the target minus the value of the root for the sample at
     /// `row`. Returns `None` if the batch has no targets or the root has
     /// no real value.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the block has no sample at `row`.
     #[inline]
-    pub(crate) fn residual(&self, row: usize) -> Option<F> {
+    pub fn residual(&self, row: usize) -> Option<F> {
         let target = self.evaluator.targets.as_deref()?[self.rows.start + row];
         self.root(row).map(|value| target - value)
     }
@@ -1410,8 +1776,17 @@ impl<F: Float> Block<'_, F> {
     /// Appends to `out` the position of each constant that has an effect
     /// on the sample at `row` in the constants of the program, and the
     /// derivative of the root with respect to it. The constants are in
-    /// pre-order. The pass must be [Pass::Backward].
-    pub(crate) fn derivatives(&self, row: usize, out: &mut Vec<(usize, F)>) {
+    /// pre-order. A constant that is not in the list has a derivative of
+    /// zero. The function does not remove the content of `out`, so one
+    /// buffer can hold the derivatives of many samples.
+    ///
+    /// Appends nothing if the pass is not [Pass::Backward], or if the root
+    /// has no real value for the sample.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the block has no sample at `row`.
+    pub fn derivatives(&self, row: usize, out: &mut Vec<(usize, F)>) {
         // The loops append to `out` at each step. They run for each
         // sample, and they are faster than a chain of iterators here.
         for source in &self.sources {
@@ -1621,7 +1996,7 @@ mod tests {
         let comparisons = comparisons(&program);
         let mut evaluator = BlockEvaluator::<F>::new(&program, batch);
         let mut samples = Vec::new();
-        evaluator.run(&constants, Pass::Backward, |block| {
+        evaluator.each_block(&constants, Pass::Backward, |block| {
             let columns: Vec<Vec<Option<F>>> = comparisons
                 .iter()
                 .map(|id| {
@@ -1643,7 +2018,7 @@ mod tests {
         });
         // A forward pass gives the same values of the root.
         let mut roots = Vec::new();
-        evaluator.run(&constants, Pass::Forward, |block| {
+        evaluator.each_block(&constants, Pass::Forward, |block| {
             roots.extend((0..block.len()).map(|row| block.root(row)));
         });
         assert_eq!(roots, samples.iter().map(|s| s.0).collect::<Vec<_>>());
@@ -1776,7 +2151,7 @@ mod tests {
                     .collect()
             })
             .collect();
-        BlockEvaluator::<f64>::with_sensitivities(&program, batch, &ids).run(
+        BlockEvaluator::<f64>::with_sensitivities(&program, batch, &ids).each_block(
             &constants,
             Pass::Backward,
             |block| {
@@ -1831,12 +2206,162 @@ mod tests {
         let program = Program::new(&n);
         let x = program.index().id_at([1]).unwrap();
         let mut evaluator = BlockEvaluator::<f64>::with_sensitivities(&program, &batch, &[x]);
-        evaluator.run(&[2.0], Pass::Forward, |block| {
+        evaluator.each_block(&[2.0], Pass::Forward, |block| {
             assert_eq!(block.sensitivities(x), None);
         });
-        evaluator.run(&[2.0], Pass::Backward, |block| {
+        evaluator.each_block(&[2.0], Pass::Backward, |block| {
             assert_eq!(block.sensitivities(x), Some([2.0, 2.0].as_slice()));
         });
+    }
+
+    /// The results of one sample: the result of the root, the derivative
+    /// of the root with respect to each constant that has an effect, and
+    /// the derivative of the root with respect to one node.
+    type Derived = (NodeValue<f64>, Vec<(usize, f64)>, Option<f64>);
+
+    /// Returns the results of each sample. `node` is the node for the
+    /// derivative of the root.
+    fn results(
+        evaluator: &mut BlockEvaluator<'_, f64>,
+        constants: &[f64],
+        node: NodeId,
+    ) -> Vec<Derived> {
+        let mut samples = Vec::new();
+        evaluator
+            .run(constants, Pass::Backward, |block| {
+                samples.extend((0..block.len()).map(|row| {
+                    let mut derivatives = Vec::new();
+                    block.derivatives(row, &mut derivatives);
+                    let sensitivity = block.sensitivities(node).map(|column| column[row]);
+                    (block.result(row), derivatives, sensitivity)
+                }));
+            })
+            .unwrap();
+        samples
+    }
+
+    #[test]
+    fn set_column_agrees_with_a_new_evaluator() {
+        let n: Node = "{2 * x + y if x < 0.5; otherwise 3 * x * y} / g"
+            .parse()
+            .unwrap();
+        let program = Program::new(&n);
+        let constants: Vec<f64> = program.constants(&n).unwrap();
+        let x = program.variable_ids("x").next().unwrap();
+        let count = BLOCK_SIZE + 190;
+        let mut random = Random(17);
+        let mut column = |low: f64, high: f64| -> Vec<f64> {
+            (0..count).map(|_| random.real(low, high)).collect()
+        };
+        let (first, second, y) = (column(-2.0, 2.0), column(-2.0, 2.0), column(0.5, 4.0));
+        let g: Vec<f64> = column(-3.0, 3.0).into_iter().map(f64::round).collect();
+        let batch = |x: &[f64]| {
+            Batch::new([("x", x.to_vec()), ("y", y.clone()), ("g", g.clone())]).unwrap()
+        };
+        let expected = |values: &[f64]| {
+            let mut evaluator = BlockEvaluator::with_sensitivities(&program, &batch(values), &[x]);
+            results(&mut evaluator, &constants, x)
+        };
+        let mut evaluator = BlockEvaluator::with_sensitivities(&program, &batch(&first), &[x]);
+        assert_eq!(results(&mut evaluator, &constants, x), expected(&first));
+        evaluator.set_column("x", &second).unwrap();
+        assert_eq!(results(&mut evaluator, &constants, x), expected(&second));
+        evaluator.set_column("x", &first).unwrap();
+        assert_eq!(results(&mut evaluator, &constants, x), expected(&first));
+    }
+
+    #[test]
+    fn set_column_accepts_a_value_that_is_not_finite() {
+        let n: Node = "2 * x + 1".parse().unwrap();
+        let batch = Batch::new([("x", vec![1.0, 2.0])]).unwrap();
+        let program = Program::new(&n);
+        let x = program.variable_ids("x").next().unwrap();
+        let mut evaluator = BlockEvaluator::<f64>::with_sensitivities(&program, &batch, &[x]);
+        let overflow = NodeValue::Error {
+            kind: ErrorKind::Overflow,
+            origin: false,
+        };
+        evaluator.set_column("x", &[f64::INFINITY, 3.0]).unwrap();
+        let found = results(&mut evaluator, &[2.0, 1.0], x);
+        assert_eq!(found[0].0, overflow);
+        assert_eq!(found[0].1, vec![]);
+        assert_eq!(
+            found[1],
+            (NodeValue::Real(7.0), vec![(0, 3.0), (1, 1.0)], Some(2.0))
+        );
+        // The evaluator has no error after the column is finite again.
+        evaluator.set_column("x", &[4.0, 3.0]).unwrap();
+        let found = results(&mut evaluator, &[2.0, 1.0], x);
+        assert_eq!(
+            found[0],
+            (NodeValue::Real(9.0), vec![(0, 4.0), (1, 1.0)], Some(2.0))
+        );
+    }
+
+    #[test]
+    fn set_column_rejects_a_column_that_it_cannot_replace() {
+        let n: Node = "s[A: 1, B: 2] * x + missing".parse().unwrap();
+        let ty = EnumTy::new(["A", "B"]).unwrap();
+        let batch = Batch::new([("x", vec![1.0, 2.0]), ("other", vec![1.0, 2.0])])
+            .unwrap()
+            .with_categories("s", ty.clone(), (0..2).map(|i| ty.variant_at(i).unwrap()))
+            .unwrap();
+        let program = Program::new(&n);
+        let mut evaluator = BlockEvaluator::<f64>::new(&program, &batch);
+        let name = |name: &str| name.to_string();
+        assert_eq!(
+            evaluator.set_column("other", &[1.0, 2.0]),
+            Err(ColumnError::UnknownVariable(name("other")))
+        );
+        assert_eq!(
+            evaluator.set_column("s", &[1.0, 2.0]),
+            Err(ColumnError::NoRealColumn(name("s")))
+        );
+        assert_eq!(
+            evaluator.set_column("missing", &[1.0, 2.0]),
+            Err(ColumnError::NoRealColumn(name("missing")))
+        );
+        assert_eq!(
+            evaluator.set_column("x", &[1.0]),
+            Err(ColumnError::LengthMismatch {
+                name: name("x"),
+                expected: 2,
+                found: 1
+            })
+        );
+    }
+
+    #[test]
+    fn run_rejects_a_wrong_number_of_constants() {
+        let n: Node = "2 * x".parse().unwrap();
+        let batch = Batch::new([("x", vec![1.0, 2.0])]).unwrap();
+        let program = Program::new(&n);
+        let mut blocks = 0;
+        let result =
+            BlockEvaluator::<f64>::new(&program, &batch).run(&[], Pass::Forward, |_| blocks += 1);
+        assert_eq!(
+            result,
+            Err(ProgramError::ConstantCount {
+                expected: 1,
+                found: 0
+            })
+        );
+        assert_eq!(blocks, 0);
+    }
+
+    #[test]
+    fn sensitivities_of_an_unknown_node_are_none() {
+        let small: Node = "2 * x".parse().unwrap();
+        let large: Node = "2 * x + 3 * y + 1".parse().unwrap();
+        let batch = Batch::new([("x", vec![1.0, 2.0])]).unwrap();
+        let program = Program::new(&small);
+        let unknown = Program::new(&large).index().ids().last().unwrap();
+        let mut evaluator = BlockEvaluator::<f64>::with_sensitivities(&program, &batch, &[unknown]);
+        evaluator
+            .run(&[2.0], Pass::Backward, |block| {
+                assert_eq!(block.sensitivities(unknown), None);
+            })
+            .unwrap();
     }
 
     #[test]
@@ -1845,7 +2370,8 @@ mod tests {
         let batch = Batch::new([("x", Vec::new())]).unwrap();
         let program = Program::new(&n);
         let mut blocks = 0;
-        BlockEvaluator::<f64>::new(&program, &batch).run(&[2.0], Pass::Backward, |_| blocks += 1);
+        BlockEvaluator::<f64>::new(&program, &batch)
+            .each_block(&[2.0], Pass::Backward, |_| blocks += 1);
         assert_eq!(blocks, 0);
     }
 }

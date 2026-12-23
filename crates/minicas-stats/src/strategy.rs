@@ -480,7 +480,7 @@ fn mean_loss<F: Float>(
     loss: Loss,
 ) -> (f64, usize) {
     let mut losses = Mean::default();
-    evaluator.run(constants, Pass::Forward, |block| {
+    evaluator.each_block(constants, Pass::Forward, |block| {
         // A sample for which the expression has no real value has no
         // residual. The caller compares the count of residuals.
         (0..block.len())
@@ -525,7 +525,7 @@ fn sample_losses<F: Float>(
     sample_count: usize,
 ) -> Vec<Option<f64>> {
     let mut losses = vec![None; sample_count];
-    evaluator.run(constants, Pass::Forward, |block| {
+    evaluator.each_block(constants, Pass::Forward, |block| {
         losses[block.first_sample()..][..block.len()]
             .iter_mut()
             .enumerate()

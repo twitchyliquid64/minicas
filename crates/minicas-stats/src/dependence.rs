@@ -618,7 +618,7 @@ pub fn dependences(
     let (mut count, mut squares) = (0usize, 0.0);
     // The side effects on the sums dominate, so the visit of a block uses
     // loops.
-    BlockEvaluator::<f64>::with_sensitivities(&program, &sample, &ids).run(
+    BlockEvaluator::<f64>::with_sensitivities(&program, &sample, &ids).each_block(
         &constants,
         Pass::Backward,
         |block| {

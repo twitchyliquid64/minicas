@@ -73,6 +73,13 @@
 //! are available for a loop of your own. The float type is a parameter
 //! ([Float]): `f64` or `f32`.
 //!
+//! An [Evaluator] evaluates one sample at a time. A [BlockEvaluator]
+//! evaluates the same program for blocks of samples, which is faster for a
+//! loop that evaluates each sample of the batch. It also gives the
+//! derivative of the root with respect to selected nodes, and
+//! [BlockEvaluator::set_column] replaces the values of a variable between
+//! two evaluations.
+//!
 //! ```
 //! use minicas_core::ast::Node;
 //! use minicas_stats::{Batch, Program};
@@ -111,6 +118,7 @@ pub use float::Float;
 mod program;
 pub use program::{ErrorKind, NodeValue, Program, ProgramError};
 mod block;
+pub use block::{Block, BlockEvaluator, ColumnError, Pass};
 mod eval;
 pub use eval::{Backward, Evaluator, Forward};
 mod stats;

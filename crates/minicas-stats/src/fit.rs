@@ -423,7 +423,7 @@ impl<'a, F: Float> Model<'a, F> {
         // embedding, so the row has few items.
         let mut derivatives: Vec<(usize, F)> = Vec::new();
         let mut row: Vec<(usize, f64)> = Vec::with_capacity(slots.len());
-        evaluator.run(&floats, Pass::Backward, |block| {
+        evaluator.each_block(&floats, Pass::Backward, |block| {
             for sample in 0..block.len() {
                 let Some(root) = block.root(sample).map(F::to_f64) else {
                     continue;
