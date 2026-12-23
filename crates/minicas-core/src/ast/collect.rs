@@ -160,8 +160,49 @@ pub fn product_factors(n: &Node) -> Vec<(Side, &Node)> {
 /// assert!(!collect_like_terms(&mut n));
 /// ```
 pub fn collect_like_terms(n: &mut Node) -> bool {
+    collect_like_terms_with(n, Coefficients::default())
+}
+
+/// The form of the constant coefficient of a product that
+/// [collect_like_terms_with] builds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum Coefficients {
+    /// The numerator of a fractional coefficient is an integer factor of the
+    /// numerator of the product. The denominator of the coefficient is an
+    /// integer factor of the denominator of the product: `x / 2` and
+    /// `(3 * x) / 4`. [collect_like_terms] uses this form.
+    #[default]
+    Split,
+    /// The coefficient is one constant, and it is the first factor of the
+    /// numerator of the product: `1/2 * x` and `3/4 * x`. A fitted constant
+    /// stays a factor and does not become a divisor.
+    Whole,
+}
+
+/// Combines the like terms of each sum and the like factors of each product
+/// in the expression, as [collect_like_terms] does. `coefficients` is the
+/// form of the constant coefficient of each product that changes. Returns
+/// true if the expression changed.
+///
+/// With [Coefficients::Whole], a product changes also if its constant
+/// factors are not one constant in front of the other factors.
+///
+/// ```
+/// # use minicas_core::ast::{Coefficients, Node, collect_like_terms_with};
+/// let half = Node::constant(Node::try_from("1 / 2").unwrap().finite_eval(&()).unwrap());
+///
+/// let mut n = Node::try_from("x / 2").unwrap();
+/// assert!(collect_like_terms_with(&mut n, Coefficients::Whole));
+/// assert_eq!(n, half.clone() * Node::var("x"));
+///
+/// let mut n = half.clone() * Node::var("x");
+/// assert!(!collect_like_terms_with(&mut n, Coefficients::Whole));
+/// assert!(collect_like_terms_with(&mut n, Coefficients::Split));
+/// assert_eq!(n, Node::try_from("x / 2").unwrap());
+/// ```
+pub fn collect_like_terms_with(n: &mut Node, coefficients: Coefficients) -> bool {
     n.get_mut(std::iter::empty())
-        .map(|n| collect_recursive(n, None))
+        .map(|n| collect_recursive(n, None, coefficients))
         .expect("an empty path refers to the node itself")
 }
 
@@ -189,12 +230,12 @@ pub(super) fn kind(n: &Node) -> Option<Kind> {
 
 /// Combines the like terms and factors in `n`. `parent` is the kind of the
 /// parent node of `n`. Returns true if `n` changed.
-fn collect_recursive(n: &mut Node, parent: Option<Kind>) -> bool {
+fn collect_recursive(n: &mut Node, parent: Option<Kind>, coefficients: Coefficients) -> bool {
     let kind = kind(n);
     // Combine the subexpressions first. Do not stop at the first change.
     let children_changed = n
         .children_mut()
-        .map(|child| collect_recursive(child, kind))
+        .map(|child| collect_recursive(child, kind, coefficients))
         .fold(false, |changed, child_changed| changed | child_changed);
 
     // Only the root node of a sum or a product combines its terms. A node
@@ -204,8 +245,8 @@ fn collect_recursive(n: &mut Node, parent: Option<Kind>) -> bool {
     // becomes `1 / x` again.
     let combined = match kind {
         _ if kind == parent => None,
-        Some(Kind::Sum) => combine_sum(n),
-        Some(Kind::Product) => combine_product(n),
+        Some(Kind::Sum) => combine_sum(n, coefficients),
+        Some(Kind::Product) => combine_product(n, coefficients),
         None => None,
     }
     .filter(|combined| combined != n);
@@ -251,10 +292,14 @@ fn same_factors(a: &[(Side, &Node)], b: &[(Side, &Node)]) -> bool {
 }
 
 /// Returns the product of a positive constant and integer powers of bases.
-/// The bases with a negative exponent go in the denominator. The constant
-/// coefficient is the first factor of the numerator and of the denominator.
-/// With no bases, the product is the constant.
-pub(super) fn build_product(coefficient: &BigRational, powers: Vec<(Node, BigInt)>) -> Node {
+/// The bases with a negative exponent go in the denominator. `coefficients`
+/// selects where the constant coefficient goes. A coefficient of 1 is not a
+/// factor. With no bases, the product is the constant.
+pub(super) fn build_product(
+    coefficient: &BigRational,
+    powers: Vec<(Node, BigInt)>,
+    coefficients: Coefficients,
+) -> Node {
     if powers.is_empty() {
         return constant(coefficient.clone());
     }
@@ -265,22 +310,29 @@ pub(super) fn build_product(coefficient: &BigRational, powers: Vec<(Node, BigInt
             Binary::pow(base, constant(BigRational::from_integer(exponent))).into()
         }
     };
-    let product = |coefficient: BigInt, factors: Vec<Node>| -> Option<Node> {
+    let product = |coefficient: BigRational, factors: Vec<Node>| -> Option<Node> {
         (!coefficient.is_one())
-            .then(|| constant(BigRational::from_integer(coefficient)))
+            .then(|| constant(coefficient))
             .into_iter()
             .chain(factors)
             .reduce(|acc, f| Binary::mul(acc, f).into())
     };
+    let (numerator_coefficient, denominator_coefficient) = match coefficients {
+        Coefficients::Split => (
+            BigRational::from_integer(coefficient.numer().clone()),
+            BigRational::from_integer(coefficient.denom().clone()),
+        ),
+        Coefficients::Whole => (coefficient.clone(), BigRational::one()),
+    };
     let (positive, negative): (Vec<_>, Vec<_>) =
         powers.into_iter().partition(|(_, e)| e.is_positive());
     let numerator = product(
-        coefficient.numer().clone(),
+        numerator_coefficient,
         positive.into_iter().map(|(b, e)| power(b, e)).collect(),
     )
     .unwrap_or_else(|| constant(BigRational::one()));
     match product(
-        coefficient.denom().clone(),
+        denominator_coefficient,
         negative.into_iter().map(|(b, e)| power(b, -e)).collect(),
     ) {
         Some(denominator) => Binary::div(numerator, denominator).into(),
@@ -393,7 +445,7 @@ impl<'a> Term<'a> {
 
 /// Returns the sum with its like terms combined, or `None` if the sum does
 /// not change.
-fn combine_sum(n: &Node) -> Option<Node> {
+fn combine_sum(n: &Node, coefficients: Coefficients) -> Option<Node> {
     let terms = sum_terms(n);
     if terms.iter().any(|(_, t)| is_bool(t)) || terms.iter().all(|(_, t)| rational(t).is_some()) {
         return None;
@@ -446,7 +498,7 @@ fn combine_sum(n: &Node) -> Option<Node> {
                 .collect();
             (
                 g.coefficient.is_negative(),
-                build_product(&g.coefficient.abs(), powers),
+                build_product(&g.coefficient.abs(), powers, coefficients),
             )
         });
     Some(build_sum(signed_terms))
@@ -454,7 +506,7 @@ fn combine_sum(n: &Node) -> Option<Node> {
 
 /// Returns the product with its like factors combined, or `None` if the
 /// product does not change.
-fn combine_product(n: &Node) -> Option<Node> {
+fn combine_product(n: &Node, coefficients: Coefficients) -> Option<Node> {
     let factors = product_factors(n);
     if factors.iter().any(|(_, f)| is_bool(f)) || factors.iter().all(|(_, f)| rational(f).is_some())
     {
@@ -504,13 +556,21 @@ fn combine_product(n: &Node) -> Option<Node> {
     // power of a product count separately, so `pow(x * y, 2) / x` becomes
     // `x * pow(y, 2)`, and `pow(x * y, 2) * z` does not change.
     let magnitude = coefficient.abs();
-    let new_constants: Vec<(Side, BigRational)> = [
-        (Side::Numerator, magnitude.numer()),
-        (Side::Denominator, magnitude.denom()),
-    ]
+    let new_constants: Vec<(Side, BigRational)> = match coefficients {
+        Coefficients::Split => vec![
+            (
+                Side::Numerator,
+                BigRational::from_integer(magnitude.numer().clone()),
+            ),
+            (
+                Side::Denominator,
+                BigRational::from_integer(magnitude.denom().clone()),
+            ),
+        ],
+        Coefficients::Whole => vec![(Side::Numerator, magnitude.clone())],
+    }
     .into_iter()
     .filter(|(_, c)| !c.is_one())
-    .map(|(side, c)| (side, BigRational::from_integer(c.clone())))
     .collect();
     let old_constants: Vec<(Side, BigRational)> = constants
         .into_iter()
@@ -521,7 +581,7 @@ fn combine_product(n: &Node) -> Option<Node> {
         return None;
     }
 
-    let product = build_product(&magnitude, powers);
+    let product = build_product(&magnitude, powers, coefficients);
     Some(if coefficient.is_negative() {
         Unary::negate(product).into()
     } else {
@@ -679,6 +739,63 @@ mod tests {
             }
         }
         assert!(changed > 1000, "only {changed} expressions changed");
+    }
+
+    /// Returns the product of the constant `numer / denom` and the factor.
+    fn times(numer: i64, denom: i64, factor: Node) -> Node {
+        constant(BigRational::new(numer.into(), denom.into())) * factor
+    }
+
+    #[test]
+    fn whole_coefficient_is_one_constant() {
+        let whole = |s: &str| {
+            let mut n = Node::try_from(s).unwrap();
+            collect_like_terms_with(&mut n, Coefficients::Whole);
+            n
+        };
+        let x = Node::var("x");
+        assert_eq!(whole("x / 2"), times(1, 2, x.clone()));
+        assert_eq!(whole("1 / 2 * x"), times(1, 2, x.clone()));
+        assert_eq!(whole("(6x) / 4"), times(3, 2, x.clone()));
+        assert_eq!(whole("x / 2 + x"), times(3, 2, x.clone()));
+        assert_eq!(whole("x / 2 - x"), -times(1, 2, x.clone()));
+        assert_eq!(
+            whole("x / (2y)"),
+            Binary::div(times(1, 2, x.clone()), Node::var("y")).into()
+        );
+        assert_eq!(whole("(6x) / 3"), Node::try_from("2x").unwrap());
+    }
+
+    #[test]
+    fn whole_coefficient_does_not_change() {
+        let x = Node::var("x");
+        for original in [
+            times(1, 2, x.clone()),
+            times(-3, 4, x.clone()),
+            Node::try_from("2x").unwrap(),
+            Node::try_from("1 / x").unwrap(),
+        ] {
+            let mut n = original.clone();
+            assert!(
+                !collect_like_terms_with(&mut n, Coefficients::Whole),
+                "`{original}` became `{n}`"
+            );
+        }
+    }
+
+    #[test]
+    fn random_expressions_keep_their_values_with_whole_coefficients() {
+        use crate::testing::{Operators, difference, expressions};
+        for original in expressions(0xc0ef, 4000, 4, Operators::Exact) {
+            let mut n = original.clone();
+            let reported = collect_like_terms_with(&mut n, Coefficients::Whole);
+            assert_eq!(reported, n != original, "`{original}` became `{n}`");
+            assert_eq!(difference(&original, &n), None);
+            let calls = (0..=10)
+                .take_while(|_| collect_like_terms_with(&mut n, Coefficients::Whole))
+                .count();
+            assert!(calls <= 10, "`{original}` still changes: `{n}`");
+        }
     }
 
     #[test]

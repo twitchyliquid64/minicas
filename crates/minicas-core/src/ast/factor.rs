@@ -7,7 +7,8 @@
 //! builds the result again.
 
 use super::collect::{
-    Kind, build_product, build_sum, constant_product, factor_powers, is_bool, kind, rational,
+    Coefficients, Kind, build_product, build_sum, constant_product, factor_powers, is_bool, kind,
+    rational,
 };
 use crate::ast::{Node, Sign, product_factors, same_up_to_order, sum_terms};
 use num::{BigInt, BigRational, Integer, One, Signed, Zero};
@@ -159,7 +160,7 @@ impl<'a> Common<'a> {
                     .collect();
                 (
                     coefficient.is_negative(),
-                    build_product(&coefficient.abs(), powers),
+                    build_product(&coefficient.abs(), powers, Coefficients::Split),
                 )
             })
             .collect();
@@ -173,7 +174,7 @@ impl<'a> Common<'a> {
             .collect();
         (
             self.content.is_negative(),
-            build_product(&self.content.abs(), factors),
+            build_product(&self.content.abs(), factors, Coefficients::Split),
         )
     }
 }
