@@ -16,11 +16,11 @@
 //! ```
 
 use minicas_core::ast::{
-    ExpandLimits, Node, Order, cancel_by_expansion, collect_like_terms, factor_common_factors,
-    prune_piecewise,
+    Coefficients, ExpandLimits, Node, Order, cancel_by_expansion, collect_like_terms,
+    collect_like_terms_with, factor_common_factors, prune_piecewise,
 };
 use minicas_core::rules::{ActionError, Rule, RuleSpec};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 use toml::de;
 
@@ -99,6 +99,134 @@ impl RuleSet {
             Self::All => rule.meta.is_simplify || !rule.meta.alt_form,
         }
     }
+
+    /// Returns the options for [simplify_with] that apply this set without
+    /// the named rules. See [SimplifyOptions::without].
+    ///
+    /// # Errors
+    ///
+    /// Returns [UnknownRuleError] if no rule has one of the names.
+    ///
+    /// ```
+    /// # use minicas_crs::{RuleSet, simplify_with};
+    /// # use minicas_core::ast::Node;
+    /// let mut n: Node = "pow(x, 1)".parse().unwrap();
+    /// simplify_with(&mut n, RuleSet::Default.without(["elim-pow-1"]).unwrap()).unwrap();
+    /// assert_eq!(n, "pow(x, 1)".parse().unwrap());
+    /// ```
+    pub fn without<'a>(
+        self,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Result<SimplifyOptions, UnknownRuleError> {
+        SimplifyOptions::from(self).without(names)
+    }
+}
+
+/// The error when a rule name is not the name of a CRS rule. The string is
+/// the name.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("no rule has the name `{0}`")]
+pub struct UnknownRuleError(pub String);
+
+/// The options of [simplify_with]: the rule set, the rules of the set that
+/// do not apply, and the form of the constant coefficient of a product.
+///
+/// The default options apply [RuleSet::Default] and
+/// [Coefficients::Split], as [simplify] does. A [RuleSet] converts to the
+/// options with that set and the other defaults.
+///
+/// ```
+/// # use minicas_crs::{RuleSet, SimplifyOptions, simplify_with};
+/// # use minicas_core::ast::{Coefficients, Node};
+/// let options = SimplifyOptions::new(RuleSet::Default).coefficients(Coefficients::Whole);
+/// let mut n: Node = "x / 2".parse().unwrap();
+/// simplify_with(&mut n, options).unwrap();
+/// let half = Node::constant(Node::try_from("1 / 2").unwrap().finite_eval(&()).unwrap());
+/// assert_eq!(n, half * Node::var("x"));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimplifyOptions {
+    rules: RuleSet,
+    /// The names of the rules that do not apply. Each name is the key of a
+    /// rule in [RULES].
+    disabled: BTreeSet<&'static str>,
+    coefficients: Coefficients,
+}
+
+impl SimplifyOptions {
+    /// Returns the options that apply the rule set, with no disabled rules
+    /// and [Coefficients::Split].
+    pub fn new(rules: RuleSet) -> Self {
+        Self {
+            rules,
+            disabled: BTreeSet::new(),
+            coefficients: Coefficients::Split,
+        }
+    }
+
+    /// Returns the options with the named rules disabled, in addition to
+    /// the rules that are already disabled. The name of a rule is its table
+    /// name in the TOML files, such as `elim-pow-1`.
+    ///
+    /// Each pass also combines like terms with [collect_like_terms]. That
+    /// step removes a factor of 1 from a product and a term of 0 from a sum
+    /// for all options. Thus `1 * x + 0` becomes `x` also when the rules
+    /// `elim-mul-by-1` and `elim-add-with-0` are disabled.
+    ///
+    /// # Errors
+    ///
+    /// Returns [UnknownRuleError] if no rule has one of the names.
+    ///
+    /// ```
+    /// # use minicas_crs::{RuleSet, SimplifyOptions, UnknownRuleError};
+    /// let options = SimplifyOptions::new(RuleSet::Default);
+    /// assert!(options.clone().without(["elim-mul-by-1"]).is_ok());
+    /// assert_eq!(
+    ///     options.without(["no-such-rule"]),
+    ///     Err(UnknownRuleError("no-such-rule".to_string()))
+    /// );
+    /// ```
+    pub fn without<'a>(
+        self,
+        names: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self, UnknownRuleError> {
+        names.into_iter().try_fold(self, |mut options, name| {
+            let (key, _) = RULES
+                .get_key_value(name)
+                .ok_or_else(|| UnknownRuleError(name.to_string()))?;
+            options.disabled.insert(key.as_str());
+            Ok(options)
+        })
+    }
+
+    /// Returns the options with the form of the constant coefficient of a
+    /// product. See [collect_like_terms_with]. The passes of [simplify_with]
+    /// use [Coefficients::Split]. With [Coefficients::Whole],
+    /// [simplify_with] changes each coefficient to the whole form after the
+    /// last pass.
+    pub fn coefficients(self, coefficients: Coefficients) -> Self {
+        Self {
+            coefficients,
+            ..self
+        }
+    }
+
+    /// Returns true if the options apply the rule with the name.
+    fn applies(&self, name: &str, rule: &Rule) -> bool {
+        self.rules.contains(rule) && !self.disabled.contains(name)
+    }
+}
+
+impl Default for SimplifyOptions {
+    fn default() -> Self {
+        Self::new(RuleSet::Default)
+    }
+}
+
+impl From<RuleSet> for SimplifyOptions {
+    fn from(rules: RuleSet) -> Self {
+        Self::new(rules)
+    }
 }
 
 /// Simplifies the expression with the default rules. It applies the rules
@@ -106,7 +234,8 @@ impl RuleSet {
 ///
 /// Each pass applies the rules, then combines the like terms of each sum and
 /// the like factors of each product with
-/// [collect_like_terms]. The pass then
+/// [collect_like_terms]. [SimplifyOptions] can disable rules and select the
+/// form of the constant coefficients. The pass then
 /// removes the arms of each piecewise function that do not change its value
 /// with [prune_piecewise].
 ///
@@ -141,7 +270,8 @@ pub fn simplify(n: &mut Node) -> Result<(), SimplifyError> {
     simplify_with(n, RuleSet::Default)
 }
 
-/// Simplifies the expression with the rule set. See [simplify].
+/// Simplifies the expression with the options. A [RuleSet] is also valid
+/// options. See [simplify] and [SimplifyOptions].
 ///
 /// # Errors
 ///
@@ -154,12 +284,47 @@ pub fn simplify(n: &mut Node) -> Result<(), SimplifyError> {
 /// simplify_with(&mut n, RuleSet::All).unwrap();
 /// assert_eq!(n, "(a + b) * x".parse().unwrap());
 /// ```
-pub fn simplify_with(n: &mut Node, rules: RuleSet) -> Result<(), SimplifyError> {
-    let sums = match rules {
+pub fn simplify_with(
+    n: &mut Node,
+    options: impl Into<SimplifyOptions>,
+) -> Result<(), SimplifyError> {
+    let options = options.into();
+    let sums = match options.rules {
         RuleSet::Default => Sums::Cancel,
         RuleSet::All => Sums::CancelAndFactor,
     };
-    to_fixed_point(n, rules, sums)
+    match options.coefficients {
+        Coefficients::Split => to_fixed_point(n, &options, sums),
+        // The passes build each coefficient in the split form, so the
+        // whole form is the last step. The rules can change an expression
+        // in the whole form again, so the passes and the last step repeat
+        // until the expression does not change.
+        Coefficients::Whole => {
+            for _ in 0..MAX_PASSES {
+                let before = n.clone();
+                to_fixed_point(n, &options, sums)?;
+                whole_coefficients(n)?;
+                if *n == before {
+                    return Ok(());
+                }
+            }
+            Err(SimplifyError::NoFixedPoint)
+        }
+    }
+}
+
+/// Changes each constant coefficient of a product in the expression to the
+/// whole form.
+///
+/// # Errors
+///
+/// Returns [SimplifyError::NoFixedPoint] if the expression still changes
+/// after [MAX_PASSES] passes.
+fn whole_coefficients(n: &mut Node) -> Result<(), SimplifyError> {
+    (0..MAX_PASSES)
+        .find(|_| !collect_like_terms_with(n, Coefficients::Whole))
+        .map(|_| ())
+        .ok_or(SimplifyError::NoFixedPoint)
 }
 
 /// Multiplies out each product of sums and each power of a sum in the
@@ -187,7 +352,7 @@ pub fn simplify_with(n: &mut Node, rules: RuleSet) -> Result<(), SimplifyError> 
 /// assert_eq!(n, "pow(a, 2) + 2 * a * b + pow(b, 2)".parse().unwrap());
 /// ```
 pub fn expand(n: &mut Node) -> Result<(), SimplifyError> {
-    to_fixed_point(n, RuleSet::Default, Sums::Expand)
+    to_fixed_point(n, &SimplifyOptions::default(), Sums::Expand)
 }
 
 /// The operation that a pass applies to the sums of the expression after
@@ -204,9 +369,13 @@ enum Sums {
 
 /// Applies passes of the rules and of the operation on sums until the
 /// expression does not change.
-fn to_fixed_point(n: &mut Node, rules: RuleSet, sums: Sums) -> Result<(), SimplifyError> {
+fn to_fixed_point(
+    n: &mut Node,
+    options: &SimplifyOptions,
+    sums: Sums,
+) -> Result<(), SimplifyError> {
     for _ in 0..MAX_PASSES {
-        if !simplify_pass(n, rules, sums)? {
+        if !simplify_pass(n, options, sums)? {
             return Ok(());
         }
     }
@@ -217,7 +386,11 @@ fn to_fixed_point(n: &mut Node, rules: RuleSet, sums: Sums) -> Result<(), Simpli
 /// terms, removes the arms of piecewise functions that do not change the
 /// value, and applies the operation to the sums. Returns true if the
 /// expression changed.
-fn simplify_pass(n: &mut Node, rules: RuleSet, sums: Sums) -> Result<bool, SimplifyError> {
+fn simplify_pass(
+    n: &mut Node,
+    options: &SimplifyOptions,
+    sums: Sums,
+) -> Result<bool, SimplifyError> {
     let mut rule_matched = false;
     let mut error = None;
 
@@ -227,7 +400,7 @@ fn simplify_pass(n: &mut Node, rules: RuleSet, sums: Sums) -> Result<bool, Simpl
             if error.is_some() {
                 break;
             }
-            if rules.contains(rule) {
+            if options.applies(name, rule) {
                 match rule.eval(n) {
                     Ok(matched) => rule_matched |= matched,
                     Err(source) => {
@@ -291,4 +464,75 @@ fn test_simplify_rules() {
     let mut n = Node::try_from("5x * 2x").unwrap();
     simplify_with(&mut n, RuleSet::All).unwrap();
     assert_eq!(n, Node::try_from("10 * pow(x, 2)").unwrap());
+}
+
+#[cfg(test)]
+mod options_tests {
+    use super::*;
+    use minicas_core::TyValue;
+    use num::BigRational;
+
+    /// Returns the product of the constant `numer / denom` and `x`.
+    fn times_x(numer: i64, denom: i64) -> Node {
+        Node::constant(TyValue::Rational(BigRational::new(
+            numer.into(),
+            denom.into(),
+        ))) * Node::var("x")
+    }
+
+    /// Returns `s` simplified with the options.
+    fn simplified(s: &str, options: impl Into<SimplifyOptions>) -> Node {
+        let mut n = Node::try_from(s).unwrap();
+        simplify_with(&mut n, options).unwrap();
+        n
+    }
+
+    #[test]
+    fn disabled_rules_do_not_apply() {
+        let options = RuleSet::All.without(["elim-pow-1", "elim-pow-0"]).unwrap();
+        assert_eq!(
+            simplified("pow(x, 1) + pow(y, 0)", options.clone()),
+            Node::try_from("pow(x, 1) + pow(y, 0)").unwrap()
+        );
+        assert_eq!(simplified("x * 0", options), Node::try_from("0").unwrap());
+        assert_eq!(
+            simplified("pow(x, 1) + pow(y, 0)", RuleSet::All),
+            Node::try_from("x + 1").unwrap()
+        );
+    }
+
+    #[test]
+    fn like_terms_remove_neutral_constants_with_disabled_rules() {
+        let options = RuleSet::Default
+            .without(["elim-mul-by-1", "elim-add-with-0"])
+            .unwrap();
+        assert_eq!(simplified("1 * x + 0", options), Node::var("x"));
+    }
+
+    #[test]
+    fn unknown_rule_is_an_error() {
+        assert_eq!(
+            RuleSet::All.without(["elim-mul-by-1", "no-such-rule"]),
+            Err(UnknownRuleError("no-such-rule".to_string()))
+        );
+    }
+
+    #[test]
+    fn whole_coefficient_stays_in_front() {
+        let whole = SimplifyOptions::new(RuleSet::Default).coefficients(Coefficients::Whole);
+        let all = SimplifyOptions::new(RuleSet::All).coefficients(Coefficients::Whole);
+        for options in [whole, all] {
+            assert_eq!(simplified("x / 2", options.clone()), times_x(1, 2));
+            assert_eq!(simplified("1 / 2 * x", options.clone()), times_x(1, 2));
+            assert_eq!(simplified("x / 4 + x / 4", options.clone()), times_x(1, 2));
+            assert_eq!(simplified("3x / 4", options.clone()), times_x(3, 4));
+            let mut n = times_x(1, 2);
+            simplify_with(&mut n, options).unwrap();
+            assert_eq!(n, times_x(1, 2));
+        }
+        assert_eq!(
+            simplified("1 / 2 * x", RuleSet::Default),
+            Node::try_from("x / 2").unwrap()
+        );
+    }
 }

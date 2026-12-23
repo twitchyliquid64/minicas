@@ -90,10 +90,12 @@ pub mod prelude {
 /// The algorithms that change or check an expression, and their errors.
 pub mod algs {
     pub use crate::core::ast::{
-        EvalError, FoldError, ParseError, RaiseError, TypeError, collect_like_terms, fold,
-        make_subject, typecheck,
+        Coefficients, EvalError, FoldError, ParseError, RaiseError, TypeError, collect_like_terms,
+        collect_like_terms_with, fold, make_subject, typecheck,
     };
-    pub use crate::rules::{RuleSet, SimplifyError, expand, simplify, simplify_with};
+    pub use crate::rules::{
+        RuleSet, SimplifyError, SimplifyOptions, UnknownRuleError, expand, simplify, simplify_with,
+    };
 }
 
 /// Runs the examples in the README as doctests.

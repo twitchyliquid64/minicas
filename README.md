@@ -136,8 +136,33 @@ simplify(&mut n).unwrap();
 assert_eq!(n, Node::try_from("(3y) / 2").unwrap());
 ```
 
+`simplify_with` also takes `SimplifyOptions`. The options can disable rules
+by name. The combination of like terms still applies, so it removes a
+factor of 1 or a term of 0 also when the rules for them are disabled. The
+options also select the form of a fractional coefficient. By default a
+coefficient splits into an integer numerator and an integer denominator, so
+`1/2 * x` becomes `x / 2`. `Coefficients::Whole` keeps the coefficient as one
+constant in front of the product. This is useful when the constants are
+parameters to fit:
+
+```rust
+use minicas::prelude::*;
+use minicas::algs::{Coefficients, SimplifyOptions};
+
+let mut n = Node::try_from("pow(x, 1)").unwrap();
+simplify_with(&mut n, RuleSet::Default.without(["elim-pow-1"]).unwrap()).unwrap();
+assert_eq!(n, Node::try_from("pow(x, 1)").unwrap());
+
+let options = SimplifyOptions::default().coefficients(Coefficients::Whole);
+let mut n = Node::try_from("x / 4 + x / 4").unwrap();
+simplify_with(&mut n, options).unwrap();
+let half = Node::constant(Node::try_from("1 / 2").unwrap().finite_eval(&()).unwrap());
+assert_eq!(n, half * Node::var("x"));
+```
+
 `collect_like_terms` in `minicas::core::ast` does only the combination of like
-terms and like factors.
+terms and like factors. `collect_like_terms_with` also takes the form of the
+coefficients.
 
 ### Expand
 

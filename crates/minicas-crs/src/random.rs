@@ -12,7 +12,8 @@
 //! succeeds.
 
 use crate::numeric::{CheckError, check_equivalent};
-use crate::{RuleSet, SimplifyError, expand, simplify_with};
+use crate::{RuleSet, SimplifyError, SimplifyOptions, expand, simplify_with};
+use minicas_core::ast::Coefficients;
 use minicas_core::ast::Node;
 
 /// The number of random expressions that each test checks.
@@ -122,10 +123,21 @@ fn comparison(rng: &mut Rng, depth: u32) -> String {
     }
 }
 
-/// Simplifies each random expression with the rule set and returns a
+/// Simplifies each random expression with the options and returns a
 /// description of each failure.
-fn failures(rules: RuleSet, make: fn(&mut Rng, u32) -> String, check: Check) -> Vec<String> {
-    failures_of(|n| simplify_with(n, rules), make, check)
+fn failures(
+    options: impl Into<SimplifyOptions>,
+    make: fn(&mut Rng, u32) -> String,
+    check: Check,
+) -> Vec<String> {
+    let options = options.into();
+    failures_of(|n| simplify_with(n, options.clone()), make, check)
+}
+
+/// Returns the options that apply the rule set and keep each constant
+/// coefficient as one constant.
+fn whole(rules: RuleSet) -> SimplifyOptions {
+    SimplifyOptions::new(rules).coefficients(Coefficients::Whole)
 }
 
 /// Applies the operation to each random expression and returns a
@@ -235,5 +247,50 @@ fn simplify_keeps_values_of_random_sums_with_terms_that_cancel() {
 #[test]
 fn simplify_with_all_rules_keeps_values_of_random_sums_with_terms_that_cancel() {
     let failures = failures(RuleSet::All, cancelling_sum, Check::Values);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn simplify_with_whole_coefficients_keeps_values_of_random_expressions() {
+    let failures = failures(
+        whole(RuleSet::Default),
+        expression_without_roots,
+        Check::Values,
+    );
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn simplify_with_all_rules_and_whole_coefficients_keeps_values_of_random_expressions() {
+    let failures = failures(whole(RuleSet::All), expression_without_roots, Check::Values);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn simplify_with_whole_coefficients_succeeds_for_random_expressions_with_roots() {
+    let failures = failures(whole(RuleSet::All), expression_with_roots, Check::Success);
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn simplify_with_whole_coefficients_does_not_change_its_result() {
+    let mut rng = Rng(0x5eed);
+    let failures: Vec<String> = [RuleSet::Default, RuleSet::All]
+        .into_iter()
+        .flat_map(|rules| {
+            (0..COUNT)
+                .map(|_| expression_without_roots(&mut rng, MAX_DEPTH))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(move |text| (rules, text))
+        })
+        .filter_map(|(rules, text)| {
+            let mut once = Node::try_from(text.as_str()).unwrap();
+            simplify_with(&mut once, whole(rules)).unwrap();
+            let mut twice = once.clone();
+            simplify_with(&mut twice, whole(rules)).unwrap();
+            (once != twice).then(|| format!("`{text}`: `{once}` became `{twice}`"))
+        })
+        .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
