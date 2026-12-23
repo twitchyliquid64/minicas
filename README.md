@@ -160,6 +160,27 @@ let half = Node::constant(Node::try_from("1 / 2").unwrap().finite_eval(&()).unwr
 assert_eq!(n, half * Node::var("x"));
 ```
 
+`simplify` multiplies out the products of a sum if terms then cancel. This
+step is slow in comparison with the other steps, and it changes few
+expressions. `Cancellation::Skip` removes the step, for a caller that
+simplifies many expressions. It works with each rule set and each form of
+the coefficients:
+
+```rust
+use minicas::prelude::*;
+use minicas::algs::{Cancellation, Coefficients, SimplifyOptions};
+
+let options = SimplifyOptions::default()
+    .coefficients(Coefficients::Whole)
+    .cancellation(Cancellation::Skip);
+let mut n = Node::try_from("(x + 1) * (x - 1) - pow(x, 2) + 1").unwrap();
+simplify_with(&mut n, options).unwrap();
+assert_ne!(n, Node::constant(0));
+
+simplify(&mut n).unwrap();
+assert_eq!(n, Node::constant(0));
+```
+
 `collect_like_terms` in `minicas::core::ast` does only the combination of like
 terms and like factors. `collect_like_terms_with` also takes the form of the
 coefficients.

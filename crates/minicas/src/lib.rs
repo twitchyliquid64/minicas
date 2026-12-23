@@ -94,7 +94,8 @@ pub mod algs {
         collect_like_terms_with, fold, make_subject, typecheck,
     };
     pub use crate::rules::{
-        RuleSet, SimplifyError, SimplifyOptions, UnknownRuleError, expand, simplify, simplify_with,
+        Cancellation, RuleSet, SimplifyError, SimplifyOptions, UnknownRuleError, expand, simplify,
+        simplify_with,
     };
 }
 

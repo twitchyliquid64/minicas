@@ -82,7 +82,8 @@ pub enum RuleSet {
     /// [factor_common_factors],
     /// which finds a common factor in any position of each term. The pass
     /// first multiplies out the products of a sum if terms then cancel, as
-    /// [simplify] does.
+    /// [simplify] does. [Cancellation::Skip] removes that step and keeps the
+    /// factorisation.
     ///
     /// No rule set contains an alternative form (`alt_form = true`), such as
     /// the rules that write a piecewise function as `min`, `max` or `abs`.
@@ -128,11 +129,43 @@ impl RuleSet {
 #[error("no rule has the name `{0}`")]
 pub struct UnknownRuleError(pub String);
 
-/// The options of [simplify_with]: the rule set, the rules of the set that
-/// do not apply, and the form of the constant coefficient of a product.
+/// The cancellation step of a pass of [simplify_with]. The step multiplies
+/// out the products of a sum if terms of the sum then cancel
+/// ([cancel_by_expansion]).
 ///
-/// The default options apply [RuleSet::Default] and
-/// [Coefficients::Split], as [simplify] does. A [RuleSet] converts to the
+/// The step is slow in comparison with the other steps of a pass, and it
+/// changes few expressions. A caller that simplifies many expressions can
+/// skip it.
+///
+/// ```
+/// # use minicas_crs::{Cancellation, SimplifyOptions, simplify_with};
+/// # use minicas_core::ast::Node;
+/// let options = SimplifyOptions::default().cancellation(Cancellation::Skip);
+/// let mut n: Node = "(x + 1) * (x - 1) - pow(x, 2) + 1".parse().unwrap();
+/// simplify_with(&mut n, options).unwrap();
+/// assert_ne!(n, Node::constant(0));
+///
+/// let options = SimplifyOptions::default().cancellation(Cancellation::Apply);
+/// simplify_with(&mut n, options).unwrap();
+/// assert_eq!(n, Node::constant(0));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Cancellation {
+    /// Each pass applies the cancellation step. [simplify] uses this value.
+    #[default]
+    Apply,
+    /// No pass applies the cancellation step. A sum keeps its products also
+    /// if the terms of their expansion cancel. Like terms still combine, so
+    /// `x * y - y * x` becomes 0.
+    Skip,
+}
+
+/// The options of [simplify_with]: the rule set, the rules of the set that
+/// do not apply, the form of the constant coefficient of a product, and the
+/// cancellation step.
+///
+/// The default options apply [RuleSet::Default],
+/// [Coefficients::Split] and [Cancellation::Apply], as [simplify] does. A [RuleSet] converts to the
 /// options with that set and the other defaults.
 ///
 /// ```
@@ -151,16 +184,18 @@ pub struct SimplifyOptions {
     /// rule in [RULES].
     disabled: BTreeSet<&'static str>,
     coefficients: Coefficients,
+    cancellation: Cancellation,
 }
 
 impl SimplifyOptions {
-    /// Returns the options that apply the rule set, with no disabled rules
-    /// and [Coefficients::Split].
+    /// Returns the options that apply the rule set, with no disabled rules,
+    /// [Coefficients::Split] and [Cancellation::Apply].
     pub fn new(rules: RuleSet) -> Self {
         Self {
             rules,
             disabled: BTreeSet::new(),
             coefficients: Coefficients::Split,
+            cancellation: Cancellation::Apply,
         }
     }
 
@@ -211,6 +246,25 @@ impl SimplifyOptions {
         }
     }
 
+    /// Returns the options with the cancellation step applied or skipped.
+    /// See [Cancellation]. The value applies with each rule set and with
+    /// each form of the coefficients.
+    ///
+    /// ```
+    /// # use minicas_crs::{Cancellation, RuleSet, SimplifyOptions, simplify_with};
+    /// # use minicas_core::ast::Node;
+    /// let options = SimplifyOptions::new(RuleSet::Default).cancellation(Cancellation::Skip);
+    /// let mut n: Node = "x * (y + 1) - x * y".parse().unwrap();
+    /// simplify_with(&mut n, options).unwrap();
+    /// assert_ne!(n, Node::var("x"));
+    /// ```
+    pub fn cancellation(self, cancellation: Cancellation) -> Self {
+        Self {
+            cancellation,
+            ..self
+        }
+    }
+
     /// Returns true if the options apply the rule with the name.
     fn applies(&self, name: &str, rule: &Rule) -> bool {
         self.rules.contains(rule) && !self.disabled.contains(name)
@@ -243,7 +297,7 @@ impl From<RuleSet> for SimplifyOptions {
 /// then cancel
 /// ([cancel_by_expansion]). A sum
 /// with no terms that cancel keeps its products. Use [expand] to multiply
-/// out each product.
+/// out each product. [SimplifyOptions::cancellation] can skip this step.
 ///
 /// # Errors
 ///
@@ -289,9 +343,11 @@ pub fn simplify_with(
     options: impl Into<SimplifyOptions>,
 ) -> Result<(), SimplifyError> {
     let options = options.into();
-    let sums = match options.rules {
-        RuleSet::Default => Sums::Cancel,
-        RuleSet::All => Sums::CancelAndFactor,
+    let sums = match (options.rules, options.cancellation) {
+        (RuleSet::Default, Cancellation::Apply) => Sums::Cancel,
+        (RuleSet::Default, Cancellation::Skip) => Sums::Keep,
+        (RuleSet::All, Cancellation::Apply) => Sums::CancelAndFactor,
+        (RuleSet::All, Cancellation::Skip) => Sums::Factor,
     };
     match options.coefficients {
         Coefficients::Split => to_fixed_point(n, &options, sums),
@@ -359,8 +415,12 @@ pub fn expand(n: &mut Node) -> Result<(), SimplifyError> {
 /// the rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Sums {
+    /// Do not change the sums.
+    Keep,
     /// Multiply out the products of a sum only if terms then cancel.
     Cancel,
+    /// Move the common factors out of each sum.
+    Factor,
     /// As [Sums::Cancel], then move the common factors out of each sum.
     CancelAndFactor,
     /// Multiply out each product.
@@ -419,7 +479,9 @@ fn simplify_pass(
     let pruned = prune_piecewise(n);
     let limits = ExpandLimits::default();
     let sums_changed = match sums {
+        Sums::Keep => false,
         Sums::Cancel => cancel_by_expansion(n, &limits),
+        Sums::Factor => factor_common_factors(n),
         // Cancel first. A cancellation removes terms and factorisation
         // never adds terms, so the two operations do not alternate.
         Sums::CancelAndFactor => {
@@ -534,5 +596,56 @@ mod options_tests {
             simplified("1 / 2 * x", RuleSet::Default),
             Node::try_from("x / 2").unwrap()
         );
+    }
+
+    /// Returns each combination of rule set and form of the coefficients,
+    /// with the cancellation step.
+    fn each_options(cancellation: Cancellation) -> impl Iterator<Item = SimplifyOptions> {
+        [RuleSet::Default, RuleSet::All]
+            .into_iter()
+            .flat_map(|rules| {
+                [Coefficients::Split, Coefficients::Whole]
+                    .map(|coefficients| SimplifyOptions::new(rules).coefficients(coefficients))
+            })
+            .map(move |options| options.cancellation(cancellation))
+    }
+
+    #[test]
+    fn skipped_cancellation_keeps_products_that_cancel() {
+        let s = "(x + 1) * (x - 1) - pow(x, 2) + 1";
+        each_options(Cancellation::Skip)
+            .for_each(|options| assert_ne!(simplified(s, options), Node::constant(0)));
+        each_options(Cancellation::Apply)
+            .for_each(|options| assert_eq!(simplified(s, options), Node::constant(0)));
+    }
+
+    #[test]
+    fn cancellation_applies_by_default() {
+        assert_eq!(
+            SimplifyOptions::default(),
+            SimplifyOptions::default().cancellation(Cancellation::Apply)
+        );
+        assert_eq!(
+            SimplifyOptions::from(RuleSet::All),
+            SimplifyOptions::new(RuleSet::All).cancellation(Cancellation::Apply)
+        );
+    }
+
+    #[test]
+    fn skipped_cancellation_keeps_the_other_steps() {
+        each_options(Cancellation::Skip).for_each(|options| {
+            assert_eq!(
+                simplified("x * y + z - y * x", options.clone()),
+                Node::var("z")
+            );
+            assert_eq!(simplified("(a - a) / b", options), Node::constant(0));
+        });
+        let all = SimplifyOptions::new(RuleSet::All).cancellation(Cancellation::Skip);
+        assert_eq!(
+            simplified("a * x + b * x", all.clone()),
+            simplified("a * x + b * x", RuleSet::All)
+        );
+        let whole = all.coefficients(Coefficients::Whole);
+        assert_eq!(simplified("x / 4 + x / 4", whole), times_x(1, 2));
     }
 }
