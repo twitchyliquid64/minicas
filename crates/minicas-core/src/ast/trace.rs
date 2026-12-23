@@ -513,4 +513,31 @@ mod tests {
         assert!(index.children(unknown).is_empty());
         assert_eq!(index.node(&n, unknown), None);
     }
+
+    #[test]
+    fn index_hashes_a_constant_with_a_long_continued_fraction() {
+        // The value 3^2000 / 4^2000 has a continued fraction with thousands
+        // of terms. The hash of the constant must not recurse over them.
+        let mut n = parse("pow(3/4, 2000) * x");
+        crate::ast::fold(&mut n).unwrap();
+        let index = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || NodeIndex::new(&n).node_count())
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(index, 3);
+    }
+
+    #[test]
+    fn equal_rationals_have_equal_hashes() {
+        let rational = |numer: i64, denom: i64| {
+            TyValue::Rational(num::BigRational::new(numer.into(), denom.into()))
+        };
+        assert_eq!(rational(1, 2), rational(2, 4));
+        assert_eq!(
+            hash_of(&Node::from(rational(1, 2))),
+            hash_of(&Node::from(rational(-3, -6)))
+        );
+    }
 }

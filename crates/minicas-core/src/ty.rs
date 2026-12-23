@@ -243,12 +243,34 @@ impl Ty {
 }
 
 /// Some constant data and its corresponding type.
-#[derive(Debug, Clone, Eq, PartialEq, Hash)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 pub enum TyValue {
     Rational(BigRational),
     Bool(bool),
     /// A variant of an enumeration.
     Variant(Variant),
+}
+
+/// Hashes a rational by its numerator and denominator.
+///
+/// The `Hash` implementation of `Ratio` recurses once for each term of the
+/// continued fraction of the value. A constant with a long numerator and
+/// denominator can have thousands of terms, and the recursion then
+/// overflows the stack. A `Ratio` is always in lowest terms, so two equal
+/// values have the same numerator and denominator, and `Hash` agrees with
+/// `Eq`.
+impl std::hash::Hash for TyValue {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self).hash(state);
+        match self {
+            TyValue::Rational(r) => {
+                r.numer().hash(state);
+                r.denom().hash(state);
+            }
+            TyValue::Bool(b) => b.hash(state),
+            TyValue::Variant(v) => v.hash(state),
+        }
+    }
 }
 
 impl Default for TyValue {
