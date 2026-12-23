@@ -516,34 +516,101 @@ impl Mean {
     }
 }
 
-/// The largest number of thresholds that [tune_thresholds] tries for one
-/// comparison.
-const THRESHOLD_CANDIDATES: usize = 32;
+/// Returns the loss of each sample, or `None` for a sample with no
+/// residual.
+fn sample_losses<F: Float>(
+    evaluator: &mut BlockEvaluator<'_, F>,
+    constants: &[F],
+    loss: Loss,
+    sample_count: usize,
+) -> Vec<Option<f64>> {
+    let mut losses = vec![None; sample_count];
+    evaluator.run(constants, Pass::Forward, |block| {
+        losses[block.first_sample()..][..block.len()]
+            .iter_mut()
+            .enumerate()
+            .for_each(|(row, out)| *out = block.residual(row).map(|r| loss.value(r.to_f64())));
+    });
+    losses
+}
 
-/// Returns the shift of one constant with the smallest mean loss, and the decrease of the mean loss. Returns `None` if no shift
-/// decreases the loss and keeps the number of residuals.
+/// Returns the shift of one constant with the smallest mean loss, and the
+/// decrease of the mean loss. Returns `None` if no shift decreases the
+/// loss and keeps the number of residuals.
 ///
 /// `constants` holds the value of each constant of the program of the
 /// evaluator. `constant` is the position of the constant that changes, and
-/// its value with no shift. `base` is the mean loss and the number of
+/// its value with no shift. A shift of the constant changes the result of
+/// one comparison. `margins` holds the position and the margin of each
+/// sample that evaluates the comparison, sorted by the margin. A shift
+/// between two adjacent margins changes the result of the comparison for
+/// the samples on one side. `base` is the mean loss and the number of
 /// residuals with no shift.
+///
+/// A shift past the first margin gives the comparison the same result for
+/// all samples, and a shift past the last margin gives the other result.
+/// A shift changes only the result of the comparison, so each sample
+/// has the loss of one of these two evaluations. Running sums of the
+/// difference between the two losses give the loss of each shift. One
+/// more evaluation measures the loss of the best shift.
 fn best_shift<F: Float>(
     evaluator: &mut BlockEvaluator<'_, F>,
     mut constants: Vec<F>,
     constant: (usize, f64),
     loss: Loss,
-    shifts: impl IntoIterator<Item = f64>,
+    margins: &[(usize, f64)],
     base: (f64, usize),
 ) -> Option<(f64, f64)> {
     let (position, value) = constant;
-    shifts
-        .into_iter()
-        .filter_map(|shift| {
-            constants[position] = F::from_f64(value + shift);
-            let (candidate_loss, count) = mean_loss(evaluator, &constants, loss);
-            (count == base.1 && candidate_loss < base.0).then_some((shift, base.0 - candidate_loss))
+    let (first, last) = (margins.first()?.1, margins.last()?.1);
+    let spread = last - first;
+    let (low, high) = (first - spread - 1.0, last + spread + 1.0);
+    let sample_count = evaluator.sample_count();
+    let mut losses_at = |shift: f64| {
+        constants[position] = F::from_f64(value + shift);
+        sample_losses(evaluator, &constants, loss, sample_count)
+    };
+    // With the shift `low`, each margin is above the shift. With the shift
+    // `high`, each margin is below the shift.
+    let above = losses_at(low);
+    let below = losses_at(high);
+    let (sum, count) = above
+        .iter()
+        .flatten()
+        .fold((0.0, 0usize), |(sum, count), x| (sum + x, count + 1));
+    // The change of the sum and of the count of the losses if the sample
+    // moves from above the shift to below the shift.
+    let change = |sample: usize| {
+        (
+            below[sample].unwrap_or(0.0) - above[sample].unwrap_or(0.0),
+            isize::from(below[sample].is_some()) - isize::from(above[sample].is_some()),
+        )
+    };
+    let next_margins = margins.iter().skip(1).map(|(_, m)| Some(*m)).chain([None]);
+    let (shift, _) = margins
+        .iter()
+        .zip(next_margins)
+        .scan((0.0, 0isize), |total, ((sample, margin), next)| {
+            let (d_sum, d_count) = change(*sample);
+            *total = (total.0 + d_sum, total.1 + d_count);
+            Some((*margin, next, *total))
         })
-        .max_by(|a, b| a.1.total_cmp(&b.1))
+        // Samples with the same margin stay on the same side of a shift.
+        .filter(|(margin, next, _)| next.is_none_or(|next| next > *margin))
+        .map(|(margin, next, total)| (next.map_or(high, |next| (margin + next) / 2.0), total))
+        .chain([(low, (0.0, 0))])
+        .filter_map(|(shift, (d_sum, d_count))| {
+            let candidate_count = count.checked_add_signed(d_count)?;
+            (candidate_count == base.1 && candidate_count > 0)
+                .then(|| (shift, (sum + d_sum) / candidate_count as f64))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))?;
+    // Measure the loss of the best shift. A shift with the same result for
+    // each sample as no shift has no gain.
+    constants[position] = F::from_f64(value + shift);
+    let (candidate_loss, candidate_count) = mean_loss(evaluator, &constants, loss);
+    (candidate_count == base.1 && candidate_loss < base.0)
+        .then_some((shift, base.0 - candidate_loss))
 }
 
 /// Returns the position of the constant in the constants of the program,
@@ -571,28 +638,14 @@ fn tune_threshold<F: Float>(
     let rhs_id = *index.children(*trace.comparisons().get(column)?).get(1)?;
     let rhs = index.node(expr, rhs_id)?;
     let path = index.path(rhs_id)?;
-    // The margin of each sample that evaluates the comparison.
-    let mut margins: Vec<f64> = trace
+    // The position and the margin of each sample that evaluates the
+    // comparison, sorted by the margin.
+    let mut margins: Vec<(usize, f64)> = trace
         .rows()
-        .filter_map(|row| row.margins[column].map(F::to_f64))
+        .enumerate()
+        .filter_map(|(sample, row)| row.margins[column].map(|m| (sample, m.to_f64())))
         .collect();
-    margins.sort_by(f64::total_cmp);
-    margins.dedup();
-    // A shift between two adjacent margins changes the result of the
-    // comparison for the samples on one side. A shift past the first or
-    // the last margin gives all samples the same result.
-    let spread = margins.last()? - margins.first()?;
-    let outer = [
-        margins.first()? - spread - 1.0,
-        margins.last()? + spread + 1.0,
-    ];
-    let shifts: Vec<f64> = margins
-        .windows(2)
-        .map(|pair| (pair[0] + pair[1]) / 2.0)
-        .chain(outer)
-        .collect();
-    let stride = shifts.len().div_ceil(THRESHOLD_CANDIDATES).max(1);
-    let shifts = shifts.into_iter().step_by(stride);
+    margins.sort_by(|a, b| a.1.total_cmp(&b.1));
     // `lhs < rhs` is `margin < 0`. The right operand `rhs + shift` gives
     // `margin < shift`. A constant gets a new value. Any other right
     // operand becomes the sum of the operand and a constant. One program
@@ -605,7 +658,7 @@ fn tune_threshold<F: Float>(
             trace.constants().iter().map(|c| F::from_f64(*c)).collect(),
             (position, trace.constants()[position]),
             loss,
-            shifts,
+            &margins,
             base,
         ),
         None => {
@@ -620,7 +673,7 @@ fn tune_threshold<F: Float>(
                 // The new constant is zero.
                 (position, 0.0),
                 loss,
-                shifts,
+                &margins,
                 base,
             )
         }
@@ -647,9 +700,11 @@ fn tune_threshold<F: Float>(
 /// A comparison has no gradient, so a gradient method cannot change it.
 /// This function tries shifts of the right operand between the observed
 /// margins of the comparison (the left operand minus the right operand),
-/// and evaluates the expression over the batch for each. It tries at most
-/// 32 shifts for one comparison. The margins and the loss with no shift
-/// come from the trace. The gain of a proposal is the measured
+/// and finds the shift with the smallest loss. It tries each gap between
+/// two margins, but it evaluates the expression over the batch only three
+/// times for one comparison: with the comparison true for all samples,
+/// with the comparison false for all samples, and with the best shift.
+/// The margins and the loss with no shift come from the trace. The gain of a proposal is the measured
 /// decrease of the mean loss, not a prediction. The evaluation uses the
 /// float type of the trace, not exact arithmetic.
 ///

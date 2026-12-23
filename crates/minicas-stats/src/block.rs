@@ -510,6 +510,11 @@ impl<'a, F: Float> BlockEvaluator<'a, F> {
         }
     }
 
+    /// Returns the number of samples of the batch.
+    pub(crate) fn sample_count(&self) -> usize {
+        self.sample_count
+    }
+
     /// Evaluates the program for each sample, and calls `visit` with the
     /// results of each block of samples, in the order of the samples.
     /// `constants` has one value for each identifier in

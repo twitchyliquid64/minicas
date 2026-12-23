@@ -318,6 +318,37 @@ fn threshold_tuning_moves_a_constant_to_the_best_position() {
 }
 
 #[test]
+fn threshold_tuning_tries_each_gap_between_the_margins() {
+    // The best threshold is between the samples 69 and 70. The threshold
+    // 69.5 puts one sample on the wrong side.
+    let values: Vec<f64> = (0..100).map(f64::from).collect();
+    let batch = xs_with(&values, |x| if x < 70.0 { 0.0 } else { 10.0 });
+    (0..100).map(|i| f64::from(i) + 0.5).for_each(|start| {
+        let n = parse(&format!("{{0 if x < {start}; otherwise 10}}"));
+        let proposals =
+            tune_thresholds(&BatchTrace::collect(&n, &batch), Loss::SquaredError).unwrap();
+        let tuned = proposals
+            .first()
+            .and_then(|proposal| proposal.apply(&n))
+            .unwrap_or(n);
+        assert_eq!(mean_loss(&tuned, &batch), 0.0, "{start}");
+    });
+}
+
+#[test]
+fn threshold_tuning_keeps_the_residual_of_each_sample() {
+    // A smaller threshold gives a smaller mean loss, but the square root
+    // of a negative x has no real value.
+    let n = parse("{0 if x < 0; otherwise sqrt(x) * 0 + 10}");
+    let batch = xs_with(&XS, |_| 10.0);
+    assert!(
+        tune_thresholds(&BatchTrace::collect(&n, &batch), Loss::SquaredError)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
 fn threshold_tuning_handles_a_greater_than_comparison() {
     let n = parse("{10 if x > 3; otherwise 0}");
     let batch = xs_with(&XS, |x| if x > -1.5 { 10.0 } else { 0.0 });
