@@ -168,6 +168,39 @@ fn expand_product(n: &Node, limits: &ExpandLimits) -> Option<Node> {
     })
 }
 
+/// Returns true if the product has a sum to multiply out: its numerator has
+/// two or more factors, and one of them is a sum of two or more terms.
+///
+/// [expand_product] has more conditions, so it can return `None` for a
+/// product that this function accepts.
+fn product_has_sum(n: &Node) -> bool {
+    let numerator: Vec<&Node> = product_factors(n)
+        .into_iter()
+        .filter(|(side, _)| *side == Side::Numerator)
+        .map(|(_, factor)| factor)
+        .collect();
+    numerator.len() >= 2
+        && numerator
+            .iter()
+            .any(|factor| kind(factor) == Some(Kind::Sum) && sum_terms(factor).len() >= 2)
+}
+
+/// Returns true if [expand] can change the expression: a node of `n` is a
+/// power of a sum that the expansion multiplies out, or it is the root node
+/// of a product that has a sum to multiply out. `parent` is the kind of the
+/// parent node of `n`.
+///
+/// If the function returns false, [expand_recursive] does not change `n`.
+/// The function does not copy a node, so a caller uses it to skip the copy
+/// of an expression that cannot expand.
+fn can_expand(n: &Node, parent: Option<Kind>, limits: &ExpandLimits) -> bool {
+    let kind = kind(n);
+    let is_product_root = kind == Some(Kind::Product) && parent != Some(Kind::Product);
+    power_of_sum(n, limits).is_some()
+        || is_product_root && product_has_sum(n)
+        || n.children().any(|child| can_expand(child, kind, limits))
+}
+
 /// Expands the products in `n`. `parent` is the kind of the parent node
 /// of `n`. Returns true if a product changed.
 fn expand_recursive(n: &mut Node, parent: Option<Kind>, limits: &ExpandLimits) -> bool {
@@ -231,6 +264,9 @@ fn expand_recursive(n: &mut Node, parent: Option<Kind>, limits: &ExpandLimits) -
 /// assert!(!expand(&mut n, &limits));
 /// ```
 pub fn expand(n: &mut Node, limits: &ExpandLimits) -> bool {
+    if !can_expand(n, None, limits) {
+        return false;
+    }
     let original = n.clone();
     // The collection of like terms can make a new product of a sum: it
     // writes `(x + 1) / 0.5` as `2 * (x + 1)`. So expand again until the
@@ -264,6 +300,9 @@ fn size(n: &Node) -> usize {
 /// change the result back to the original sum, and the two operations
 /// cannot alternate.
 fn smaller_expansion(n: &Node, limits: &ExpandLimits) -> Option<Node> {
+    if !can_expand(n, None, limits) {
+        return None;
+    }
     let mut candidate = n.clone();
     let cancels = expand(&mut candidate, limits)
         && sum_terms(&candidate).len() < sum_terms(n).len()
@@ -275,9 +314,14 @@ fn smaller_expansion(n: &Node, limits: &ExpandLimits) -> Option<Node> {
 /// expands to a number. For example, `(x + 1) * (x - 1) < pow(x, 2)` is
 /// true, because the difference is -1.
 fn decide_comparison(op: CmpOp, lhs: &Node, rhs: &Node, limits: &ExpandLimits) -> Option<bool> {
-    let mut difference: Node = Binary::sub(lhs.clone(), rhs.clone()).into();
     // Without an expansion, the rules and the collection of like terms
-    // already decide the comparison.
+    // already decide the comparison. Each operand is an operand of a
+    // subtraction in the difference, so its parent is a sum.
+    let sum = Some(Kind::Sum);
+    if !(can_expand(lhs, sum, limits) || can_expand(rhs, sum, limits)) {
+        return None;
+    }
+    let mut difference: Node = Binary::sub(lhs.clone(), rhs.clone()).into();
     if !expand(&mut difference, limits) {
         return None;
     }
@@ -356,6 +400,11 @@ fn cancel_recursive(n: &mut Node, parent: Option<Kind>, limits: &ExpandLimits) -
 /// assert_eq!(n, Node::constant(true));
 /// ```
 pub fn cancel_by_expansion(n: &mut Node, limits: &ExpandLimits) -> bool {
+    // If the expression cannot expand, no sum and no difference in it can
+    // expand.
+    if !can_expand(n, None, limits) {
+        return false;
+    }
     n.get_mut(std::iter::empty())
         .map(|n| cancel_recursive(n, None, limits))
         .expect("an empty path refers to the node itself")
@@ -369,6 +418,10 @@ mod tests {
     #[track_caller]
     fn expands(from: &str, to: &str) {
         let mut n = Node::try_from(from).unwrap();
+        assert!(
+            can_expand(&n, None, &ExpandLimits::default()),
+            "`{from}` can expand"
+        );
         assert!(
             expand(&mut n, &ExpandLimits::default()),
             "`{from}` did not change"

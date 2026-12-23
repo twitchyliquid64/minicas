@@ -359,8 +359,9 @@ pub fn simplify_with(
             for _ in 0..MAX_PASSES {
                 let before = n.clone();
                 to_fixed_point(n, &options, sums)?;
+                let fixed_point = n.clone();
                 whole_coefficients(n)?;
-                if *n == before {
+                if *n == before || is_whole_form_of(n, &fixed_point, &options)? {
                     return Ok(());
                 }
             }
@@ -381,6 +382,33 @@ fn whole_coefficients(n: &mut Node) -> Result<(), SimplifyError> {
         .find(|_| !collect_like_terms_with(n, Coefficients::Whole))
         .map(|_| ())
         .ok_or(SimplifyError::NoFixedPoint)
+}
+
+/// Returns true if the passes change `whole` to `fixed_point` and the rules
+/// do not match `whole`. `fixed_point` is an expression that a pass does not
+/// change, and `whole` is its whole form.
+///
+/// In that case, the first pass over `whole` only combines the like terms,
+/// and the result is `fixed_point` again. So [simplify_with] does not have
+/// to apply the passes to `whole`: the next whole form is `whole` itself.
+///
+/// # Errors
+///
+/// Returns [SimplifyError::Rule] if the action of a rule fails.
+fn is_whole_form_of(
+    whole: &Node,
+    fixed_point: &Node,
+    options: &SimplifyOptions,
+) -> Result<bool, SimplifyError> {
+    if whole == fixed_point {
+        return Ok(true);
+    }
+    let mut split = whole.clone();
+    if apply_rules(&mut split, options)? {
+        return Ok(false);
+    }
+    collect_like_terms(&mut split);
+    Ok(split == *fixed_point)
 }
 
 /// Multiplies out each product of sums and each power of a sum in the
@@ -434,23 +462,27 @@ fn to_fixed_point(
     options: &SimplifyOptions,
     sums: Sums,
 ) -> Result<(), SimplifyError> {
+    // True if the operation on sums did not change the expression in the
+    // last pass.
+    let mut sums_unchanged = false;
     for _ in 0..MAX_PASSES {
-        if !simplify_pass(n, options, sums)? {
+        let changed = apply_rules_and_collect(n, options)?;
+        // If the operation on sums did not change the expression in the
+        // last pass, and the expression did not change in this pass, the
+        // operation gets the same expression again. It does not change that
+        // expression, so skip it.
+        let sums_changed = (changed || !sums_unchanged) && apply_to_sums(n, sums);
+        if !(changed || sums_changed) {
             return Ok(());
         }
+        sums_unchanged = !sums_changed;
     }
     Err(SimplifyError::NoFixedPoint)
 }
 
-/// Applies each enabled rule once to each node of `n`, then combines like
-/// terms, removes the arms of piecewise functions that do not change the
-/// value, and applies the operation to the sums. Returns true if the
-/// expression changed.
-fn simplify_pass(
-    n: &mut Node,
-    options: &SimplifyOptions,
-    sums: Sums,
-) -> Result<bool, SimplifyError> {
+/// Applies each enabled rule once to each node of `n`. Returns true if a
+/// rule matched.
+fn apply_rules(n: &mut Node, options: &SimplifyOptions) -> Result<bool, SimplifyError> {
     let mut rule_matched = false;
     let mut error = None;
 
@@ -474,11 +506,24 @@ fn simplify_pass(
         }
     });
 
-    error.map_or(Ok(()), Err)?;
+    error.map_or(Ok(rule_matched), Err)
+}
+
+/// Applies each enabled rule once to each node of `n`, then combines like
+/// terms and removes the arms of piecewise functions that do not change the
+/// value. Returns true if the expression changed.
+fn apply_rules_and_collect(n: &mut Node, options: &SimplifyOptions) -> Result<bool, SimplifyError> {
+    let rule_matched = apply_rules(n, options)?;
     let collected = collect_like_terms(n);
     let pruned = prune_piecewise(n);
+    Ok(rule_matched || collected || pruned)
+}
+
+/// Applies the operation to the sums of the expression. Returns true if the
+/// expression changed.
+fn apply_to_sums(n: &mut Node, sums: Sums) -> bool {
     let limits = ExpandLimits::default();
-    let sums_changed = match sums {
+    match sums {
         Sums::Keep => false,
         Sums::Cancel => cancel_by_expansion(n, &limits),
         Sums::Factor => factor_common_factors(n),
@@ -490,8 +535,7 @@ fn simplify_pass(
             cancelled || factored
         }
         Sums::Expand => minicas_core::ast::expand(n, &limits),
-    };
-    Ok(rule_matched || collected || pruned || sums_changed)
+    }
 }
 
 #[cfg(test)]
