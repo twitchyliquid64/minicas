@@ -399,8 +399,11 @@ impl<'a, F: Float> Model<'a, F> {
                 .is_some_and(|ancestor| matches!(program.op(ancestor), Op::Embed(_)))
             })
             .collect();
+        // The fit reads the derivatives of the parameters only.
+        let evaluator = BlockEvaluator::new(program, batch)
+            .with_derivatives_for(slots.iter().map(|slot| slot.position));
         Ok(Self {
-            evaluator: BlockEvaluator::new(program, batch),
+            evaluator,
             slots,
             is_entry,
         })

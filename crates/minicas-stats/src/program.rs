@@ -1,5 +1,6 @@
 //! The structure of an expression for the numeric evaluation, and the
 //! derivative of the root with respect to each node.
+use crate::eval::power;
 use crate::float::Float;
 use minicas_core::ast::{BinaryOp, EvalError, Node, NodeId, NodeIndex, UnaryOp};
 use minicas_core::{EnumTy, NonFiniteFloat, TyValue};
@@ -658,7 +659,8 @@ pub(crate) fn unary_partial<F: Float>(op: UnaryOp, a: F) -> F {
 }
 
 /// Returns the partial derivatives of a binary operation with the operands
-/// `a` and `b` and the result `value`.
+/// `a` and `b` and the result `value`: the derivative with respect to `a`,
+/// then the derivative with respect to `b`.
 #[inline]
 pub(crate) fn binary_partials<F: Float>(
     op: BinaryOp,
@@ -666,32 +668,56 @@ pub(crate) fn binary_partials<F: Float>(
     b: F,
     value: F,
 ) -> (Option<F>, Option<F>) {
-    // The derivatives of `min` and `max`: 1 for the selected operand.
-    let select = |lhs: bool| {
-        let flag = |on| Some(if on { F::ONE } else { F::ZERO });
-        (flag(lhs), flag(!lhs))
-    };
+    (
+        left_partial(op, a, b, value),
+        right_partial(op, a, b, value),
+    )
+}
+
+/// Returns the partial derivative of a binary operation with respect to
+/// its left operand. `a` and `b` are the operands and `value` is the
+/// result.
+#[inline]
+pub(crate) fn left_partial<F: Float>(op: BinaryOp, a: F, b: F, value: F) -> Option<F> {
     match op {
-        BinaryOp::Add => (Some(F::ONE), Some(F::ONE)),
-        BinaryOp::Sub => (Some(F::ONE), Some(-F::ONE)),
-        BinaryOp::Mul => (Some(b), Some(a)),
-        BinaryOp::Div => (Some(F::ONE / b), Some(-a / (b * b))),
-        // d/da a^b = b * a^(b-1), and d/db a^b = a^b * ln(a) for a > 0.
-        BinaryOp::Pow => (
-            Some(b * a.powf(b - F::ONE)),
-            (a > F::ZERO).then(|| value * a.ln()),
-        ),
-        // The root is a^(1/b). d/da = a^(1/b) / (b * a), and
-        // d/db = -a^(1/b) * ln(a) / b^2 for a > 0.
-        BinaryOp::Root => (
-            Some(value / (b * a)),
-            (a > F::ZERO).then(|| -value * a.ln() / (b * b)),
-        ),
-        BinaryOp::Min => select(a <= b),
-        BinaryOp::Max => select(a >= b),
+        BinaryOp::Add | BinaryOp::Sub => Some(F::ONE),
+        BinaryOp::Mul => Some(b),
+        BinaryOp::Div => Some(F::ONE / b),
+        // d/da a^b = b * a^(b-1). A power with a value has an integer
+        // exponent, so the integer power gives the factor. It is faster
+        // than the power with a float exponent.
+        BinaryOp::Pow => Some(b * power(a, b - F::ONE)),
+        // The root is a^(1/b), and d/da = a^(1/b) / (b * a).
+        BinaryOp::Root => Some(value / (b * a)),
+        // The derivative of `min` and `max` is 1 for the selected operand.
+        BinaryOp::Min => Some(if a <= b { F::ONE } else { F::ZERO }),
+        BinaryOp::Max => Some(if a >= b { F::ONE } else { F::ZERO }),
         // A comparison has a boolean value, so it has no derivative. `±`
         // has more than one value.
-        BinaryOp::Cmp(_) | BinaryOp::PlusOrMinus => (None, None),
+        BinaryOp::Cmp(_) | BinaryOp::PlusOrMinus => None,
+    }
+}
+
+/// Returns the partial derivative of a binary operation with respect to
+/// its right operand. `a` and `b` are the operands and `value` is the
+/// result.
+///
+/// The derivative of a power or a root needs a logarithm. A caller that
+/// does not need this derivative must not call the function.
+#[inline]
+pub(crate) fn right_partial<F: Float>(op: BinaryOp, a: F, b: F, value: F) -> Option<F> {
+    match op {
+        BinaryOp::Add => Some(F::ONE),
+        BinaryOp::Sub => Some(-F::ONE),
+        BinaryOp::Mul => Some(a),
+        BinaryOp::Div => Some(-a / (b * b)),
+        // d/db a^b = a^b * ln(a) for a > 0.
+        BinaryOp::Pow => (a > F::ZERO).then(|| value * a.ln()),
+        // The root is a^(1/b), and d/db = -a^(1/b) * ln(a) / b^2 for a > 0.
+        BinaryOp::Root => (a > F::ZERO).then(|| -value * a.ln() / (b * b)),
+        BinaryOp::Min => Some(if a <= b { F::ZERO } else { F::ONE }),
+        BinaryOp::Max => Some(if a >= b { F::ZERO } else { F::ONE }),
+        BinaryOp::Cmp(_) | BinaryOp::PlusOrMinus => None,
     }
 }
 

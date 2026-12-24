@@ -505,7 +505,7 @@ pub(crate) fn arithmetic<F: Float>(op: BinaryOp, x: F, y: F) -> Result<F, ErrorK
 }
 
 /// Returns `x` raised to the integer `exponent`.
-fn power<F: Float>(x: F, exponent: F) -> F {
+pub(crate) fn power<F: Float>(x: F, exponent: F) -> F {
     let e = exponent.to_f64();
     if e.abs() <= f64::from(i32::MAX) {
         // The exponent is an integer in the range of an `i32`, so the cast

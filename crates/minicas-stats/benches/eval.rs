@@ -1,6 +1,7 @@
 //! Benchmarks of the float evaluation of a batch: the collection of a
 //! [BatchTrace] and of an [ExprStats], the search for a dependence, the
-//! fit of the constants and the search for thresholds.
+//! fit of the constants, the search for thresholds and the backward pass
+//! of a [BlockEvaluator](minicas_stats::BlockEvaluator).
 //!
 //! Run all benchmarks with `cargo bench -p minicas-stats`. Give a filter to
 //! run a part of them, for example `cargo bench -p minicas-stats -- trace`.
@@ -19,8 +20,8 @@ use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_m
 use minicas_core::EnumTy;
 use minicas_core::ast::Node;
 use minicas_stats::{
-    Batch, BatchTrace, DependenceOptions, ExprStats, FitOptions, Loss, dependences, fit_constants,
-    tune_thresholds,
+    Batch, BatchTrace, DependenceOptions, ExprStats, FitOptions, Loss, Pass, Program, dependences,
+    fit_constants, fittable_constants, tune_thresholds,
 };
 use std::hint::black_box;
 
@@ -108,6 +109,13 @@ fn cases() -> Vec<Case> {
             "polynomial",
             "3 * pow(x, 2) + 2 * x * y - 0.5 * y + 1",
             batch(|x, y, _| 2.0 * x * x + 3.0 * x * y - y + 0.5),
+        ),
+        // The exponents and the index of the root are constants that a
+        // fit does not change.
+        case(
+            "powers",
+            "1.5 * pow(x, 3) + 0.7 * pow(y, 2) * x - 2 * root(y, 2) + 0.3 * pow(z, 4)",
+            batch(|x, y, z| x * x * x + y * y * x - y.sqrt() + 0.5 * z.powi(4)),
         ),
         case(
             "rational",
@@ -225,5 +233,82 @@ fn thresholds(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, trace, stats, dependence, fit, thresholds);
+/// Returns the position in the constants of the program of each constant
+/// that [fittable_constants] returns.
+fn fittable_positions(program: &Program, expr: &Node) -> Vec<usize> {
+    let fittable = fittable_constants(expr);
+    program
+        .constant_ids()
+        .iter()
+        .enumerate()
+        .filter(|(_, id)| fittable.contains(id))
+        .map(|(position, _)| position)
+        .collect()
+}
+
+/// Measures one backward pass of a [BlockEvaluator](minicas_stats::BlockEvaluator)
+/// over the batch, and the sum of the derivative of the root with respect
+/// to each fittable constant.
+///
+/// `rows` reads the list of derivatives of each sample and selects the
+/// fittable constants. `columns` computes derivatives for the fittable
+/// constants only, and reads one column of derivatives for each of them.
+fn backward(c: &mut Criterion) {
+    let mut group = c.benchmark_group("backward");
+    group.throughput(Throughput::Elements(SAMPLES as u64));
+    for case in cases() {
+        let program = Program::new(&case.expr);
+        let constants: Vec<f64> = program
+            .constants(&case.expr)
+            .expect("the program is the program of the expression");
+        let positions = fittable_positions(&program, &case.expr);
+        let is_fittable: Vec<bool> = (0..constants.len())
+            .map(|position| positions.contains(&position))
+            .collect();
+
+        let mut evaluator = program.block_evaluator::<f64>(&case.batch);
+        let mut derivatives = Vec::new();
+        group.bench_function(BenchmarkId::new("rows", case.name), |b| {
+            b.iter(|| {
+                let mut sums = vec![0.0; constants.len()];
+                evaluator
+                    .run(black_box(&constants), Pass::Backward, |block| {
+                        for row in 0..block.len() {
+                            derivatives.clear();
+                            block.derivatives(row, &mut derivatives);
+                            for (position, derivative) in &derivatives {
+                                if is_fittable[*position] {
+                                    sums[*position] += derivative;
+                                }
+                            }
+                        }
+                    })
+                    .expect("the number of constants is correct");
+                sums
+            });
+        });
+
+        let mut evaluator = program
+            .block_evaluator::<f64>(&case.batch)
+            .with_derivatives_for(positions.iter().copied());
+        let mut column = Vec::new();
+        group.bench_function(BenchmarkId::new("columns", case.name), |b| {
+            b.iter(|| {
+                let mut sums = vec![0.0; constants.len()];
+                evaluator
+                    .run(black_box(&constants), Pass::Backward, |block| {
+                        for position in &positions {
+                            block.derivative_column(*position, &mut column);
+                            sums[*position] += column.iter().sum::<f64>();
+                        }
+                    })
+                    .expect("the number of constants is correct");
+                sums
+            });
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(benches, trace, stats, dependence, fit, thresholds, backward);
 criterion_main!(benches);

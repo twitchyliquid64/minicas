@@ -17,7 +17,7 @@ use crate::batch::Batch;
 use crate::eval::{arithmetic, binary, compare, finite, origin, passed, propagated, unary};
 use crate::float::Float;
 use crate::program::{
-    ErrorKind, NodeValue, Op, Program, ProgramError, binary_partials, unary_partial,
+    ErrorKind, NodeValue, Op, Program, ProgramError, left_partial, right_partial, unary_partial,
 };
 use minicas_core::ast::{BinaryOp, CmpOp, NodeId, UnaryOp};
 use std::mem::take;
@@ -313,12 +313,15 @@ impl Plan {
     /// Returns the plan of the program for the inputs and the selectors of
     /// a batch. The backward pass computes the derivative of the root with
     /// respect to each node in `requested`, if the node can have one. It
-    /// also computes the derivatives that the constants need.
+    /// also computes the derivatives that the constants need. `active`
+    /// holds for each constant of the program true if a caller reads the
+    /// derivative of the root with respect to the constant.
     fn new<F>(
         program: &Program,
         inputs: &[Input<F>],
         selectors: &[Result<Vec<u32>, ErrorKind>],
         requested: &[NodeId],
+        active: &[bool],
     ) -> Self {
         let index = program.index();
         let ids: Vec<NodeId> = index.ids().collect();
@@ -328,6 +331,9 @@ impl Plan {
         // Reverse pre-order visits the operands of a node before the node.
         let mut uniform = vec![false; count];
         let mut constant_count = vec![0usize; count];
+        // For each node, the number of active constants in its
+        // subexpressions.
+        let mut active_count = vec![0usize; count];
         for id in ids.iter().rev() {
             let children = index.children(*id);
             let all_uniform = children.iter().all(|child| uniform[child.index()]);
@@ -344,6 +350,12 @@ impl Plan {
                     .iter()
                     .map(|child| constant_count[child.index()])
                     .sum::<usize>();
+            active_count[id.index()] =
+                usize::from(matches!(program.op(*id), Op::Const(position) if active[position]))
+                    + children
+                        .iter()
+                        .map(|child| active_count[child.index()])
+                        .sum::<usize>();
         }
         // The constants of a subexpression are adjacent in pre-order.
         let constants: Vec<Range<usize>> = ids
@@ -385,8 +397,10 @@ impl Plan {
             .copied()
             .filter(|id| live[id.index()] && !uniform[id.index()] && !direct(*id))
             .collect();
+        // A node with no active constant in its subexpressions needs no
+        // derivative for the constants.
         let has_derivative = |id: NodeId| {
-            live[id.index()] && differentiable[id.index()] && !constants[id.index()].is_empty()
+            live[id.index()] && differentiable[id.index()] && active_count[id.index()] > 0
         };
         let seeds: Vec<NodeId> = ids
             .iter()
@@ -514,6 +528,10 @@ pub struct BlockEvaluator<'a, F> {
     program: &'a Program,
     /// The nodes that [BlockEvaluator::with_sensitivities] got.
     requested: Vec<NodeId>,
+    /// For each constant of the program, true if the backward pass
+    /// computes the derivative of the root with respect to the constant.
+    /// See [BlockEvaluator::with_derivatives_for].
+    active: Vec<bool>,
     /// The values of each variable of the program.
     inputs: Vec<Input<F>>,
     /// For each selector of the program, the position of the selected
@@ -671,11 +689,13 @@ impl<'a, F: Float> BlockEvaluator<'a, F> {
                 _ => Err(ErrorKind::UnknownIdent),
             })
             .collect();
-        let plan = Plan::new(program, &inputs, &selectors, nodes);
+        let active = vec![true; program.constant_ids().len()];
+        let plan = Plan::new(program, &inputs, &selectors, nodes, &active);
         let count = program.index().node_count();
         Self {
             program,
             requested: nodes.to_vec(),
+            active,
             inputs,
             selectors,
             targets: batch.targets().map(convert),
@@ -689,6 +709,51 @@ impl<'a, F: Float> BlockEvaluator<'a, F> {
             sensitivities: vec![Vec::new(); count],
             scratch: (Vec::new(), Vec::new()),
         }
+    }
+
+    /// Returns the evaluator with derivatives for the constants at
+    /// `positions` only. A position is the position of a constant in
+    /// [Program::constant_ids]. A position that the program does not have
+    /// has no effect.
+    ///
+    /// A backward pass then computes no derivative of the root with
+    /// respect to each other constant: [Block::derivatives] does not list
+    /// it, and [Block::derivative_column] gives zero for it. The pass is
+    /// faster, because it does not visit a subexpression with no constant
+    /// at `positions`. For example, it computes no logarithm for the
+    /// exponent of a power.
+    ///
+    /// ```
+    /// # use minicas_core::ast::Node;
+    /// # use minicas_stats::{Batch, Pass, Program};
+    /// // The constants are 3 and the exponent 2.
+    /// let n: Node = "3 * pow(x, 2)".parse().unwrap();
+    /// let batch = Batch::new([("x", vec![2.0])]).unwrap();
+    /// let program = Program::new(&n);
+    /// let mut evaluator = program.block_evaluator::<f64>(&batch).with_derivatives_for([0]);
+    /// evaluator
+    ///     .run(&[3.0, 2.0], Pass::Backward, |block| {
+    ///         let mut derivatives = Vec::new();
+    ///         block.derivatives(0, &mut derivatives);
+    ///         assert_eq!(derivatives, vec![(0, 4.0)]);
+    ///     })
+    ///     .unwrap();
+    /// ```
+    pub fn with_derivatives_for(mut self, positions: impl IntoIterator<Item = usize>) -> Self {
+        self.active.fill(false);
+        for position in positions {
+            if let Some(active) = self.active.get_mut(position) {
+                *active = true;
+            }
+        }
+        self.plan = Plan::new(
+            self.program,
+            &self.inputs,
+            &self.selectors,
+            &self.requested,
+            &self.active,
+        );
+        self
     }
 
     /// Returns the number of samples of the batch.
@@ -760,7 +825,13 @@ impl<'a, F: Float> BlockEvaluator<'a, F> {
         // The plan has a buffer for a variable only if a value of the
         // variable is not finite.
         if was_finite != *finite {
-            self.plan = Plan::new(self.program, &self.inputs, &self.selectors, &self.requested);
+            self.plan = Plan::new(
+                self.program,
+                &self.inputs,
+                &self.selectors,
+                &self.requested,
+                &self.active,
+            );
         }
         Ok(())
     }
@@ -914,12 +985,15 @@ impl<'a, F: Float> BlockEvaluator<'a, F> {
             &mut self.scales,
         );
         self.lists.clear();
+        // A node that was a seed of an earlier plan has no list.
+        self.list_of.fill(0..0);
         for seed in &self.plan.seeds {
             let start = self.lists.len();
             let ids = self.program.constant_ids();
             self.lists.extend(
                 self.plan.constants[seed.index()]
                     .clone()
+                    .filter(|position| self.active[*position])
                     .filter_map(|position| {
                         self.scales[ids[position].index()]
                             .filter(|scale| *scale != F::ZERO)
@@ -1069,24 +1143,33 @@ impl<'a, F: Float> BlockEvaluator<'a, F> {
                             sensitivities[b.index()] = for_b;
                         }
                         _ => {
-                            let partials = |row: usize| match (
-                                x.get(row).real(),
-                                y.get(row).real(),
-                                value.get(row).real(),
-                            ) {
-                                (Some(x), Some(y), Some(v)) => binary_partials(op, x, y, v),
-                                _ => (None, None),
+                            // The values of the operands and the node, if
+                            // each of them is a real value.
+                            let reals = |row: usize| {
+                                Some((
+                                    x.get(row).real()?,
+                                    y.get(row).real()?,
+                                    value.get(row).real()?,
+                                ))
                             };
                             let rows = || own.iter().enumerate();
                             write(
                                 sensitivities,
                                 *a,
-                                &mut rows().map(|(row, s)| give(*s, partials(row).0)),
+                                &mut rows().map(|(row, s)| {
+                                    let partial =
+                                        reals(row).and_then(|(x, y, v)| left_partial(op, x, y, v));
+                                    give(*s, partial)
+                                }),
                             );
                             write(
                                 sensitivities,
                                 *b,
-                                &mut rows().map(|(row, s)| give(*s, partials(row).1)),
+                                &mut rows().map(|(row, s)| {
+                                    let partial =
+                                        reals(row).and_then(|(x, y, v)| right_partial(op, x, y, v));
+                                    give(*s, partial)
+                                }),
                             );
                         }
                     }
@@ -1167,53 +1250,41 @@ fn binary_backward<F: Float>(
     own: &[F],
     outs: (Option<&mut Vec<F>>, Option<&mut Vec<F>>),
 ) {
-    /// Writes the derivatives for the partial derivatives that `partials`
-    /// returns for the values of the two operands and the node.
-    #[inline]
+    /// Writes the derivatives for the operator `op`. The function computes
+    /// the partial derivative with respect to an operand only if the
+    /// operand has a buffer.
+    ///
+    /// Each caller gives the operator as a constant. The compiler puts a
+    /// copy of the function in each caller, so the loops of the copy have
+    /// no branch for the operator.
+    #[inline(always)]
     fn run<F: Float>(
+        op: BinaryOp,
         (x, y, value): (&[F], &[F], &[F]),
         own: &[F],
         (for_a, for_b): (Option<&mut Vec<F>>, Option<&mut Vec<F>>),
-        partials: impl Fn(F, F, F) -> (Option<F>, Option<F>),
     ) {
-        let rows = || {
-            x.iter()
-                .zip(y)
-                .zip(value)
-                .zip(own)
-                .map(|(((x, y), v), s)| (*s, partials(*x, *y, *v)))
-        };
+        let rows = || x.iter().zip(y).zip(value).zip(own);
         if let Some(out) = for_a {
             out.clear();
-            out.extend(rows().map(|(s, partials)| give(s, partials.0)));
+            out.extend(rows().map(|(((x, y), v), s)| give(*s, left_partial(op, *x, *y, *v))));
         }
         if let Some(out) = for_b {
             out.clear();
-            out.extend(rows().map(|(s, partials)| give(s, partials.1)));
+            out.extend(rows().map(|(((x, y), v), s)| give(*s, right_partial(op, *x, *y, *v))));
         }
     }
-    // Each arm gives the operator as a constant, so the loop of the arm
-    // has no branch for the operator.
     match op {
-        BinaryOp::Add => run(columns, own, outs, |x, y, v| {
-            binary_partials(BinaryOp::Add, x, y, v)
-        }),
-        BinaryOp::Sub => run(columns, own, outs, |x, y, v| {
-            binary_partials(BinaryOp::Sub, x, y, v)
-        }),
-        BinaryOp::Mul => run(columns, own, outs, |x, y, v| {
-            binary_partials(BinaryOp::Mul, x, y, v)
-        }),
-        BinaryOp::Div => run(columns, own, outs, |x, y, v| {
-            binary_partials(BinaryOp::Div, x, y, v)
-        }),
-        BinaryOp::Min => run(columns, own, outs, |x, y, v| {
-            binary_partials(BinaryOp::Min, x, y, v)
-        }),
-        BinaryOp::Max => run(columns, own, outs, |x, y, v| {
-            binary_partials(BinaryOp::Max, x, y, v)
-        }),
-        op => run(columns, own, outs, |x, y, v| binary_partials(op, x, y, v)),
+        BinaryOp::Add => run(BinaryOp::Add, columns, own, outs),
+        BinaryOp::Sub => run(BinaryOp::Sub, columns, own, outs),
+        BinaryOp::Mul => run(BinaryOp::Mul, columns, own, outs),
+        BinaryOp::Div => run(BinaryOp::Div, columns, own, outs),
+        BinaryOp::Pow => run(BinaryOp::Pow, columns, own, outs),
+        BinaryOp::Root => run(BinaryOp::Root, columns, own, outs),
+        BinaryOp::Min => run(BinaryOp::Min, columns, own, outs),
+        BinaryOp::Max => run(BinaryOp::Max, columns, own, outs),
+        // A comparison and `±` have no derivative.
+        op @ (BinaryOp::Cmp(_) | BinaryOp::PlusOrMinus) => run(op, columns, own, outs),
     }
 }
 
@@ -1778,7 +1849,9 @@ impl<F: Float> Block<'_, F> {
     /// derivative of the root with respect to it. The constants are in
     /// pre-order. A constant that is not in the list has a derivative of
     /// zero. The function does not remove the content of `out`, so one
-    /// buffer can hold the derivatives of many samples.
+    /// buffer can hold the derivatives of many samples. The list has only
+    /// the constants of [BlockEvaluator::with_derivatives_for], if the
+    /// evaluator has them.
     ///
     /// Appends nothing if the pass is not [Pass::Backward], or if the root
     /// has no real value for the sample.
@@ -1816,6 +1889,95 @@ impl<F: Float> Block<'_, F> {
                 let derivative = sensitivity * *scale;
                 if derivative.is_finite() && derivative != F::ZERO {
                     out.push((*position, derivative));
+                }
+            }
+        }
+    }
+
+    /// Replaces the content of `out` with the derivative of the root with
+    /// respect to one constant for each sample of the block, in the order
+    /// of the samples. `position` is the position of the constant in
+    /// [Program::constant_ids].
+    ///
+    /// The derivative is zero for a sample on which the constant has no
+    /// effect, for a sample for which the root has no real value, and for
+    /// a derivative that is not finite. Each derivative is zero if the
+    /// pass is not [Pass::Backward], if the program has no constant at
+    /// `position`, or if [BlockEvaluator::with_derivatives_for] did not
+    /// get the position.
+    ///
+    /// The values agree with [Block::derivatives]. A caller that needs the
+    /// derivatives of few constants for each sample of the block reads
+    /// one column for each constant, with no list for each sample.
+    ///
+    /// ```
+    /// # use minicas_core::ast::Node;
+    /// # use minicas_stats::{Batch, Pass, Program};
+    /// let n: Node = "3 * x + 1".parse().unwrap();
+    /// let batch = Batch::new([("x", vec![2.0, 5.0])]).unwrap();
+    /// let program = Program::new(&n);
+    /// let mut column = Vec::new();
+    /// program
+    ///     .block_evaluator::<f64>(&batch)
+    ///     .run(&[3.0, 1.0], Pass::Backward, |block| {
+    ///         block.derivative_column(0, &mut column);
+    ///         assert_eq!(column, vec![2.0, 5.0]);
+    ///         block.derivative_column(1, &mut column);
+    ///         assert_eq!(column, vec![1.0, 1.0]);
+    ///     })
+    ///     .unwrap();
+    /// ```
+    pub fn derivative_column(&self, position: usize, out: &mut Vec<F>) {
+        out.clear();
+        out.resize(self.len(), F::ZERO);
+        // Returns the derivative, or zero if it is not finite.
+        let finite = |derivative: F| {
+            if derivative.is_finite() {
+                derivative
+            } else {
+                F::ZERO
+            }
+        };
+        // Returns the derivative of the node of the list with respect to
+        // the constant, if the list has the constant.
+        let scale_in = |list: &[(usize, F)]| {
+            list.iter()
+                .find(|(constant, _)| *constant == position)
+                .map(|(_, scale)| *scale)
+        };
+        // The loops write to `out` at each step. One source has the
+        // constant, so each sample gets one value.
+        for source in &self.sources {
+            match *source {
+                Source::Uniform {
+                    sensitivities,
+                    list,
+                } => {
+                    if let Some(scale) = scale_in(list) {
+                        out.iter_mut()
+                            .zip(sensitivities)
+                            .for_each(|(o, s)| *o = finite(*s * scale));
+                    }
+                }
+                Source::Embed {
+                    sensitivities,
+                    positions,
+                    entries,
+                } => {
+                    let evaluator = self.evaluator;
+                    let entry = entries.iter().enumerate().find_map(|(entry, id)| {
+                        scale_in(&evaluator.lists[evaluator.list_of[id.index()].clone()])
+                            .map(|scale| (entry, scale))
+                    });
+                    if let Some((entry, scale)) = entry {
+                        out.iter_mut()
+                            .zip(sensitivities)
+                            .zip(positions)
+                            // The cast is exact: a position fits in a
+                            // `usize`.
+                            .filter(|(_, selection)| **selection as usize == entry)
+                            .for_each(|((o, s), _)| *o = finite(*s * scale));
+                    }
                 }
             }
         }
@@ -2128,6 +2290,117 @@ mod tests {
             let expr = random.expr(1 + i % 3);
             assert_agrees::<f64>(&expr, &batch);
             assert_agrees::<f32>(&expr, &batch);
+        });
+    }
+
+    /// The derivatives of one sample: the list of [Block::derivatives],
+    /// and the item of each constant in its column of
+    /// [Block::derivative_column].
+    type Derivatives = (Vec<(usize, f64)>, Vec<f64>);
+
+    /// Returns the derivatives of each sample from an evaluator for blocks.
+    fn lists_and_columns(
+        evaluator: &mut BlockEvaluator<'_, f64>,
+        constants: &[f64],
+    ) -> Vec<Derivatives> {
+        let mut samples = Vec::new();
+        evaluator.each_block(constants, Pass::Backward, |block| {
+            let columns: Vec<Vec<f64>> = (0..constants.len())
+                .map(|position| {
+                    let mut column = Vec::new();
+                    block.derivative_column(position, &mut column);
+                    assert_eq!(column.len(), block.len());
+                    column
+                })
+                .collect();
+            samples.extend((0..block.len()).map(|row| {
+                let mut list = Vec::new();
+                block.derivatives(row, &mut list);
+                (list, columns.iter().map(|column| column[row]).collect())
+            }));
+        });
+        samples
+    }
+
+    /// Calls `check` with each expression of the tests, its program and
+    /// its constants.
+    fn for_each_expression(check: impl Fn(&str, &Program, &[f64])) {
+        let mut random = Random(13);
+        let random: Vec<String> = (0..200).map(|i| random.expr(1 + i % 3)).collect();
+        EXPRESSIONS
+            .iter()
+            .copied()
+            .chain(random.iter().map(String::as_str))
+            .for_each(|expr| {
+                let n: Node = expr.parse().unwrap();
+                let program = Program::new(&n);
+                let constants: Vec<f64> = program.constants(&n).unwrap();
+                check(expr, &program, &constants);
+            });
+    }
+
+    #[test]
+    fn derivative_columns_agree_with_the_derivatives_of_each_sample() {
+        let batch = batch();
+        for_each_expression(|expr, program, constants| {
+            let mut evaluator = BlockEvaluator::<f64>::new(program, &batch);
+            lists_and_columns(&mut evaluator, constants)
+                .iter()
+                .enumerate()
+                .for_each(|(row, (list, column))| {
+                    // A constant that is not in the list has a derivative
+                    // of zero.
+                    let expected = list.iter().fold(
+                        vec![0.0; constants.len()],
+                        |mut expected, (position, derivative)| {
+                            expected[*position] = *derivative;
+                            expected
+                        },
+                    );
+                    assert_eq!(column, &expected, "{expr}, sample {row}");
+                });
+        });
+    }
+
+    #[test]
+    fn derivatives_for_some_constants_agree_with_the_derivatives_for_all_constants() {
+        let batch = batch();
+        for_each_expression(|expr, program, constants| {
+            // Each second constant, and a position that the program does
+            // not have.
+            let chosen = |position: usize| position.is_multiple_of(2);
+            let positions = (0..constants.len() + 1).filter(|position| chosen(*position));
+            let all = lists_and_columns(&mut BlockEvaluator::new(program, &batch), constants);
+            let some = lists_and_columns(
+                &mut BlockEvaluator::new(program, &batch).with_derivatives_for(positions),
+                constants,
+            );
+            all.iter()
+                .zip(&some)
+                .enumerate()
+                .for_each(|(row, (all, some))| {
+                    let list: Vec<(usize, f64)> =
+                        all.0.iter().copied().filter(|d| chosen(d.0)).collect();
+                    let column: Vec<f64> = all
+                        .1
+                        .iter()
+                        .enumerate()
+                        .map(|(position, d)| if chosen(position) { *d } else { 0.0 })
+                        .collect();
+                    assert_eq!(some, &(list, column), "{expr}, sample {row}");
+                });
+        });
+    }
+
+    #[test]
+    fn derivative_column_is_zero_without_a_backward_pass() {
+        let n: Node = "3 * x".parse().unwrap();
+        let program = Program::new(&n);
+        let batch = batch();
+        let mut column = vec![1.0];
+        BlockEvaluator::<f64>::new(&program, &batch).each_block(&[3.0], Pass::Forward, |block| {
+            block.derivative_column(0, &mut column);
+            assert_eq!(column, vec![0.0; block.len()]);
         });
     }
 
