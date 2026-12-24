@@ -3,12 +3,14 @@
 
 use crate::batch::Batch;
 use crate::block::{Block, BlockEvaluator, Pass};
+use crate::fit::solve;
 use crate::program::Program;
 use crate::stats::{AffineSums, Loss};
 use crate::strategy::{Proposal, ProposalKind, constant};
 use minicas_core::EnumTy;
 use minicas_core::ast::{BinaryOp, Embed, Node, NodeId, NodeIndex, UnaryOp};
 use std::borrow::Cow;
+use std::cell::OnceCell;
 
 /// An error from [dependences].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -28,6 +30,15 @@ pub enum DependenceError {
         /// The name of the column.
         name: String,
     },
+    /// The two columns of a [Regressor::CategoryPair] have different
+    /// enumeration types.
+    #[error("the columns `{first}` and `{second}` have different enumeration types")]
+    DifferentTypes {
+        /// The name of the first column.
+        first: String,
+        /// The name of the second column.
+        second: String,
+    },
     /// The expression has no node with the identifier.
     #[error("the expression has no node with the identifier {}", .0.index())]
     NoNode(NodeId),
@@ -41,6 +52,10 @@ pub enum Regressor {
     Variable(String),
     /// A column of variants of the batch.
     Categories(String),
+    /// Two columns of variants of the batch that have the same enumeration
+    /// type, for [DependenceForm::SharedEntries]. [Regressors::Columns]
+    /// does not include a pair.
+    CategoryPair(String, String),
     /// A subexpression of the expression.
     Subexpression(NodeId),
 }
@@ -48,7 +63,8 @@ pub enum Regressor {
 /// The regressors that [dependences] gives a score to.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Regressors {
-    /// Each column of the batch.
+    /// Each column of the batch. A [Regressor::CategoryPair] is not
+    /// included.
     #[default]
     Columns,
     /// The given regressors.
@@ -58,8 +74,9 @@ pub enum Regressors {
 /// The subexpressions that [dependences] gives a score to.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub enum Targets {
-    /// Each subexpression. For [DependenceForm::Add] and
-    /// [DependenceForm::Entries], the subexpressions for which the change
+    /// Each subexpression. For [DependenceForm::Add],
+    /// [DependenceForm::Entries] and [DependenceForm::SharedEntries], the
+    /// subexpressions for which the change
     /// has a different effect: a term that is added to an operand of a
     /// sum, a difference or a negation, or to the other operand of a
     /// product or a quotient with a subexpression that has no variable,
@@ -95,6 +112,14 @@ pub enum DependenceForm {
     /// subexpression with no variable, [DependenceForm::Entries] is the
     /// same change.
     Scale,
+    /// `v` becomes `v + (e1 + e2)` for a [Regressor::CategoryPair]. `e1`
+    /// is an embedding for the first column and `e2` is an embedding for
+    /// the second column. The two embeddings have the same entries. A
+    /// constant becomes `e1 + e2`.
+    ///
+    /// The expression has no relation between the two embeddings. A fit
+    /// of the constants changes their entries independently.
+    SharedEntries,
 }
 
 /// The options of [dependences].
@@ -149,8 +174,9 @@ pub struct Dependence {
     pub predicted_gain: f64,
     /// The predicted decrease of the mean squared-error loss from the same
     /// number of new constants with no regressor. For
-    /// [DependenceForm::Add] and [DependenceForm::Entries], the baseline
-    /// is the best offset of the subexpression. For
+    /// [DependenceForm::Add], [DependenceForm::Entries] and
+    /// [DependenceForm::SharedEntries], the baseline is the best offset of
+    /// the subexpression. For
     /// [DependenceForm::Replace], the baseline is the best offset and
     /// scale of the subexpression. For [DependenceForm::Scale], the
     /// baseline is the best scale of the subexpression.
@@ -187,8 +213,8 @@ impl Dependence {
 struct Target<'a> {
     id: NodeId,
     node: &'a Node,
-    /// True if the subexpression gets a score for [DependenceForm::Add]
-    /// and [DependenceForm::Entries].
+    /// True if the subexpression gets a score for [DependenceForm::Add],
+    /// [DependenceForm::Entries] and [DependenceForm::SharedEntries].
     additive: bool,
     /// True if the subexpression gets a score for [DependenceForm::Scale]
     /// when no factor of the subexpression is an embedding of the
@@ -234,6 +260,13 @@ enum Source<'a> {
         name: &'a str,
         ty: &'a EnumTy,
         positions: &'a [u32],
+    },
+    /// Two columns of variants with the same type: their names, their
+    /// type and the positions of the two variants of each sample.
+    CategoryPair {
+        names: (&'a str, &'a str),
+        ty: &'a EnumTy,
+        positions: (&'a [u32], &'a [u32]),
     },
 }
 
@@ -387,6 +420,134 @@ fn embedding(
     )))
 }
 
+/// The sums of a target for two columns of variants with one type. The
+/// change of the value for a sample is `t[g] + t[h]`, where `g` and `h`
+/// are the positions of its two variants and `t` has one unknown for each
+/// variant of the type.
+struct PairSums {
+    /// The number of variants of the type.
+    variants: usize,
+    /// The sum of `s * s` for each pair of positions. The item for
+    /// `(g, h)` is at `g * variants + h`.
+    cross: Vec<f64>,
+    /// For each variant, the sum of `s * r` over the samples with the
+    /// variant in the first column, plus the same for the second column.
+    rhs: Vec<f64>,
+    samples: usize,
+    /// The solution. The search for the results and the new subexpression
+    /// use it, and it is the larger cost, so the first use keeps it.
+    fit: OnceCell<Option<PairFit>>,
+}
+
+/// The least squares solution of a [PairSums].
+struct PairFit {
+    /// The decrease of the sum of the squares of the residuals.
+    gain: f64,
+    /// The decrease from the best offset.
+    baseline: f64,
+    /// The value of `t` for each variant. It is zero for a variant that
+    /// no sample has.
+    entries: Vec<f64>,
+}
+
+impl PairSums {
+    fn new(variants: usize) -> Self {
+        Self {
+            variants,
+            cross: vec![0.0; variants * variants],
+            rhs: vec![0.0; variants],
+            samples: 0,
+            fit: OnceCell::new(),
+        }
+    }
+
+    /// Adds the samples of a block. `rows` has the row, the residual, the
+    /// sensitivity and the value of the target for each sample. `first`
+    /// and `second` have the positions of the two variants for each row
+    /// of the block.
+    fn push_block(&mut self, rows: &[(usize, f64, f64, f64)], first: &[u32], second: &[u32]) {
+        // The cast of a position is exact: a position fits in a `usize`.
+        // The side effects on the sums dominate, so this is a loop.
+        for (row, r, s, _) in rows {
+            let (g, h) = (first[*row] as usize, second[*row] as usize);
+            self.cross[g * self.variants + h] += s * s;
+            self.rhs[g] += s * r;
+            self.rhs[h] += s * r;
+        }
+        self.samples += rows.len();
+    }
+
+    /// Returns the solution, or `None` if no sample has a sensitivity or
+    /// the solution is not finite.
+    fn fit(&self) -> Option<&PairFit> {
+        self.fit.get_or_init(|| self.solve()).as_ref()
+    }
+
+    /// Solves the normal equations `A * t = rhs` of the least squares
+    /// problem `r = s * (t[g] + t[h])`.
+    fn solve(&self) -> Option<PairFit> {
+        let n = self.variants;
+        let cross = |g: usize, h: usize| self.cross[g * n + h];
+        // A sample with the positions `(g, h)` adds `s * s` to the items
+        // `(g, g)`, `(h, h)`, `(g, h)` and `(h, g)` of `A`. So the
+        // diagonal item of a variant is the sum of its row and of its
+        // column of `cross`, plus two times the diagonal item of `cross`.
+        let diagonal: Vec<f64> = (0..n)
+            .map(|g| {
+                let row: f64 = self.cross[g * n..(g + 1) * n].iter().sum();
+                let column: f64 = self.cross.iter().skip(g).step_by(n).sum();
+                row + column + 2.0 * cross(g, g)
+            })
+            .collect();
+        let ss: f64 = self.cross.iter().sum();
+        // Each sample is in two items of `rhs`.
+        let sr = 0.5 * self.rhs.iter().sum::<f64>();
+        let baseline = (ss > 0.0).then(|| sr * sr / ss)?;
+        // A variant that no sample has keeps the entry zero, and is not
+        // an unknown.
+        let active: Vec<usize> = (0..n).filter(|g| diagonal[*g] > 0.0).collect();
+        // `A` is singular if no cycle of the pairs has an odd length, for
+        // example if no variant is in the two columns. A small increase
+        // of the diagonal selects a solution with small entries. Its
+        // effect on a system that is not singular is below the precision
+        // of the first-order model.
+        let system: Vec<Vec<f64>> = active
+            .iter()
+            .map(|g| {
+                active
+                    .iter()
+                    .map(|h| {
+                        if g == h {
+                            diagonal[*g] * (1.0 + 1e-9)
+                        } else {
+                            cross(*g, *h) + cross(*h, *g)
+                        }
+                    })
+                    .chain([self.rhs[*g]])
+                    .collect()
+            })
+            .collect();
+        let solution = solve(system)?;
+        let gain: f64 = active
+            .iter()
+            .zip(&solution)
+            .map(|(g, t)| self.rhs[*g] * t)
+            .sum();
+        let entries = active
+            .iter()
+            .zip(&solution)
+            .fold(vec![0.0; n], |mut entries, (g, t)| {
+                entries[*g] = *t;
+                entries
+            });
+        gain.is_finite().then_some(PairFit {
+            gain,
+            baseline,
+            entries,
+        })
+    }
+}
+
 /// The sums of one target for one regressor.
 enum Score<'a> {
     Linear {
@@ -400,6 +561,13 @@ enum Score<'a> {
         ty: &'a EnumTy,
         positions: &'a [u32],
         sums: GroupSums,
+    },
+    Pair {
+        regressor: &'a Regressor,
+        names: (&'a str, &'a str),
+        ty: &'a EnumTy,
+        positions: (&'a [u32], &'a [u32]),
+        sums: PairSums,
     },
 }
 
@@ -435,6 +603,17 @@ impl<'a> Score<'a> {
                     },
                 })
             }
+            Source::CategoryPair {
+                names,
+                ty,
+                positions,
+            } => target.additive.then(|| Self::Pair {
+                regressor,
+                names,
+                ty,
+                positions,
+                sums: PairSums::new(ty.len()),
+            }),
         }
     }
 }
@@ -483,6 +662,9 @@ impl Score<'_> {
             Self::Groups {
                 regressor, sums, ..
             } => (regressor, sums.samples),
+            Self::Pair {
+                regressor, sums, ..
+            } => (regressor, sums.samples),
         }
     }
 
@@ -526,6 +708,11 @@ impl Score<'_> {
                         .flatten(),
                 )
             }
+            Self::Pair { sums, .. } => (
+                sums.fit()
+                    .map(|fit| (DependenceForm::SharedEntries, fit.gain, fit.baseline)),
+                None,
+            ),
         };
         first.into_iter().chain(second)
     }
@@ -563,8 +750,35 @@ impl Score<'_> {
                 let factors = embedding(name, ty, 1.0, weights(&sums.groups, true))?;
                 Some(target.node.clone() * factors)
             }
-            (Self::Linear { .. }, DependenceForm::Entries | DependenceForm::Scale)
-            | (Self::Groups { .. }, DependenceForm::Add | DependenceForm::Replace) => None,
+            (
+                Self::Pair {
+                    names, ty, sums, ..
+                },
+                DependenceForm::SharedEntries,
+            ) => {
+                // Each of the two embeddings gets half of the constant.
+                let base = constant_value(target.node);
+                let half = 0.5 * base.unwrap_or(0.0);
+                let entries: Vec<Node> = sums
+                    .fit()?
+                    .entries
+                    .iter()
+                    .map(|entry| constant(half + entry))
+                    .collect::<Option<_>>()?;
+                let embed = |name: &str, entries: Vec<Node>| {
+                    Node::from(
+                        Embed::new(name, (*ty).clone(), entries)
+                            .expect("there is one rational entry for each variant of the type"),
+                    )
+                };
+                let sum = embed(names.0, entries.clone()) + embed(names.1, entries);
+                Some(match base {
+                    Some(_) => sum,
+                    None => target.node.clone() + sum,
+                })
+            }
+            // A score has no result with a form of a different score.
+            (Self::Linear { .. }, _) | (Self::Groups { .. }, _) | (Self::Pair { .. }, _) => None,
         }
     }
 }
@@ -600,6 +814,26 @@ fn source<'a>(
                 positions,
             })
             .ok_or_else(|| DependenceError::NoCategories { name: name.clone() }),
+        Regressor::CategoryPair(first, second) => {
+            let column = |name: &'a String| {
+                batch
+                    .category_positions(name)
+                    .ok_or_else(|| DependenceError::NoCategories { name: name.clone() })
+            };
+            let ((ty, first_positions), (second_ty, second_positions)) =
+                (column(first)?, column(second)?);
+            if ty != second_ty {
+                return Err(DependenceError::DifferentTypes {
+                    first: first.clone(),
+                    second: second.clone(),
+                });
+            }
+            Ok(Source::CategoryPair {
+                names: (first, second),
+                ty,
+                positions: (first_positions, second_positions),
+            })
+        }
         Regressor::Subexpression(id) => index
             .node(expr, *id)
             .map(|node| Source::Value(Value::Node { id: *id, node }))
@@ -659,6 +893,11 @@ fn is_target(target: &Target<'_>, source: &Source<'_>) -> bool {
             target.node,
             Node::Embed(embed) if embed.selector().ident() == *name
         ),
+        Source::CategoryPair { names, .. } => matches!(
+            target.node,
+            Node::Embed(embed)
+                if [names.0, names.1].contains(&embed.selector().ident())
+        ),
     }
 }
 
@@ -672,7 +911,11 @@ fn is_target(target: &Target<'_>, source: &Source<'_>) -> bool {
 /// least squares, the change that depends on a regressor `u` and that
 /// makes `s * d` nearest to the residual. [DependenceForm] lists the
 /// changes. For [DependenceForm::Scale], the change of the value is
-/// `v * d`, with one `d` for each variant. One evaluation of the batch gives the sums for each pair of a
+/// `v * d`, with one `d` for each variant. For
+/// [DependenceForm::SharedEntries], the change of the value is the sum of
+/// the entries of the two variants of a sample, and the entries are the
+/// solution of one system of linear equations with one unknown for each
+/// variant. One evaluation of the batch gives the sums for each pair of a
 /// subexpression and a regressor.
 ///
 /// # Limits
@@ -703,7 +946,9 @@ fn is_target(target: &Target<'_>, source: &Source<'_>) -> bool {
 ///
 /// Returns [DependenceError::NoTargets] if the batch has no targets,
 /// [DependenceError::NoColumn] or [DependenceError::NoCategories] if the
-/// batch does not have the column of a regressor, and
+/// batch does not have the column of a regressor,
+/// [DependenceError::DifferentTypes] if the two columns of a
+/// [Regressor::CategoryPair] have different enumeration types, and
 /// [DependenceError::NoNode] if the expression does not have a given
 /// node.
 ///
@@ -839,6 +1084,13 @@ pub fn dependences(
                         Score::Groups {
                             positions, sums, ..
                         } => sums.push_block(&rows, &positions[first..first + block.len()]),
+                        Score::Pair {
+                            positions, sums, ..
+                        } => sums.push_block(
+                            &rows,
+                            &positions.0[first..first + block.len()],
+                            &positions.1[first..first + block.len()],
+                        ),
                     }
                 }
             }

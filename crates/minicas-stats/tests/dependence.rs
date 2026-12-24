@@ -510,3 +510,124 @@ fn a_product_with_an_embedding_of_the_regressor_gets_no_second_factor() {
     let found = dependences(&with_factor, &second, &options).unwrap();
     assert!(found.iter().all(|d| d.form != DependenceForm::Scale));
 }
+
+/// Returns a batch with the column `x` and the columns of variants `a`
+/// and `b`, which have one type with three variants. `positions` gives
+/// the positions of the two variants of a sample. The target of a sample
+/// is `(entries[g] + entries[h]) / 2 * x`.
+fn batch_with_pairs(entries: [f64; 3], positions: impl Fn(usize) -> (usize, usize)) -> Batch {
+    let count = 270;
+    let ty = EnumTy::new(["A", "B", "C"]).unwrap();
+    let x = column(1, count, 0.5, 2.0);
+    let targets = x
+        .iter()
+        .enumerate()
+        .map(|(i, x)| {
+            let (g, h) = positions(i);
+            0.5 * (entries[g] + entries[h]) * x
+        })
+        .collect();
+    let variants = |select: fn((usize, usize)) -> usize| {
+        (0..count)
+            .map(|i| ty.variant_at(select(positions(i))).unwrap())
+            .collect::<Vec<_>>()
+    };
+    Batch::new([("x", x)])
+        .unwrap()
+        .with_categories("a", ty.clone(), variants(|pair| pair.0))
+        .unwrap()
+        .with_categories("b", ty.clone(), variants(|pair| pair.1))
+        .unwrap()
+        .with_targets(targets)
+        .unwrap()
+}
+
+fn pair(first: &str, second: &str) -> Regressor {
+    Regressor::CategoryPair(first.to_string(), second.to_string())
+}
+
+fn with_regressors(regressors: &[Regressor]) -> DependenceOptions {
+    DependenceOptions {
+        regressors: Regressors::Only(regressors.to_vec()),
+        ..DependenceOptions::default()
+    }
+}
+
+#[test]
+fn a_pair_of_columns_gives_two_embeddings_with_the_same_entries() {
+    // The coefficient of `x` is the mean of one entry for each of the two
+    // variants. Each pair of variants has samples.
+    let n = parse("3 * x");
+    let batch = batch_with_pairs([2.0, 7.0, -3.0], |i| (i % 3, (i / 3) % 3));
+    let regressors = [categories("a"), categories("b"), pair("a", "b")];
+    let found = dependences(&n, &batch, &with_regressors(&regressors)).unwrap();
+    let best = &found[0];
+    assert_eq!(
+        (best.id, &best.regressor, best.form),
+        (id(&n, &[0]), &pair("a", "b"), DependenceForm::SharedEntries)
+    );
+    // One column gives only a part of the gain.
+    assert!(found[1].predicted_gain < 0.9 * best.predicted_gain);
+    assert_removes_the_error(&n, &batch, best);
+    let after = best.proposal.apply(&n).unwrap();
+    let (Some(Node::Embed(first)), Some(Node::Embed(second))) =
+        (after.get([0, 0]), after.get([0, 1]))
+    else {
+        panic!("{after}");
+    };
+    assert_eq!(
+        (first.selector().ident(), second.selector().ident()),
+        ("a", "b")
+    );
+    assert!(first.entries().eq(second.entries()), "{after}");
+}
+
+#[test]
+fn a_pair_of_columns_with_no_common_variant_has_a_solution() {
+    // The first column has only `A`, and the second column has only `B`
+    // and `C`. The entries are not unique: a number that is added to the
+    // entry of `A` and subtracted from the entries of `B` and `C` gives
+    // the same sums.
+    let n = parse("3 * x");
+    let batch = batch_with_pairs([2.0, 7.0, -3.0], |i| (0, 1 + i % 2));
+    let found = dependences(&n, &batch, &with_regressors(&[pair("a", "b")])).unwrap();
+    assert_eq!(found[0].form, DependenceForm::SharedEntries);
+    assert_removes_the_error(&n, &batch, &found[0]);
+}
+
+#[test]
+fn the_default_regressors_have_no_pair() {
+    let n = parse("3 * x");
+    let batch = batch_with_pairs([2.0, 7.0, -3.0], |i| (i % 3, (i / 3) % 3));
+    assert!(
+        find(&n, &batch)
+            .iter()
+            .all(|d| d.form != DependenceForm::SharedEntries)
+    );
+}
+
+#[test]
+fn a_pair_of_columns_with_different_types_is_an_error() {
+    let n = parse("3 * x");
+    let other = EnumTy::new(["P", "Q"]).unwrap();
+    let batch = batch_with_pairs([2.0, 7.0, -3.0], |i| (i % 3, (i / 3) % 3))
+        .with_categories(
+            "c",
+            other.clone(),
+            (0..270).map(|i| other.variant_at(i % 2).unwrap()),
+        )
+        .unwrap();
+    assert_eq!(
+        dependences(&n, &batch, &with_regressors(&[pair("a", "c")])),
+        Err(DependenceError::DifferentTypes {
+            first: "a".to_string(),
+            second: "c".to_string()
+        })
+    );
+    assert_eq!(
+        dependences(&n, &batch, &with_regressors(&[pair("a", "x")])),
+        Err(DependenceError::NoCategories {
+            name: "x".to_string()
+        })
+    );
+}
