@@ -387,8 +387,11 @@ impl Node {
     /// its sign independently, so `(1 ± 1) - (1 ± 1)` has the values -2, 0
     /// and 2.
     pub(crate) fn has_plus_or_minus(&self) -> bool {
-        self.iter()
-            .any(|n| matches!(n, Node::Binary(b) if b.op == BinaryOp::PlusOrMinus))
+        matches!(self, Node::Binary(b) if b.op == BinaryOp::PlusOrMinus)
+            || self.child_indices().any(|index| {
+                self.child(index)
+                    .is_some_and(|child| child.has_plus_or_minus())
+            })
     }
 
     /// Returns a ref to the inner [Const] if this node is that variant.
@@ -616,8 +619,7 @@ impl Node {
         let mut stack = vec![self];
         std::iter::from_fn(move || {
             let n = stack.pop()?;
-            let children: Vec<&Node> = n.children().collect();
-            stack.extend(children.into_iter().rev());
+            stack.extend(n.child_indices().rev().filter_map(|index| n.child(index)));
             Some(n)
         })
     }
@@ -639,8 +641,13 @@ impl Node {
         if order == Order::Pre {
             f(self);
         }
-        self.children_mut()
-            .for_each(|child| child.walk_mut(order, f));
+        // Go to each direct subexpression by its index. `children_mut`
+        // allocates an iterator for each node.
+        self.child_indices().for_each(|index| {
+            if let Some(child) = self.child_mut(index) {
+                child.walk_mut(order, f);
+            }
+        });
         if order == Order::Post {
             f(self);
         }
@@ -704,15 +711,93 @@ impl Node {
     /// assert_eq!(n.get([2]), None);
     /// ```
     pub fn get(&self, path: impl IntoIterator<Item = usize>) -> Option<&Node> {
-        path.into_iter()
-            .try_fold(self, |n, index| n.children().nth(index))
+        path.into_iter().try_fold(self, |n, index| n.child(index))
     }
 
     /// Returns the subexpression at the path, or `None` if the path does
     /// not exist. See [Node::get] for the meaning of the path.
     pub fn get_mut(&mut self, path: impl IntoIterator<Item = usize>) -> Option<&mut Node> {
         path.into_iter()
-            .try_fold(self, |n, index| n.children_mut().nth(index))
+            .try_fold(self, |n, index| n.child_mut(index))
+    }
+
+    /// Returns the number of direct subexpressions of the node.
+    fn child_count(&self) -> usize {
+        match self {
+            Self::Const(_) | Self::Var(_) => 0,
+            Self::Unary(_) => 1,
+            Self::Binary(_) => 2,
+            Self::Piecewise(p) => 2 * p.r#if.len() + 1,
+            Self::Embed(e) => e.entries.len(),
+        }
+    }
+
+    /// Returns the indices of the direct subexpressions of the node, in
+    /// increasing order. The range does not borrow the node.
+    fn child_indices(&self) -> std::ops::Range<usize> {
+        0..self.child_count()
+    }
+
+    /// Returns the direct subexpression with the index, or `None` if the
+    /// node has no such subexpression. The index is the position of the
+    /// subexpression in [Node::children]. The function does not allocate.
+    ///
+    /// ```
+    /// # use minicas_core::ast::Node;
+    /// let n: Node = "x + 2".parse().unwrap();
+    /// assert_eq!(n.child(0), Some(&Node::var("x")));
+    /// assert_eq!(n.child(1), Some(&Node::constant(2)));
+    /// assert_eq!(n.child(2), None);
+    /// ```
+    pub fn child(&self, index: usize) -> Option<&Node> {
+        match self {
+            Self::Const(_) | Self::Var(_) => None,
+            Self::Unary(u) => (index == 0).then(|| u.operand()),
+            Self::Binary(b) => match index {
+                0 => Some(b.lhs()),
+                1 => Some(b.rhs()),
+                _ => None,
+            },
+            // The subexpressions are the body and the condition of each
+            // branch, then the otherwise value.
+            Self::Piecewise(p) => match p.r#if.get(index / 2) {
+                Some((body, _)) if index.is_multiple_of(2) => Some(body),
+                Some((_, condition)) => Some(condition),
+                None => (index == 2 * p.r#if.len()).then(|| p.else_branch()),
+            },
+            Self::Embed(e) => e.entries.get(index),
+        }
+    }
+
+    /// Returns the direct subexpression with the index, or `None` if the
+    /// node has no such subexpression. See [Node::child]. The
+    /// subexpression can change.
+    ///
+    /// ```
+    /// # use minicas_core::ast::Node;
+    /// let mut n: Node = "x + 2".parse().unwrap();
+    /// *n.child_mut(1).unwrap() = Node::var("y");
+    /// assert_eq!(n, "x + y".parse().unwrap());
+    /// ```
+    pub fn child_mut(&mut self, index: usize) -> Option<&mut Node> {
+        match self {
+            Self::Const(_) | Self::Var(_) => None,
+            Self::Unary(u) => (index == 0).then(|| u.operand_mut()),
+            Self::Binary(b) => match index {
+                0 => Some(&mut *b.lhs),
+                1 => Some(&mut *b.rhs),
+                _ => None,
+            },
+            Self::Piecewise(p) => {
+                let branches = p.r#if.len();
+                match p.r#if.get_mut(index / 2) {
+                    Some((body, _)) if index.is_multiple_of(2) => Some(body),
+                    Some((_, condition)) => Some(condition),
+                    None => (index == 2 * branches).then_some(&mut *p.r#else),
+                }
+            }
+            Self::Embed(e) => e.entries.get_mut(index),
+        }
     }
 }
 
@@ -1173,5 +1258,30 @@ mod tests {
             p.get(vec![2].into_iter()),
             Some(&Node::try_from("0").unwrap()),
         );
+    }
+
+    #[test]
+    fn child_gives_each_subexpression_of_children() {
+        for text in [
+            "3",
+            "x",
+            "-x",
+            "x + 2 * y",
+            "{1 if x < 0; 2 if x < 5; otherwise y}",
+        ] {
+            let mut n = Node::try_from(text).unwrap();
+            let children: Vec<Node> = n.children().cloned().collect();
+            let by_index: Vec<Node> = (0..children.len())
+                .map(|index| n.child(index).unwrap().clone())
+                .collect();
+            assert_eq!(by_index, children, "{text}");
+            assert_eq!(n.child(children.len()), None, "{text}");
+
+            let by_index_mut: Vec<Node> = (0..children.len())
+                .map(|index| n.child_mut(index).unwrap().clone())
+                .collect();
+            assert_eq!(by_index_mut, children, "{text}");
+            assert_eq!(n.child_mut(children.len()), None, "{text}");
+        }
     }
 }

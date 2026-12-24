@@ -17,6 +17,29 @@ pub enum PredicateOp {
 }
 
 impl PredicateOp {
+    /// Returns the operation of the node, or `None` for an embedding. The
+    /// result is the operation of the node and no other operation: for a
+    /// comparison, it is the operator of the comparison, not
+    /// [Comparison](Self::Comparison).
+    ///
+    /// ```
+    /// # use minicas_core::pred::PredicateOp;
+    /// # use minicas_core::ast::{BinaryOp, Node};
+    /// let n: Node = "x + 2".parse().unwrap();
+    /// assert_eq!(PredicateOp::of(&n), Some(PredicateOp::Binary(BinaryOp::Add)));
+    /// assert_eq!(PredicateOp::of(&Node::var("x")), Some(PredicateOp::Var));
+    /// ```
+    pub fn of(n: &Node) -> Option<Self> {
+        match n {
+            Node::Unary(u) => Some(Self::Unary(u.op)),
+            Node::Binary(b) => Some(Self::Binary(b.op)),
+            Node::Piecewise(_) => Some(Self::Piecewise),
+            Node::Const(_) => Some(Self::Const),
+            Node::Var(_) => Some(Self::Var),
+            Node::Embed(_) => None,
+        }
+    }
+
     /// Indicates if the operation matches that of the given [Node].
     pub fn matches(&self, n: &Node) -> bool {
         match (self, n) {
@@ -343,38 +366,16 @@ impl Predicate {
             return false;
         }
 
-        if !self.children.is_empty() {
-            // TODO: piecewise shouldnt be special-cased, but supported via
-            // children() path.
-            if let Node::Piecewise(_) = n {
-                let all_meets = self.children.iter().enumerate().all(|(i, pc)| {
-                    if let Some(pc) = pc {
-                        if let Some(c) = n.get(Path::with_next(i).iter()) {
-                            pc.matches(c)
-                        } else {
-                            false
-                        }
-                    } else {
-                        true
-                    }
-                });
-                if !all_meets {
-                    return false;
-                }
-            } else {
-                if !self.children.iter().zip(n.children()).all(|(pc, c)| {
-                    if let Some(pc) = pc {
-                        pc.matches(c)
-                    } else {
-                        true
-                    }
-                }) {
-                    return false;
-                }
-            }
-        }
-
-        true
+        // A piecewise function must have a subexpression for each
+        // predicate. For another node, a predicate with no subexpression
+        // puts no condition on the node.
+        // TODO: piecewise shouldnt be special-cased, but supported via
+        // children() path.
+        let missing_child_matches = !matches!(n, Node::Piecewise(_));
+        self.children.iter().enumerate().all(|(i, pc)| {
+            pc.as_ref()
+                .is_none_or(|pc| n.child(i).map_or(missing_child_matches, |c| pc.matches(c)))
+        })
     }
 }
 

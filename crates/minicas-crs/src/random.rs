@@ -294,3 +294,34 @@ fn simplify_with_whole_coefficients_does_not_change_its_result() {
         .collect();
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// Applies each rule of the set once to each node of `n`, in order of name.
+/// The function tests each rule on each node and does not use the index of
+/// the rules.
+fn apply_each_rule(n: &mut Node, set: RuleSet) {
+    n.walk_mut(minicas_core::ast::Order::Post, &mut |n| {
+        crate::RULES
+            .values()
+            .filter(|rule| set.contains(rule))
+            .for_each(|rule| {
+                rule.eval(n).expect("the action of the rule succeeds");
+            });
+    });
+}
+
+#[test]
+fn rule_index_gives_the_result_of_a_test_of_each_rule() {
+    for set in [RuleSet::Default, RuleSet::All] {
+        let options = SimplifyOptions::new(set);
+        for make in [expression_with_roots, comparison] {
+            let mut rng = Rng(0x5eed);
+            for text in (0..COUNT).map(|_| make(&mut rng, MAX_DEPTH)) {
+                let mut expected = Node::try_from(text.as_str()).unwrap();
+                let mut n = expected.clone();
+                apply_each_rule(&mut expected, set);
+                crate::apply_rules(&mut n, &options).unwrap();
+                assert_eq!(n, expected, "`{text}` with {set:?}");
+            }
+        }
+    }
+}

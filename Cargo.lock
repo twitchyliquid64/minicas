@@ -328,6 +328,7 @@ dependencies = [
 name = "minicas-crs"
 version = "0.8.0"
 dependencies = [
+ "criterion",
  "minicas-core",
  "num",
  "serde",

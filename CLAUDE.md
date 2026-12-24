@@ -8,7 +8,8 @@ A small computer algebra system (CAS) in Rust.
 - `minicas-crs` (`crates/minicas-crs`): the rewrite rules for simplification
   and factorisation. The rules are TOML files in `crates/minicas-crs/rules/`.
   `build.rs` validates them and embeds them in the crate. Each rule has a
-  `tests` list of `{from, to}` pairs.
+  `tests` list of `{from, to}` pairs. `benches/simplify.rs` measures
+  `simplify_with`.
 - `minicas-stats` (`crates/minicas-stats`): statistics for each node of an
   expression over a batch of samples (`ExprStats`), and the algorithms that
   use them: constant fitting, proposals for structural changes and numerical

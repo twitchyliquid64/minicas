@@ -9,6 +9,12 @@ rust-version.workspace = true
 repository.workspace = true
 keywords.workspace = true
 
+[lib]
+# The library has no benchmarks of the default harness. Without this
+# setting, `cargo bench` gives the options of criterion to that harness,
+# which rejects them.
+bench = false
+
 [dependencies]
 minicas-core.workspace = true
 thiserror.workspace = true
@@ -21,3 +27,8 @@ serde.workspace = true
 
 [dev-dependencies]
 num.workspace = true
+criterion.workspace = true
+
+[[bench]]
+name = "simplify"
+harness = false

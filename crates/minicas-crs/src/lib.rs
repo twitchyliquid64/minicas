@@ -16,11 +16,12 @@
 //! ```
 
 use minicas_core::ast::{
-    Coefficients, ExpandLimits, Node, Order, cancel_by_expansion, collect_like_terms,
+    BinaryOp, Coefficients, ExpandLimits, Node, Order, cancel_by_expansion, collect_like_terms,
     collect_like_terms_with, factor_common_factors, prune_piecewise,
 };
+use minicas_core::pred::PredicateOp;
 use minicas_core::rules::{ActionError, Rule, RuleSpec};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
 use toml::de;
 
@@ -52,6 +53,101 @@ static RULES: LazyLock<BTreeMap<String, Rule>> = LazyLock::new(|| {
         })
         .collect()
 });
+
+/// A rule with its name.
+type NamedRule = (&'static str, &'static Rule);
+
+/// The rules of a [RuleSet], grouped by the operation of the node that they
+/// can match. Each list is in order of name.
+///
+/// Each rule requires one operation of the node, so most rules cannot match
+/// a given node. [apply_rules] reads the list for the operation of the node
+/// and does not test the other rules.
+struct RuleIndex {
+    /// For each operation that a rule requires, the rules that can match a
+    /// node with that operation. [PredicateOp::Comparison] is not a key.
+    by_op: HashMap<PredicateOp, Vec<NamedRule>>,
+    /// The rules that can match a comparison whose operator is not a key
+    /// of `by_op`.
+    comparison: Vec<NamedRule>,
+    /// The rules that can match a node whose operation is not a key of
+    /// `by_op` and that is not a comparison.
+    other: Vec<NamedRule>,
+}
+
+/// Returns true if the operation is a comparison operator.
+fn is_comparison(op: PredicateOp) -> bool {
+    matches!(op, PredicateOp::Binary(BinaryOp::Cmp(_)))
+}
+
+/// Returns true if a rule that requires the operation `rule_op` can match a
+/// node with the operation `node_op`. `rule_op` is `None` for a rule that
+/// accepts each operation.
+fn can_match(rule_op: Option<PredicateOp>, node_op: PredicateOp) -> bool {
+    rule_op.is_none_or(|rule_op| {
+        rule_op == node_op || (rule_op == PredicateOp::Comparison && is_comparison(node_op))
+    })
+}
+
+impl RuleIndex {
+    /// Returns the index of the rules of the set.
+    fn new(set: RuleSet) -> Self {
+        let rules = || {
+            RULES
+                .iter()
+                .filter(move |(_, rule)| set.contains(rule))
+                .map(|(name, rule)| (name.as_str(), rule))
+        };
+        let by_op = rules()
+            .filter_map(|(_, rule)| rule.op())
+            .filter(|op| *op != PredicateOp::Comparison)
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .map(|op| {
+                let matching = rules()
+                    .filter(|(_, rule)| can_match(rule.op(), op))
+                    .collect();
+                (op, matching)
+            })
+            .collect();
+        Self {
+            by_op,
+            comparison: rules()
+                .filter(|(_, rule)| rule.op().is_none_or(|op| op == PredicateOp::Comparison))
+                .collect(),
+            other: rules().filter(|(_, rule)| rule.op().is_none()).collect(),
+        }
+    }
+
+    /// Returns the index of the rules of the set. The function builds each
+    /// index one time in a process.
+    fn of(set: RuleSet) -> &'static Self {
+        static DEFAULT: LazyLock<RuleIndex> = LazyLock::new(|| RuleIndex::new(RuleSet::Default));
+        static ALL: LazyLock<RuleIndex> = LazyLock::new(|| RuleIndex::new(RuleSet::All));
+        match set {
+            RuleSet::Default => &DEFAULT,
+            RuleSet::All => &ALL,
+        }
+    }
+
+    /// Returns the rules of the set that can match the node, in order of
+    /// name.
+    fn candidates(&self, n: &Node) -> &[NamedRule] {
+        match PredicateOp::of(n) {
+            Some(op) => self.by_op.get(&op).map_or_else(
+                || {
+                    if is_comparison(op) {
+                        &self.comparison
+                    } else {
+                        &self.other
+                    }
+                },
+                Vec::as_slice,
+            ),
+            None => &self.other,
+        }
+    }
+}
 
 /// The maximum number of passes of the rules over the expression.
 pub const MAX_PASSES: usize = 50;
@@ -264,11 +360,6 @@ impl SimplifyOptions {
             ..self
         }
     }
-
-    /// Returns true if the options apply the rule with the name.
-    fn applies(&self, name: &str, rule: &Rule) -> bool {
-        self.rules.contains(rule) && !self.disabled.contains(name)
-    }
 }
 
 impl Default for SimplifyOptions {
@@ -480,33 +571,72 @@ fn to_fixed_point(
     Err(SimplifyError::NoFixedPoint)
 }
 
-/// Applies each enabled rule once to each node of `n`. Returns true if a
-/// rule matched.
+/// Applies each enabled rule once to each node of `n`, in order of name.
+/// Returns true if a rule matched.
 fn apply_rules(n: &mut Node, options: &SimplifyOptions) -> Result<bool, SimplifyError> {
+    let index = RuleIndex::of(options.rules);
     let mut rule_matched = false;
     let mut error = None;
 
     // walk_mut cannot stop early. After an error, skip the remaining nodes.
     n.walk_mut(Order::Post, &mut |n| {
-        for (name, rule) in RULES.iter() {
-            if error.is_some() {
-                break;
-            }
-            if options.applies(name, rule) {
-                match rule.eval(n) {
-                    Ok(matched) => rule_matched |= matched,
-                    Err(source) => {
-                        error = Some(SimplifyError::Rule {
-                            rule: name.clone(),
-                            source,
-                        })
-                    }
-                }
-            }
+        if error.is_some() {
+            return;
+        }
+        match apply_rules_to_node(n, index, options) {
+            Ok(matched) => rule_matched |= matched,
+            Err(e) => error = Some(e),
         }
     });
 
     error.map_or(Ok(rule_matched), Err)
+}
+
+/// Applies each enabled rule once to the node `n` itself, in order of name.
+/// Returns true if a rule matched.
+fn apply_rules_to_node(
+    n: &mut Node,
+    index: &RuleIndex,
+    options: &SimplifyOptions,
+) -> Result<bool, SimplifyError> {
+    // The name of the last rule that matched.
+    let mut last_match = None;
+    while let Some(name) = apply_next_rule(n, index, options, last_match)? {
+        last_match = Some(name);
+    }
+    Ok(last_match.is_some())
+}
+
+/// Applies to the node `n` the first enabled rule that matches it and that
+/// has a name after `after`. Returns the name of the rule, or `None` if no
+/// such rule matches.
+///
+/// A rule can change the operation of the node. The caller calls the
+/// function again after a match, so the rules after that rule come from the
+/// list for the new operation.
+fn apply_next_rule(
+    n: &mut Node,
+    index: &RuleIndex,
+    options: &SimplifyOptions,
+    after: Option<&str>,
+) -> Result<Option<&'static str>, SimplifyError> {
+    let candidates = index.candidates(n);
+    let start = after.map_or(0, |after| {
+        candidates.partition_point(|(name, _)| *name <= after)
+    });
+    for (name, rule) in &candidates[start..] {
+        if options.disabled.contains(name) {
+            continue;
+        }
+        let matched = rule.eval(n).map_err(|source| SimplifyError::Rule {
+            rule: name.to_string(),
+            source,
+        })?;
+        if matched {
+            return Ok(Some(name));
+        }
+    }
+    Ok(None)
 }
 
 /// Applies each enabled rule once to each node of `n`, then combines like

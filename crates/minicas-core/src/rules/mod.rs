@@ -351,23 +351,51 @@ impl Rule {
         if self.pred.matches(n) {
             return self.apply_action(n);
         }
-        let swappable =
-            self.meta.commutative && n.as_binary().is_some_and(|b| b.op().commutative());
-        if !swappable {
+        if !self.meta.commutative {
+            return Ok(false);
+        }
+        let Node::Binary(b) = n else {
+            return Ok(false);
+        };
+        if !b.op().commutative() {
             return Ok(false);
         }
 
-        let mut swapped = n.clone();
-        RuleActionSpec::Swap {
-            swap: (vec![0], vec![1]),
+        // Exchange the two operands in the node. The exchange moves two
+        // pointers, so a rule that does not match makes no copy of the node.
+        std::mem::swap(&mut b.lhs, &mut b.rhs);
+        if self.pred.matches(n) && self.apply_action(n)? {
+            return Ok(true);
         }
-        .apply(&mut swapped)?;
-        if self.pred.matches(&swapped) && self.apply_action(&mut swapped)? {
-            *n = swapped;
-            Ok(true)
-        } else {
-            Ok(false)
+        // The rule did not apply, and the node is still the binary node.
+        // Put the operands back in their order.
+        if let Node::Binary(b) = n {
+            std::mem::swap(&mut b.lhs, &mut b.rhs);
         }
+        Ok(false)
+    }
+
+    /// Returns the operation that the predicate of the rule requires of the
+    /// node, or `None` if the predicate accepts each operation. The rule
+    /// matches only a node that this operation matches, so a caller can
+    /// skip the rule for each other node.
+    ///
+    /// ```
+    /// # use minicas_core::rules::{Rule, RuleSpec};
+    /// # use minicas_core::pred::PredicateOp;
+    /// # use minicas_core::ast::UnaryOp;
+    /// let rule: Rule = toml::de::from_str::<RuleSpec>(
+    ///     "match.op = 'neg'\n\
+    ///      match.lhs = {op = 'neg'}\n\
+    ///      replace = {from = [0, 0], to = []}",
+    /// )
+    /// .unwrap()
+    /// .try_into()
+    /// .unwrap();
+    /// assert_eq!(rule.op(), Some(PredicateOp::Unary(UnaryOp::Negate)));
+    /// ```
+    pub fn op(&self) -> Option<PredicateOp> {
+        self.pred.op
     }
 
     /// Returns the tests of the rule. Each test is an expression and the
