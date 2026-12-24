@@ -405,3 +405,108 @@ fn a_variable_is_the_best_of_the_given_regressors() {
     // Each result is for the given target.
     assert!(found.iter().all(|d| d.id == coefficient));
 }
+
+/// Returns a batch with the columns `x`, `y` and `z`, and the column `s`
+/// with three variants. The target of a sample is `target(k, x, y, z)`,
+/// where `k` is the item of `factors` for the variant of the sample.
+fn batch_with_factors(factors: [f64; 3], target: impl Fn(f64, f64, f64, f64) -> f64) -> Batch {
+    let count = 300;
+    let ty = EnumTy::new(["A", "B", "C"]).unwrap();
+    let (x, y, z) = (
+        column(1, count, 0.5, 2.0),
+        column(2, count, -1.0, 3.0),
+        column(3, count, 0.5, 4.0),
+    );
+    let targets = x
+        .iter()
+        .zip(&y)
+        .zip(&z)
+        .enumerate()
+        .map(|(i, ((x, y), z))| target(factors[i % 3], *x, *y, *z))
+        .collect();
+    Batch::new([("x", x), ("y", y), ("z", z)])
+        .unwrap()
+        .with_categories(
+            "s",
+            ty.clone(),
+            (0..count).map(|i| ty.variant_at(i % 3).unwrap()),
+        )
+        .unwrap()
+        .with_targets(targets)
+        .unwrap()
+}
+
+fn categories(name: &str) -> Regressor {
+    Regressor::Categories(name.to_string())
+}
+
+#[test]
+fn a_column_of_variants_gives_a_factor_for_a_subexpression() {
+    // The variant of `s` selects the factor of the product. The product
+    // has no constant, so an offset for each variant cannot give it.
+    let n = parse("x * y + z");
+    let batch = batch_with_factors([2.0, 0.5, -3.0], |k, x, y, z| k * x * y + z);
+    let found = find(&n, &batch);
+    let best = &found[0];
+    let product = id(&n, &[0]);
+    assert_eq!(
+        (best.id, &best.regressor, best.form),
+        (product, &categories("s"), DependenceForm::Scale)
+    );
+    // The baseline is the best factor for all variants.
+    assert!(best.baseline_gain < best.predicted_gain);
+    assert_removes_the_error(&n, &batch, best);
+    let after = best.proposal.apply(&n).unwrap();
+    assert!(matches!(after.get([0, 1]), Some(Node::Embed(_))), "{after}");
+}
+
+#[test]
+fn an_operand_of_a_product_gets_no_factor() {
+    // A factor for `x` or for `y` is the same change as a factor for the
+    // product.
+    let n = parse("x * y + z");
+    let batch = batch_with_factors([2.0, 0.5, -3.0], |k, x, y, z| k * x * y + z);
+    let product = id(&n, &[0]);
+    assert!(
+        find(&n, &batch)
+            .iter()
+            .filter(|d| d.form == DependenceForm::Scale)
+            .all(|d| d.id != id(&n, &[0, 0]) && d.id != id(&n, &[0, 1]))
+    );
+    // A given target gets a score for each form.
+    let operand = id(&n, &[0, 0]);
+    let found = dependences(&n, &batch, &only(&[operand], &[categories("s")])).unwrap();
+    assert!(found.iter().any(|d| d.form == DependenceForm::Scale));
+    assert!(found.iter().all(|d| d.id == operand && d.id != product));
+}
+
+#[test]
+fn a_product_with_a_constant_gets_no_factor() {
+    // An embedding in the place of the coefficient is the same change as
+    // a factor for the product.
+    let n = parse("3 * x * y + z");
+    let batch = batch_with_factors([2.0, 0.5, -3.0], |k, x, y, z| k * x * y + z);
+    let found = find(&n, &batch);
+    assert_eq!(found[0].form, DependenceForm::Entries);
+    assert_removes_the_error(&n, &batch, &found[0]);
+    assert!(
+        found
+            .iter()
+            .filter(|d| d.form == DependenceForm::Scale)
+            .all(|d| d.id != id(&n, &[0]) && d.id != id(&n, &[0, 0]))
+    );
+}
+
+#[test]
+fn a_product_with_an_embedding_of_the_regressor_gets_no_second_factor() {
+    let n = parse("x * y + z");
+    let first = batch_with_factors([2.0, 0.5, -3.0], |k, x, y, z| k * x * y + z);
+    let with_factor = find(&n, &first)[0].proposal.apply(&n).unwrap();
+    // The factors of the second batch are different, so the embedding
+    // has an error for each variant.
+    let second = batch_with_factors([1.0, 4.0, 2.0], |k, x, y, z| k * x * y + z);
+    let product = id(&with_factor, &[0]);
+    let options = only(&[product], &[categories("s")]);
+    let found = dependences(&with_factor, &second, &options).unwrap();
+    assert!(found.iter().all(|d| d.form != DependenceForm::Scale));
+}

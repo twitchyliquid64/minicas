@@ -65,6 +65,12 @@ pub enum Targets {
     /// product or a quotient with a subexpression that has no variable,
     /// has the same effect as a term that is added to the operation. Only
     /// the operation gets a score.
+    ///
+    /// For [DependenceForm::Scale], a factor for an operand of a product,
+    /// a quotient or a negation has the same effect as a factor for the
+    /// operation. Only the highest of these operations gets a score. It
+    /// gets no score if one of its factors has no variable:
+    /// [DependenceForm::Entries] for that factor is the same change.
     #[default]
     Distinct,
     /// The given subexpressions, with each form.
@@ -84,6 +90,11 @@ pub enum DependenceForm {
     /// for each variant of the regressor. A constant becomes the
     /// embedding.
     Entries,
+    /// `v` becomes `v * e`, where `e` is an embedding with one constant
+    /// for each variant of the regressor. `v` has a variable: for a
+    /// subexpression with no variable, [DependenceForm::Entries] is the
+    /// same change.
+    Scale,
 }
 
 /// The options of [dependences].
@@ -141,7 +152,8 @@ pub struct Dependence {
     /// [DependenceForm::Add] and [DependenceForm::Entries], the baseline
     /// is the best offset of the subexpression. For
     /// [DependenceForm::Replace], the baseline is the best offset and
-    /// scale of the subexpression.
+    /// scale of the subexpression. For [DependenceForm::Scale], the
+    /// baseline is the best scale of the subexpression.
     pub baseline_gain: f64,
     /// The number of samples that gave the score.
     pub samples: usize,
@@ -178,6 +190,10 @@ struct Target<'a> {
     /// True if the subexpression gets a score for [DependenceForm::Add]
     /// and [DependenceForm::Entries].
     additive: bool,
+    /// True if the subexpression gets a score for [DependenceForm::Scale]
+    /// when no factor of the subexpression is an embedding of the
+    /// regressor.
+    scale: bool,
 }
 
 /// The values of a regressor with real values.
@@ -247,20 +263,128 @@ impl LinearSums {
     }
 }
 
+/// The forms that a target gets a score for with a column of variants.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GroupForms {
+    /// [DependenceForm::Entries].
+    Offset,
+    /// [DependenceForm::Scale].
+    Scale,
+    /// [DependenceForm::Entries] and [DependenceForm::Scale].
+    Both,
+}
+
+impl GroupForms {
+    /// Returns the forms, or `None` if the target gets no score.
+    fn new(offset: bool, scale: bool) -> Option<Self> {
+        match (offset, scale) {
+            (true, true) => Some(Self::Both),
+            (true, false) => Some(Self::Offset),
+            (false, true) => Some(Self::Scale),
+            (false, false) => None,
+        }
+    }
+
+    fn has_offset(self) -> bool {
+        self != Self::Scale
+    }
+
+    fn has_scale(self) -> bool {
+        self != Self::Offset
+    }
+}
+
 /// The sums of a target for a column of variants.
 struct GroupSums {
-    /// For each variant, the sum of `s * s` and the sum of `s * r`.
-    groups: Vec<(f64, f64)>,
+    forms: GroupForms,
+    /// For each variant, the sums of `s * s`, `s * r`, `t * t` and
+    /// `t * r`, where `t` is `s * v`. The sums of a form that is not in
+    /// `forms` are zero. The four sums of a variant are adjacent, so one
+    /// sample changes one cache line.
+    groups: Vec<[f64; 4]>,
     samples: usize,
 }
 
 impl GroupSums {
-    fn push(&mut self, s: f64, r: f64, position: usize) {
-        let group = &mut self.groups[position];
-        group.0 += s * s;
-        group.1 += s * r;
-        self.samples += 1;
+    /// Adds the samples of a block. `rows` has the row, the residual, the
+    /// sensitivity and the value of the target for each sample.
+    /// `positions` has the position of the variant for each row of the
+    /// block.
+    fn push_block(&mut self, rows: &[(usize, f64, f64, f64)], positions: &[u32]) {
+        // The cast of a position is exact: a position fits in a `usize`.
+        // The side effects on the sums dominate, so each form has a loop.
+        // The choice of the form is outside the loop of the samples.
+        let groups = &mut self.groups;
+        match self.forms {
+            GroupForms::Offset => {
+                for (row, r, s, _) in rows {
+                    let group = &mut groups[positions[*row] as usize];
+                    group[0] += s * s;
+                    group[1] += s * r;
+                }
+            }
+            GroupForms::Scale => {
+                for (row, r, s, v) in rows {
+                    let t = s * v;
+                    let group = &mut groups[positions[*row] as usize];
+                    group[2] += t * t;
+                    group[3] += t * r;
+                }
+            }
+            GroupForms::Both => {
+                for (row, r, s, v) in rows {
+                    let t = s * v;
+                    let group = &mut groups[positions[*row] as usize];
+                    group[0] += s * s;
+                    group[1] += s * r;
+                    group[2] += t * t;
+                    group[3] += t * r;
+                }
+            }
+        }
+        self.samples += rows.len();
     }
+}
+
+/// Returns the sum of `w * w` and the sum of `w * r` of each variant for
+/// the form: `w` is `s` for [GroupForms::Offset] and `s * v` for
+/// [GroupForms::Scale].
+fn weights(groups: &[[f64; 4]], scale: bool) -> impl Iterator<Item = (f64, f64)> + '_ {
+    let first = if scale { 2 } else { 0 };
+    groups
+        .iter()
+        .map(move |group| (group[first], group[first + 1]))
+}
+
+/// Solves `r = w * coefficient` by least squares, with one coefficient
+/// for each variant. An item is the sum of `w * w` and the sum of `w * r`
+/// of a variant. Returns the decrease of the sum of the squares of the
+/// residuals, and the decrease from one coefficient for all variants.
+/// Returns `None` if no variant has a weight.
+fn group_gains(sums: impl Iterator<Item = (f64, f64)>) -> Option<(f64, f64)> {
+    let (gain, ww, wr) = sums.fold((0.0, 0.0, 0.0), |(gain, all_ww, all_wr), (ww, wr)| {
+        let gain = if ww > 0.0 { gain + wr * wr / ww } else { gain };
+        (gain, all_ww + ww, all_wr + wr)
+    });
+    (ww > 0.0).then(|| (gain, wr * wr / ww))
+}
+
+/// Returns the embedding with the entry `base + coefficient` for each
+/// variant, where the coefficient is the least squares solution of
+/// `r = w * coefficient`. The coefficient is zero for a variant with no
+/// weight. Returns `None` if an entry has no exact value.
+fn embedding(
+    name: &str,
+    ty: &EnumTy,
+    base: f64,
+    sums: impl Iterator<Item = (f64, f64)>,
+) -> Option<Node> {
+    let entries: Vec<Node> = sums
+        .map(|(ww, wr)| constant(base + if ww > 0.0 { wr / ww } else { 0.0 }))
+        .collect::<Option<_>>()?;
+    Some(Node::from(Embed::new(name, ty.clone(), entries).expect(
+        "there is one rational entry for each variant of the type",
+    )))
 }
 
 /// The sums of one target for one regressor.
@@ -280,35 +404,63 @@ enum Score<'a> {
 }
 
 impl<'a> Score<'a> {
-    fn new(regressor: &'a Regressor, source: Source<'a>) -> Self {
+    /// Returns the empty sums of the target for the regressor, or `None`
+    /// if no form applies to the pair.
+    fn new(target: &Target<'_>, regressor: &'a Regressor, source: Source<'a>) -> Option<Self> {
         match source {
-            Source::Value(value) => Self::Linear {
+            Source::Value(value) => Some(Self::Linear {
                 regressor,
                 value,
                 sums: LinearSums::default(),
-            },
+            }),
             Source::Categories {
                 name,
                 ty,
                 positions,
-            } => Self::Groups {
-                regressor,
-                name,
-                ty,
-                positions,
-                sums: GroupSums {
-                    groups: vec![(0.0, 0.0); ty.len()],
-                    samples: 0,
-                },
-            },
+            } => {
+                let is_embedding = |factor: &Node| matches!(factor, Node::Embed(embed) if embed.selector().ident() == name);
+                // A factor that is an embedding of the regressor has one
+                // constant for each variant, so a second embedding is not
+                // a new dependence.
+                let scale = target.scale && !any_factor(target.node, &is_embedding);
+                GroupForms::new(target.additive, scale).map(|forms| Self::Groups {
+                    regressor,
+                    name,
+                    ty,
+                    positions,
+                    sums: GroupSums {
+                        forms,
+                        groups: vec![[0.0; 4]; ty.len()],
+                        samples: 0,
+                    },
+                })
+            }
         }
     }
 }
 
+/// Returns true if the predicate is true for a factor of the node. The
+/// factors of a product, a quotient or a negation are the factors of its
+/// operands. A different node is its one factor.
+fn any_factor(node: &Node, predicate: &impl Fn(&Node) -> bool) -> bool {
+    match node {
+        Node::Binary(binary) if matches!(binary.op, BinaryOp::Mul | BinaryOp::Div) => {
+            any_factor(&binary.lhs, predicate) || any_factor(&binary.rhs, predicate)
+        }
+        Node::Unary(unary) if unary.op == UnaryOp::Negate => any_factor(&unary.val, predicate),
+        _ => predicate(node),
+    }
+}
+
+/// Returns true if the node has a variable.
+fn has_variable(node: &Node) -> bool {
+    node.variables().next().is_some()
+}
+
 /// A result of a [Score] before the conversion to the mean loss: the form,
-/// the decrease of the sum of the squares of the residuals, the same for
-/// the baseline, and the new subexpression.
-type Found = (DependenceForm, f64, f64, Node);
+/// the decrease of the sum of the squares of the residuals, and the same
+/// for the baseline.
+type Found = (DependenceForm, f64, f64);
 
 /// Returns `offset + scale * regressor`, or `None` if a coefficient has
 /// no exact value.
@@ -334,73 +486,85 @@ impl Score<'_> {
         }
     }
 
-    /// Returns the result for each form that applies to the target.
-    fn found(&self, target: &Target<'_>) -> Vec<Found> {
-        match self {
-            Self::Linear { value, sums, .. } => {
+    /// Returns the result for each form that applies to the target. It
+    /// does not make the new subexpression: most results have no
+    /// advantage, and the exact constants of a subexpression have a cost.
+    fn found(&self, target: &Target<'_>) -> impl Iterator<Item = Found> + use<> {
+        let (first, second) = match self {
+            Self::Linear { sums, .. } => {
                 let add = target
                     .additive
                     .then(|| {
                         let fit = sums.add.fit().filter(|fit| fit.scale != 0.0)?;
-                        let term = match constant_value(target.node) {
-                            Some(c) => linear(c + fit.offset, fit.scale, value.expr())?,
-                            None => {
-                                target.node.clone() + linear(fit.offset, fit.scale, value.expr())?
-                            }
-                        };
-                        Some((DependenceForm::Add, fit.gain, sums.add.offset_gain()?, term))
+                        Some((DependenceForm::Add, fit.gain, sums.add.offset_gain()?))
                     })
                     .flatten();
                 // A subexpression with no variable has one value, so
                 // `Replace` is the same change as `Add`.
-                let replace = target.node.variables().next().and_then(|_| {
+                let replace = has_variable(target.node).then_some(()).and_then(|()| {
                     let fit = sums.replace.fit().filter(|fit| fit.scale != 0.0)?;
-                    Some((
-                        DependenceForm::Replace,
-                        fit.gain - sums.shift,
-                        sums.own.fit()?.gain,
-                        linear(fit.offset, fit.scale, value.expr())?,
-                    ))
+                    let gain = fit.gain - sums.shift;
+                    Some((DependenceForm::Replace, gain, sums.own.fit()?.gain))
                 });
-                add.into_iter().chain(replace).collect()
+                (add, replace)
             }
-            Self::Groups { name, ty, sums, .. } => target
-                .additive
-                .then(|| {
-                    let (ss, sr) = sums
-                        .groups
-                        .iter()
-                        .fold((0.0, 0.0), |(ss, sr), group| (ss + group.0, sr + group.1));
-                    let baseline = (ss > 0.0).then(|| sr * sr / ss)?;
-                    // A variant with no sensitivity keeps the value of the
-                    // subexpression.
-                    let offsets = sums
-                        .groups
-                        .iter()
-                        .map(|(ss, sr)| if *ss > 0.0 { sr / ss } else { 0.0 });
-                    let gain = sums
-                        .groups
-                        .iter()
-                        .zip(offsets.clone())
-                        .map(|((_, sr), offset)| offset * sr)
-                        .sum();
-                    let base = constant_value(target.node);
-                    let entries: Vec<Node> = offsets
-                        .map(|offset| constant(base.unwrap_or(0.0) + offset))
-                        .collect::<Option<_>>()?;
-                    let embedding = Node::from(
-                        Embed::new(*name, (*ty).clone(), entries)
-                            .expect("there is one rational entry for each variant of the type"),
-                    );
-                    let term = match base {
-                        Some(_) => embedding,
-                        None => target.node.clone() + embedding,
-                    };
-                    Some((DependenceForm::Entries, gain, baseline, term))
+            Self::Groups { sums, .. } => {
+                let gains = |form, scale: bool| {
+                    group_gains(weights(&sums.groups, scale))
+                        .map(|(gain, baseline)| (form, gain, baseline))
+                };
+                (
+                    sums.forms
+                        .has_offset()
+                        .then(|| gains(DependenceForm::Entries, false))
+                        .flatten(),
+                    // To first order, the factor `1 + d` changes the root
+                    // by `s * v * d`.
+                    sums.forms
+                        .has_scale()
+                        .then(|| gains(DependenceForm::Scale, true))
+                        .flatten(),
+                )
+            }
+        };
+        first.into_iter().chain(second)
+    }
+
+    /// Returns the new subexpression of a result of [Score::found] with
+    /// the form, or `None` if the score has no result with the form or a
+    /// constant has no exact value.
+    fn replacement(&self, target: &Target<'_>, form: DependenceForm) -> Option<Node> {
+        match (self, form) {
+            (Self::Linear { value, sums, .. }, DependenceForm::Add) => {
+                let fit = sums.add.fit()?;
+                match constant_value(target.node) {
+                    Some(c) => linear(c + fit.offset, fit.scale, value.expr()),
+                    None => {
+                        Some(target.node.clone() + linear(fit.offset, fit.scale, value.expr())?)
+                    }
+                }
+            }
+            (Self::Linear { value, sums, .. }, DependenceForm::Replace) => {
+                let fit = sums.replace.fit()?;
+                linear(fit.offset, fit.scale, value.expr())
+            }
+            // A variant with no sensitivity keeps the value of the
+            // subexpression: its offset is 0 and its factor is 1.
+            (Self::Groups { name, ty, sums, .. }, DependenceForm::Entries) => {
+                let base = constant_value(target.node);
+                let offsets = weights(&sums.groups, false);
+                let embedding = embedding(name, ty, base.unwrap_or(0.0), offsets)?;
+                Some(match base {
+                    Some(_) => embedding,
+                    None => target.node.clone() + embedding,
                 })
-                .flatten()
-                .into_iter()
-                .collect(),
+            }
+            (Self::Groups { name, ty, sums, .. }, DependenceForm::Scale) => {
+                let factors = embedding(name, ty, 1.0, weights(&sums.groups, true))?;
+                Some(target.node.clone() * factors)
+            }
+            (Self::Linear { .. }, DependenceForm::Entries | DependenceForm::Scale)
+            | (Self::Groups { .. }, DependenceForm::Add | DependenceForm::Replace) => None,
         }
     }
 }
@@ -450,8 +614,7 @@ fn same_as_parent(expr: &Node, index: &NodeIndex, id: NodeId) -> bool {
         return false;
     };
     let node = |id: NodeId| index.node(expr, id);
-    let has_no_variable =
-        |id: &NodeId| node(*id).is_some_and(|operand| operand.variables().next().is_none());
+    let has_no_variable = |id: &NodeId| node(*id).is_some_and(|operand| !has_variable(operand));
     // The other operand of the parent, and true if the node is the left
     // operand.
     let other = match index.children(parent) {
@@ -469,6 +632,19 @@ fn same_as_parent(expr: &Node, index: &NodeIndex, id: NodeId) -> bool {
         },
         _ => false,
     }
+}
+
+/// Returns true if a factor for the node has the same effect as a factor
+/// for the parent of the node.
+fn same_scale_as_parent(expr: &Node, index: &NodeIndex, id: NodeId) -> bool {
+    index
+        .parent(id)
+        .and_then(|parent| index.node(expr, parent))
+        .is_some_and(|parent| match parent {
+            Node::Unary(unary) => unary.op == UnaryOp::Negate,
+            Node::Binary(binary) => matches!(binary.op, BinaryOp::Mul | BinaryOp::Div),
+            _ => false,
+        })
 }
 
 /// Returns true if the regressor is the target, so a dependence of the
@@ -495,7 +671,8 @@ fn is_target(target: &Target<'_>, source: &Source<'_>) -> bool {
 /// of the root with respect to the subexpression. The function finds, by
 /// least squares, the change that depends on a regressor `u` and that
 /// makes `s * d` nearest to the residual. [DependenceForm] lists the
-/// changes. One evaluation of the batch gives the sums for each pair of a
+/// changes. For [DependenceForm::Scale], the change of the value is
+/// `v * d`, with one `d` for each variant. One evaluation of the batch gives the sums for each pair of a
 /// subexpression and a regressor.
 ///
 /// # Limits
@@ -582,21 +759,29 @@ pub fn dependences(
         .iter()
         .map(|regressor| Ok((regressor, source(expr, index, &sample, regressor)?)))
         .collect::<Result<_, DependenceError>>()?;
-    let target = |id: NodeId, additive: bool| {
+    // `distinct` is true if a target gets a score only for the forms that
+    // have a different effect for it. A factor for a subexpression with
+    // no variable is the same change as an offset.
+    let target = |id: NodeId, distinct: bool| {
         index
             .node(expr, id)
-            .map(|node| Target { id, node, additive })
+            .map(|node| Target {
+                id,
+                node,
+                additive: !(distinct && same_as_parent(expr, index, id)),
+                scale: has_variable(node)
+                    && !(distinct
+                        && (same_scale_as_parent(expr, index, id)
+                            || any_factor(node, &|factor| !has_variable(factor)))),
+            })
             .ok_or(DependenceError::NoNode(id))
     };
     let targets: Vec<Target<'_>> = match &options.targets {
         Targets::Only(ids) => ids
             .iter()
-            .map(|id| target(*id, true))
+            .map(|id| target(*id, false))
             .collect::<Result<_, _>>(),
-        Targets::Distinct => index
-            .ids()
-            .map(|id| target(id, !same_as_parent(expr, index, id)))
-            .collect(),
+        Targets::Distinct => index.ids().map(|id| target(id, true)).collect(),
     }?;
     let mut scores: Vec<(Target<'_>, Vec<Score<'_>>)> = targets
         .into_iter()
@@ -604,7 +789,7 @@ pub fn dependences(
             let scores = sources
                 .iter()
                 .filter(|(_, source)| !is_target(&target, source))
-                .map(|(regressor, source)| Score::new(regressor, *source))
+                .filter_map(|(regressor, source)| Score::new(&target, regressor, *source))
                 .collect();
             (target, scores)
         })
@@ -626,7 +811,11 @@ pub fn dependences(
                 (0..block.len()).map(|row| block.residual(row)).collect();
             count += residuals.iter().flatten().count();
             squares += residuals.iter().flatten().map(|r| r * r).sum::<f64>();
+            let first = block.first_sample();
             for (target, scores) in &mut scores {
+                if scores.is_empty() {
+                    continue;
+                }
                 let Some(sensitivities) = block.sensitivities(target.id) else {
                     continue;
                 };
@@ -649,14 +838,7 @@ pub fn dependences(
                         }
                         Score::Groups {
                             positions, sums, ..
-                        } => {
-                            for (row, r, s, _) in &rows {
-                                // The cast is exact: a position fits in a
-                                // `usize`.
-                                let position = positions[block.first_sample() + row] as usize;
-                                sums.push(*s, *r, position);
-                            }
-                        }
+                        } => sums.push_block(&rows, &positions[first..first + block.len()]),
                     }
                 }
             }
@@ -674,27 +856,31 @@ pub fn dependences(
         .flat_map(|(target, scores)| {
             scores.iter().flat_map(move |score| {
                 let (regressor, samples) = score.summary();
-                score.found(target).into_iter().filter_map(
-                    move |(form, gain, baseline, replacement)| {
-                        let predicted_gain = to_mean * gain;
+                score
+                    .found(target)
+                    .map(move |(form, gain, baseline)| (form, to_mean * gain, to_mean * baseline))
+                    // The filter is before the new subexpression: most
+                    // results have no advantage.
+                    .filter(move |(_, predicted_gain, baseline_gain)| {
+                        predicted_gain - baseline_gain > floor
+                    })
+                    .filter_map(move |(form, predicted_gain, baseline_gain)| {
                         Some(Dependence {
                             id: target.id,
                             regressor: regressor.clone(),
                             form,
                             predicted_gain,
-                            baseline_gain: to_mean * baseline,
+                            baseline_gain,
                             samples,
                             proposal: Proposal {
                                 path: index.path(target.id)?.clone(),
-                                replacement,
+                                replacement: score.replacement(target, form)?,
                                 kind: ProposalKind::Dependence { predicted_gain },
                             },
                         })
-                    },
-                )
+                    })
             })
         })
-        .filter(|dependence| dependence.advantage() > floor)
         .collect();
     found.sort_by(|a, b| b.predicted_gain.total_cmp(&a.predicted_gain));
     Ok(found)
