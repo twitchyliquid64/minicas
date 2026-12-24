@@ -24,7 +24,10 @@ enum ReverseOp {
     Divide(Node),
     Add(Node),
     Sub(Node),
-    // DivideUnder(Node),
+    /// Subtracts the expression from the node: `n` becomes `i - n`.
+    SubFrom(Node),
+    /// Divides the node into the expression: `n` becomes `i / n`.
+    DivideUnder(Node),
     Power(Node),
     Root(Node, bool),
 }
@@ -57,6 +60,18 @@ impl ReverseOp {
                     std::mem::swap(&mut old_n, n);
 
                     *n = Binary::sub(old_n, i).into();
+                }
+                SubFrom(i) => {
+                    let mut old_n = Node::constant(false);
+                    std::mem::swap(&mut old_n, n);
+
+                    *n = Binary::sub(i, old_n).into();
+                }
+                DivideUnder(i) => {
+                    let mut old_n = Node::constant(false);
+                    std::mem::swap(&mut old_n, n);
+
+                    *n = Binary::div(i, old_n).into();
                 }
                 Power(i) => {
                     let mut old_n = Node::constant(false);
@@ -98,6 +113,17 @@ impl ReverseOp {
 /// ).unwrap();
 /// assert_eq!(lhs, Node::try_from("(y-2) / 3").unwrap());
 /// ```
+///
+/// # Errors
+///
+/// Returns [RaiseError::TargetNotFound] if `rhs` does not contain the target.
+///
+/// Returns [RaiseError::BothTermsNotSupported] if the target occurs in both
+/// operands of an operation.
+///
+/// Returns [RaiseError::Unhandled] if the target occurs in an expression
+/// that the rearrangement does not support, such as an exponent, the index
+/// of a root or an operand of `max`.
 pub fn make_subject(lhs: &mut Node, rhs: &Node, target: &Node) -> Result<(), RaiseError> {
     match raise_for(rhs, target)? {
         None => Err(RaiseError::TargetNotFound),
@@ -168,7 +194,8 @@ fn raise_for(n: &Node, target: &Node) -> Result<Option<Vec<ReverseOp>>, RaiseErr
                     Ok(Some(ops))
                 }
                 (_, Some(mut ops)) => {
-                    ops.push(ReverseOp::Add(lhs.as_ref().clone()));
+                    // The inverse of `lhs - n` is `lhs - n`.
+                    ops.push(ReverseOp::SubFrom(lhs.as_ref().clone()));
                     Ok(Some(ops))
                 }
             }
@@ -210,7 +237,8 @@ fn raise_for(n: &Node, target: &Node) -> Result<Option<Vec<ReverseOp>>, RaiseErr
                     Ok(Some(ops))
                 }
                 (_, Some(mut ops)) => {
-                    ops.push(ReverseOp::Multiply(lhs.as_ref().clone()));
+                    // The inverse of `lhs / n` is `lhs / n`.
+                    ops.push(ReverseOp::DivideUnder(lhs.as_ref().clone()));
                     Ok(Some(ops))
                 }
             }
@@ -225,7 +253,10 @@ fn raise_for(n: &Node, target: &Node) -> Result<Option<Vec<ReverseOp>>, RaiseErr
             let r = raise_for(rhs, target)?;
             match (l, r) {
                 (Some(_), Some(_)) => Err(RaiseError::BothTermsNotSupported),
-                (None, None) | (_, Some(_)) => Ok(None),
+                (None, None) => Ok(None),
+                // The rearrangement does not support a target in the
+                // exponent.
+                (_, Some(_)) => Err(RaiseError::Unhandled),
                 (Some(mut ops), _) => {
                     use num::Integer;
                     // The inverse of an even power has two roots, `±`.
@@ -250,7 +281,10 @@ fn raise_for(n: &Node, target: &Node) -> Result<Option<Vec<ReverseOp>>, RaiseErr
             let r = raise_for(rhs, target)?;
             match (l, r) {
                 (Some(_), Some(_)) => Err(RaiseError::BothTermsNotSupported),
-                (None, None) | (_, Some(_)) => Ok(None),
+                (None, None) => Ok(None),
+                // The rearrangement does not support a target in the
+                // index of the root.
+                (_, Some(_)) => Err(RaiseError::Unhandled),
                 (Some(mut ops), _) => {
                     ops.push(ReverseOp::Power(rhs.as_ref().clone()));
                     Ok(Some(ops))
@@ -259,7 +293,11 @@ fn raise_for(n: &Node, target: &Node) -> Result<Option<Vec<ReverseOp>>, RaiseErr
         }
 
         Node::Const(_) | Node::Var(_) => Ok(None),
-        _ => Err(RaiseError::Unhandled),
+        // An unsupported expression that contains the target prevents the
+        // rearrangement. One that does not contain the target moves to the
+        // other side of the equation as a whole.
+        _ if n.iter().any(|sub| sub == target) => Err(RaiseError::Unhandled),
+        _ => Ok(None),
     }
 }
 
@@ -397,6 +435,104 @@ mod tests {
             Ok(())
         );
         assert_eq!(lhs, Node::try_from("pow(y, 2)").unwrap());
+    }
+
+    /// Rearranges `y = rhs` for `x` and returns the new expression for `x`.
+    fn solve_for_x(rhs: &str) -> Result<Node, RaiseError> {
+        let mut lhs = Node::var("y");
+        make_subject(&mut lhs, &Node::try_from(rhs).unwrap(), &Node::var("x")).map(|()| lhs)
+    }
+
+    #[test]
+    fn make_subject_target_in_right_operand() {
+        [
+            ("a - x", "a - y"),
+            ("a / x", "a / y"),
+            ("a - 2 * x", "(a - y) / 2"),
+            ("a / (b + x)", "a / y - b"),
+            ("b - a / x", "a / (b - y)"),
+        ]
+        .into_iter()
+        .for_each(|(rhs, want)| {
+            assert_eq!(
+                solve_for_x(rhs),
+                Ok(Node::try_from(want).unwrap()),
+                "y = {rhs}"
+            );
+        });
+    }
+
+    #[test]
+    fn make_subject_round_trip() {
+        [
+            "x - a",
+            "a - x",
+            "x / a",
+            "a / x",
+            "a - 2 * x",
+            "a / (b + x)",
+            "b - a / x",
+            "a - (b - x)",
+            "a / (b / x)",
+            "-x * a + b",
+            "x + |z|",
+            "x * max(a, b)",
+            "min(a, z) - x / |z|",
+        ]
+        .into_iter()
+        .for_each(|rhs| {
+            let vars = [("a", 7.into()), ("b", 3.into()), ("z", (-5).into())];
+            let x: TyValue = 2.into();
+            let y = Node::try_from(rhs)
+                .unwrap()
+                .finite_eval(
+                    &vars
+                        .iter()
+                        .cloned()
+                        .chain([("x", x.clone())])
+                        .collect::<Vec<_>>()[..],
+                )
+                .unwrap();
+
+            let solved = solve_for_x(rhs).unwrap();
+            assert_eq!(
+                solved.finite_eval(&vars.into_iter().chain([("y", y)]).collect::<Vec<_>>()[..]),
+                Ok(x),
+                "y = {rhs} gives x = {solved}"
+            );
+        });
+    }
+
+    #[test]
+    fn make_subject_moves_unsupported_expression_without_target() {
+        assert_eq!(
+            solve_for_x("x + |z|"),
+            Ok(Node::try_from("y - |z|").unwrap())
+        );
+        assert_eq!(
+            solve_for_x("x * max(a, b)"),
+            Ok(Node::try_from("y / max(a, b)").unwrap())
+        );
+    }
+
+    #[test]
+    fn make_subject_target_in_unsupported_expression() {
+        ["pow(2, x)", "root(2, x)", "|x|", "a + max(x, b)"]
+            .into_iter()
+            .for_each(|rhs| assert_eq!(solve_for_x(rhs), Err(RaiseError::Unhandled), "y = {rhs}"));
+    }
+
+    #[test]
+    fn make_subject_target_not_found() {
+        ["a + b", "a + |z|", "pow(a, 2)"]
+            .into_iter()
+            .for_each(|rhs| {
+                assert_eq!(
+                    solve_for_x(rhs),
+                    Err(RaiseError::TargetNotFound),
+                    "y = {rhs}"
+                )
+            });
     }
 
     #[test]
