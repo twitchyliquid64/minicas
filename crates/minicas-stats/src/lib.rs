@@ -33,6 +33,8 @@
 //!   method.
 //! - [rank_blame] and [affine_corrections] find the nodes where an offset
 //!   and a scale remove the most error.
+//! - [curvature_blame] finds the nodes where a square of the value removes
+//!   error that an offset and a scale do not remove.
 //! - [residual_splits] finds the nodes where the error changes sign.
 //! - [tune_thresholds] moves the constants of comparisons, which have no
 //!   gradient.
@@ -122,7 +124,9 @@ pub use block::{Block, BlockEvaluator, ColumnError, Pass};
 mod eval;
 pub use eval::{Backward, Evaluator, Forward};
 mod stats;
-pub use stats::{AffineFit, Distinct, ExprStats, Loss, MergeError, NodeStats, interval_range};
+pub use stats::{
+    AffineFit, Distinct, ExprStats, Loss, MergeError, NodeStats, QuadraticFit, interval_range,
+};
 mod trace;
 pub use trace::BatchTrace;
 mod fit;
@@ -147,7 +151,7 @@ pub use significance::{
 mod strategy;
 pub use strategy::{
     Blame, ConstantForm, FormScore, HealthLimits, Proposal, ProposalKind, PruneOptions,
-    ResidualSplit, StrategyError, Warning, WarningKind, affine_corrections, health,
-    log_space_candidates, prune, rank_blame, resample_weights, residual_splits, select_form,
-    tune_thresholds,
+    ResidualSplit, StrategyError, Warning, WarningKind, affine_corrections, curvature_blame,
+    health, log_space_candidates, prune, rank_blame, resample_weights, residual_splits,
+    select_form, tune_thresholds,
 };

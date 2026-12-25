@@ -288,6 +288,94 @@ fn affine_fit_of_a_constant_has_only_an_offset() {
     assert_eq!(fit.scale, 0.0);
 }
 
+/// Returns the sum of the squares of the residuals.
+fn sum_of_squares(stats: &ExprStats) -> f64 {
+    2.0 * stats.mean_loss().unwrap() * stats.residual_count() as f64
+}
+
+#[test]
+fn quadratic_fit_of_the_root_is_the_quadratic_regression_of_the_target() {
+    let stats = collect("x", &xs_with(&XS, |x| 0.5 * x * x + 3.0 * x + 1.0));
+    let node = at(&stats, &[]);
+    let fit = node.quadratic_fit().unwrap();
+    // The node becomes offset + (1 + scale) * x + curvature * x^2.
+    assert!(close(fit.offset, 1.0));
+    assert!(close(fit.scale, 2.0));
+    assert!(close(fit.curvature, 0.5));
+    // The fit removes all of the squared error.
+    assert!(close(fit.gain, sum_of_squares(&stats)));
+    // The curvature gain is the gain that the affine fit does not give.
+    assert!(fit.curvature_gain > 0.0);
+    assert!(close(
+        fit.curvature_gain,
+        fit.gain - node.affine_fit().unwrap().gain
+    ));
+}
+
+#[test]
+fn quadratic_fit_of_a_linear_error_has_no_curvature() {
+    let stats = collect("x", &xs_with(&XS, |x| 3.0 * x + 1.0));
+    let fit = at(&stats, &[]).quadratic_fit().unwrap();
+    assert!(close(fit.offset, 1.0));
+    assert!(close(fit.scale, 2.0));
+    assert!(fit.curvature.abs() < 1e-9);
+    assert!(fit.curvature_gain < 1e-9 * fit.gain);
+}
+
+#[test]
+fn quadratic_fit_of_a_constant_has_only_an_offset() {
+    let stats = collect("x + 1", &xs_with(&XS, |x| x * x + 4.0));
+    let fit = at(&stats, &[1]).quadratic_fit().unwrap();
+    assert!(close(
+        fit.offset,
+        at(&stats, &[1]).affine_fit().unwrap().offset
+    ));
+    assert_eq!(
+        (fit.scale, fit.curvature, fit.curvature_gain),
+        (0.0, 0.0, 0.0)
+    );
+}
+
+#[test]
+fn quadratic_fit_of_a_node_with_two_values_is_the_affine_fit() {
+    let batch = xs_with(&[1.0, 1.0, 3.0, 3.0, 3.0], |x| x * x * x);
+    let stats = collect("x", &batch);
+    let node = at(&stats, &[]);
+    let (quadratic, affine) = (node.quadratic_fit().unwrap(), node.affine_fit().unwrap());
+    assert!(close(quadratic.offset, affine.offset));
+    assert!(close(quadratic.scale, affine.scale));
+    assert!(close(quadratic.gain, affine.gain));
+    assert_eq!((quadratic.curvature, quadratic.curvature_gain), (0.0, 0.0));
+}
+
+#[test]
+fn quadratic_fit_uses_the_sensitivity_of_the_node() {
+    // A change d to the node `x + 0` changes the root by 2d.
+    let stats = collect("2 * (x + 0)", &xs_with(&XS, |x| 2.0 * x + x * x + 6.0));
+    let fit = at(&stats, &[1]).quadratic_fit().unwrap();
+    assert!(close(fit.offset, 3.0));
+    assert!(fit.scale.abs() < 1e-9);
+    assert!(close(fit.curvature, 0.5));
+}
+
+#[test]
+fn quadratic_fit_is_accurate_for_large_values_that_change_little() {
+    // The fourth power of the value is near 1e24, and the values cover a
+    // range of 6.
+    let centre = 1e6;
+    let values: Vec<f64> = XS.iter().map(|x| centre + x).collect();
+    let stats = collect("x", &xs_with(&values, |x| x + (x - centre) * (x - centre)));
+    let fit = at(&stats, &[]).quadratic_fit().unwrap();
+    assert!((fit.curvature - 1.0).abs() < 1e-6);
+    assert!((fit.gain - sum_of_squares(&stats)).abs() < 1e-6 * fit.gain);
+    assert!(fit.curvature_gain > 0.1 * fit.gain);
+}
+
+#[test]
+fn quadratic_fit_needs_targets() {
+    assert_eq!(at(&collect("x + 1", &xs(&XS)), &[0]).quadratic_fit(), None);
+}
+
 #[test]
 fn affine_fit_uses_the_sensitivity_of_the_node() {
     // A change d to the node `x + 0` changes the root by 2d.
@@ -397,6 +485,14 @@ fn merge_agrees_with_one_batch() {
             assert!(same(
                 a.affine_fit().map(|f| f.gain),
                 b.affine_fit().map(|f| f.gain)
+            ));
+            assert!(same(
+                a.quadratic_fit().map(|f| f.gain),
+                b.quadratic_fit().map(|f| f.gain)
+            ));
+            assert!(same(
+                a.quadratic_fit().map(|f| f.curvature),
+                b.quadratic_fit().map(|f| f.curvature)
             ));
         });
 }

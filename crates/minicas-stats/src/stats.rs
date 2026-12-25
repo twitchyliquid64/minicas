@@ -214,6 +214,175 @@ impl AffineSums {
     }
 }
 
+/// The best change to a node of the form `offset + scale * value +
+/// curvature * value^2`, from the sums of a batch. See
+/// [NodeStats::quadratic_fit].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct QuadraticFit {
+    /// The constant to add to the node.
+    pub offset: f64,
+    /// The factor of the value of the node to add to the node.
+    pub scale: f64,
+    /// The factor of the square of the value of the node to add to the
+    /// node. The node `v` becomes `offset + (1 + scale) * v + curvature *
+    /// v^2`.
+    pub curvature: f64,
+    /// The predicted decrease of the sum of the squares of the residuals.
+    pub gain: f64,
+    /// The part of the gain that the best change with no curvature does
+    /// not give. It is not negative.
+    pub curvature_gain: f64,
+}
+
+/// The smallest part of the square of the value that an offset and a scale
+/// of the value do not explain, as a fraction of the sum of the squares. A
+/// node with a smaller part gets no curvature.
+const INDEPENDENT_FRACTION: f64 = 1e-9;
+
+/// The smallest ratio of the standard deviation of the value of a node to
+/// the magnitude of its mean for a scale and a curvature. A smaller
+/// deviation is near the rounding error of the value.
+const SMALLEST_RELATIVE_DEVIATION: f64 = 1e-9;
+
+/// The sums for the quadratic fit of a node. `s` is the sensitivity, `r`
+/// is the residual and `u` is the value minus the shift.
+///
+/// The sums of the powers of a value that is large or that changes little
+/// lose most of their digits. The value of the first sample is near the
+/// other values, so the sums of the powers of `u` keep their digits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct QuadraticSums {
+    shift: f64,
+    /// The sum of `s^2 * u^k` for each `k` from 0 to 4.
+    weights: [f64; 5],
+    /// The sum of `s * r * u^k` for each `k` from 0 to 2.
+    products: [f64; 3],
+}
+
+impl QuadraticSums {
+    /// Returns empty sums around the shift.
+    fn around(shift: f64) -> Self {
+        Self {
+            shift,
+            weights: [0.0; 5],
+            products: [0.0; 3],
+        }
+    }
+
+    /// Adds one sample.
+    fn push(&mut self, s: f64, r: f64, v: f64) {
+        let u = v - self.shift;
+        let (w, p, uu) = (s * s, s * r, u * u);
+        self.weights
+            .iter_mut()
+            .zip([w, w * u, w * uu, w * uu * u, w * uu * uu])
+            .for_each(|(sum, term)| *sum += term);
+        self.products
+            .iter_mut()
+            .zip([p, p * u, p * uu])
+            .for_each(|(sum, term)| *sum += term);
+    }
+
+    /// Returns the same sums around a different shift. The binomial
+    /// expansion of `(u + d)^k` gives each new sum from the old sums.
+    fn around_shift(&self, shift: f64) -> Self {
+        let d = self.shift - shift;
+        let [t0, t1, t2, t3, t4] = self.weights;
+        let [q0, q1, q2] = self.products;
+        Self {
+            shift,
+            weights: [
+                t0,
+                t1 + d * t0,
+                t2 + d * (2.0 * t1 + d * t0),
+                t3 + d * (3.0 * t2 + d * (3.0 * t1 + d * t0)),
+                t4 + d * (4.0 * t3 + d * (6.0 * t2 + d * (4.0 * t1 + d * t0))),
+            ],
+            products: [q0, q1 + d * q0, q2 + d * (2.0 * q1 + d * q0)],
+        }
+    }
+
+    /// Returns the sums of the two batches together, around the shift of
+    /// `self`.
+    fn merge(&self, other: &Self) -> Self {
+        let other = other.around_shift(self.shift);
+        Self {
+            shift: self.shift,
+            weights: std::array::from_fn(|k| self.weights[k] + other.weights[k]),
+            products: std::array::from_fn(|k| self.products[k] + other.products[k]),
+        }
+    }
+
+    /// Solves the least squares problem `r = s * (offset + scale * v +
+    /// curvature * v^2)`.
+    ///
+    /// The solution uses the sums around the weighted mean of the value.
+    /// There, the regressors 1 and `u` are orthogonal. The part of `u^2`
+    /// that is orthogonal to the two is the third regressor. Each of the
+    /// three regressors gives a part of the gain, and the limits are
+    /// relative, so the scale of the value has no effect.
+    fn fit(&self) -> Option<QuadraticFit> {
+        let [total, first, ..] = self.weights;
+        if total <= 0.0 {
+            return None;
+        }
+        let mean = self.shift + first / total;
+        let Self {
+            weights: [t0, _, t2, t3, t4],
+            products: [q0, q1, q2],
+            ..
+        } = self.around_shift(mean);
+
+        let offset = q0 / t0;
+        let offset_gain = q0 * offset;
+        // `t2 / t0` is the weighted variance of the value. This limit is
+        // lower than the limit of `AffineSums::fit`, because the sums
+        // around the mean stay accurate for a small variance.
+        let smallest_deviation = SMALLEST_RELATIVE_DEVIATION * mean;
+        let fit = if t2 > smallest_deviation * smallest_deviation * t0 {
+            let slope = q1 / t2;
+            let affine_gain = offset_gain + q1 * slope;
+            // The regressor `u^2 - beta * u - gamma` is orthogonal to 1
+            // and to `u`.
+            let (beta, gamma) = (t3 / t2, t2 / t0);
+            let norm = t4 - beta * t3 - gamma * t2;
+            let product = q2 - beta * q1 - gamma * q0;
+            // If the node has only two values, a square adds nothing to
+            // an offset and a scale.
+            let curvature = if norm > INDEPENDENT_FRACTION * t4 {
+                product / norm
+            } else {
+                0.0
+            };
+            let curvature_gain = product * curvature;
+            // The coefficients of the powers of `u`, and then of the
+            // powers of the value `u + mean`.
+            let (constant, linear) = (offset - curvature * gamma, slope - curvature * beta);
+            QuadraticFit {
+                offset: constant - linear * mean + curvature * mean * mean,
+                scale: linear - 2.0 * curvature * mean,
+                curvature,
+                gain: affine_gain + curvature_gain,
+                curvature_gain,
+            }
+        } else {
+            // The value of the node does not change, so the scale and the
+            // curvature have no effect that the offset does not have.
+            QuadraticFit {
+                offset,
+                scale: 0.0,
+                curvature: 0.0,
+                gain: offset_gain,
+                curvature_gain: 0.0,
+            }
+        };
+        [fit.offset, fit.scale, fit.curvature, fit.gain]
+            .iter()
+            .all(|x| x.is_finite())
+            .then_some(fit)
+    }
+}
+
 /// The statistics of one node of an expression over a batch.
 ///
 /// Get the statistics of a node from [ExprStats::node].
@@ -240,6 +409,9 @@ pub struct NodeStats {
     coupling: Coupling,
     binned_residual: BinnedMean,
     affine: AffineSums,
+    /// The sums for the quadratic fit, after the first sample that has a
+    /// sensitivity and a residual.
+    quadratic: Option<QuadraticSums>,
     cancellation: Moments,
     rounding: Moments,
 }
@@ -361,6 +533,9 @@ impl NodeStats {
                 self.gradient_abs_sum += g.abs();
                 self.gradient_value_sum += g * v;
                 self.affine.push(s, r, v);
+                self.quadratic
+                    .get_or_insert_with(|| QuadraticSums::around(v))
+                    .push(s, r, v);
             }
         }
     }
@@ -406,6 +581,10 @@ impl NodeStats {
             coupling: self.coupling.merge(&other.coupling),
             binned_residual: self.binned_residual.merge(&other.binned_residual),
             affine: self.affine.merge(&other.affine),
+            quadratic: match (self.quadratic, other.quadratic) {
+                (Some(a), Some(b)) => Some(a.merge(&b)),
+                (a, b) => a.or(b),
+            },
             cancellation: self.cancellation.merge(&other.cancellation),
             rounding: self.rounding.merge(&other.rounding),
         }
@@ -559,6 +738,47 @@ impl NodeStats {
     /// targets.
     pub fn affine_fit(&self) -> Option<AffineFit> {
         self.affine.fit()
+    }
+
+    /// Returns the change `offset + scale * value + curvature * value^2`
+    /// to the node that gives the largest decrease of the squared error,
+    /// to first order. See [NodeStats::affine_fit].
+    ///
+    /// [QuadraticFit::curvature_gain] is the gain that an offset and a
+    /// scale do not give. It is large at a node whose value has the wrong
+    /// shape. After a fit of the constants, the gain of
+    /// [NodeStats::affine_fit] is zero at a node whose parent has an
+    /// offset and a scale, and the curvature gain is not.
+    ///
+    /// The curvature is zero if the node has fewer than three values.
+    ///
+    /// The fit stays accurate for a value that is large and changes
+    /// little. For such a node, [NodeStats::affine_fit] returns only an
+    /// offset, and this fit also has a scale. The curvature gain is
+    /// always the gain that the best offset and scale do not give.
+    ///
+    /// Returns `None` if the node has no sensitivity or the batch has no
+    /// targets.
+    ///
+    /// ```
+    /// # use minicas_core::ast::Node;
+    /// # use minicas_stats::{Batch, ExprStats, Loss};
+    /// let n: Node = "x".parse().unwrap();
+    /// let batch = Batch::new([("x", vec![-2.0, -1.0, 0.0, 1.0, 3.0])])
+    ///     .unwrap()
+    ///     .with_targets(vec![5.0, 2.0, 1.0, 2.0, 10.0])
+    ///     .unwrap();
+    /// let stats = ExprStats::collect(&n, &batch, Loss::SquaredError);
+    /// // The target is x^2 + 1, so the node `x` becomes 1 + (1 - 1) * x +
+    /// // x^2.
+    /// let fit = stats.node(stats.index().root()).unwrap().quadratic_fit().unwrap();
+    /// assert!((fit.offset - 1.0).abs() < 1e-9);
+    /// assert!((fit.scale + 1.0).abs() < 1e-9);
+    /// assert!((fit.curvature - 1.0).abs() < 1e-9);
+    /// assert!(fit.curvature_gain > 0.0);
+    /// ```
+    pub fn quadratic_fit(&self) -> Option<QuadraticFit> {
+        self.quadratic.as_ref().and_then(QuadraticSums::fit)
     }
 
     /// Returns the moments of the cancellation ratio `|a + b| / (|a| +

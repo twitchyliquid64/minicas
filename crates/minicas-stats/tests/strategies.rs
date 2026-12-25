@@ -4,8 +4,8 @@ use minicas_core::ast::Node;
 use minicas_stats::{
     Batch, BatchTrace, ConstantForm, ErrorKind, ExprStats, FitOptions, HealthLimits, Loss,
     Parameters, ProposalKind, PruneOptions, StrategyError, WarningKind, affine_corrections,
-    fit_constants, health, log_space_candidates, prune, rank_blame, resample_weights,
-    residual_splits, select_form, tune_thresholds,
+    curvature_blame, fit_constants, health, log_space_candidates, prune, rank_blame,
+    resample_weights, residual_splits, select_form, tune_thresholds,
 };
 
 fn parse(s: &str) -> Node {
@@ -102,6 +102,82 @@ fn blame_finds_the_term_that_is_wrong() {
     };
     assert!((gain_of([1]) - stats.mean_loss().unwrap()).abs() < 1e-9);
     assert!(gain_of([0]) < 0.9 * gain_of([1]));
+}
+
+/// Returns a batch with each pair of a value of `x` and a value of `z`,
+/// and the targets `f(x, z)`. The two variables are independent.
+fn grid(xs: &[f64], zs: &[f64], f: impl Fn(f64, f64) -> f64) -> Batch {
+    let pairs = || xs.iter().flat_map(|x| zs.iter().map(move |z| (*x, *z)));
+    Batch::new([
+        ("x", pairs().map(|(x, _)| x).collect::<Vec<_>>()),
+        ("z", pairs().map(|(_, z)| z).collect()),
+    ])
+    .unwrap()
+    .with_targets(pairs().map(|(x, z)| f(x, z)).collect())
+    .unwrap()
+}
+
+/// Returns the expression with its constants fitted to the batch.
+fn fitted(expr: &str, batch: &Batch) -> Node {
+    let n = parse(expr);
+    fit_constants(&BatchTrace::collect(&n, batch), &FitOptions::default())
+        .unwrap()
+        .expr
+}
+
+/// Returns the predicted gain of the node at the path.
+fn gain_at(stats: &ExprStats, blame: &[minicas_stats::Blame], path: &[usize]) -> f64 {
+    let id = stats.index().id_at(path.iter().copied()).unwrap();
+    blame.iter().find(|b| b.id == id).unwrap().predicted_gain
+}
+
+const GRID_XS: [f64; 6] = [0.25, 1.0, 2.25, 4.0, 6.25, 9.0];
+const GRID_ZS: [f64; 5] = [-2.0, -1.0, 0.0, 1.0, 3.0];
+
+#[test]
+fn curvature_blame_is_empty_without_targets() {
+    assert!(curvature_blame(&collect(&parse("x + 1"), &xs(&XS))).is_empty());
+}
+
+#[test]
+fn curvature_blame_finds_the_node_with_the_wrong_shape_after_a_fit() {
+    // The best line for the square root of x. The constants give `x` an
+    // offset and a scale.
+    let batch = grid(&GRID_XS, &GRID_ZS, |x, z| x.sqrt() + z);
+    let n = fitted("1 * x + 1 + z", &batch);
+    let stats = collect(&n, &batch);
+    let (x, z) = ([0, 0, 1], [1]);
+
+    // An offset and a scale of `x` decrease no error.
+    let loss = stats.mean_loss().unwrap();
+    assert!(loss > 1e-3);
+    assert!(gain_at(&stats, &rank_blame(&stats), &x) < 1e-9 * loss);
+
+    let blame = curvature_blame(&stats);
+    assert!(gain_at(&stats, &blame, &x) > 0.5 * loss);
+    assert!(gain_at(&stats, &blame, &x) > 10.0 * gain_at(&stats, &blame, &z));
+    assert!(
+        blame
+            .windows(2)
+            .all(|w| w[0].predicted_gain >= w[1].predicted_gain)
+    );
+}
+
+#[test]
+fn curvature_blame_is_zero_for_a_node_with_the_correct_shape() {
+    // The term with `x` is correct after the fit. The term `z` must be
+    // the absolute value of `z`.
+    let batch = grid(&GRID_XS, &GRID_ZS, |x, z| 0.5 * x * x + z.abs());
+    let n = fitted("1 * pow(x, 2) + 1 + z", &batch);
+    let stats = collect(&n, &batch);
+    let (square, z) = ([0, 0, 1], [1]);
+
+    let loss = stats.mean_loss().unwrap();
+    assert!(loss > 1e-3);
+    let blame = curvature_blame(&stats);
+    assert!(gain_at(&stats, &blame, &square) < 1e-9 * loss);
+    let z_gain = gain_at(&stats, &blame, &z);
+    assert!(z_gain > 0.2 * loss, "{z_gain} {loss}");
 }
 
 #[test]

@@ -143,8 +143,8 @@ pub(crate) fn constant(x: f64) -> Option<Node> {
     TyValue::try_from(x).ok().map(Node::constant)
 }
 
-/// A node and the predicted decrease of the mean loss from the best affine
-/// change to it. See [rank_blame].
+/// A node and the predicted decrease of the mean loss from the best change
+/// to it. [rank_blame] and [curvature_blame] use different changes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Blame {
     /// The identifier of the node.
@@ -183,6 +183,53 @@ pub fn rank_blame(stats: &ExprStats) -> Vec<Blame> {
                 id,
                 // The loss is half of the square of the residual.
                 predicted_gain: Loss::SquaredError.value(1.0) * fit.gain / samples,
+            })
+        })
+        .collect();
+    blame.sort_by(|a, b| b.predicted_gain.total_cmp(&a.predicted_gain));
+    blame
+}
+
+/// Ranks the nodes by how much of the error a square of the value of the
+/// node can remove, after the best offset and scale. The largest predicted
+/// gain is first.
+///
+/// The gain of a node comes from [QuadraticFit::curvature_gain] of
+/// [NodeStats::quadratic_fit], with the scale of [rank_blame]. Use this
+/// ranking after a fit of the constants. There, [rank_blame] gives zero to
+/// a node whose parent has an offset and a scale, such as `x` in `2 * (x +
+/// 1)`. A node with a large curvature gain has a value of the wrong shape,
+/// so it is a good place for a different subexpression. A node with no
+/// sensitivity is not in the list.
+///
+/// [QuadraticFit::curvature_gain]: crate::QuadraticFit::curvature_gain
+///
+/// ```
+/// # use minicas_core::ast::Node;
+/// # use minicas_stats::{Batch, ExprStats, Loss, curvature_blame};
+/// // The target is x^2 + y. The error is a function of `x` that an
+/// // offset and a scale of `x` do not remove.
+/// let n: Node = "x + y".parse().unwrap();
+/// let batch = Batch::new([
+///     ("x", vec![-2.0, -2.0, 0.0, 0.0, 2.0, 2.0]),
+///     ("y", vec![1.0, 3.0, 1.0, 3.0, 1.0, 3.0]),
+/// ])
+/// .unwrap()
+/// .with_targets(vec![5.0, 7.0, 1.0, 3.0, 5.0, 7.0])
+/// .unwrap();
+/// let stats = ExprStats::collect(&n, &batch, Loss::SquaredError);
+/// let blame = curvature_blame(&stats);
+/// assert_eq!(blame[0].id, stats.index().id_at([0]).unwrap());
+/// ```
+pub fn curvature_blame(stats: &ExprStats) -> Vec<Blame> {
+    let samples = stats.residual_count() as f64;
+    let mut blame: Vec<Blame> = stats
+        .iter()
+        .filter_map(|(id, node)| {
+            node.quadratic_fit().map(|fit| Blame {
+                id,
+                // The loss is half of the square of the residual.
+                predicted_gain: Loss::SquaredError.value(1.0) * fit.curvature_gain / samples,
             })
         })
         .collect();
