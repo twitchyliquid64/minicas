@@ -302,7 +302,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
 name = "minicas"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "minicas-core",
  "minicas-crs",
@@ -311,7 +311,7 @@ dependencies = [
 
 [[package]]
 name = "minicas-core"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "criterion",
  "itertools 0.16.0",
@@ -326,7 +326,7 @@ dependencies = [
 
 [[package]]
 name = "minicas-crs"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "criterion",
  "minicas-core",
@@ -338,7 +338,7 @@ dependencies = [
 
 [[package]]
 name = "minicas-stats"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "criterion",
  "minicas-core",
@@ -347,7 +347,7 @@ dependencies = [
 
 [[package]]
 name = "minicas-wasm"
-version = "0.8.3"
+version = "0.8.4"
 dependencies = [
  "minicas-core",
  "minicas-crs",
