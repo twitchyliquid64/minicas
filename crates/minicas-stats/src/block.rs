@@ -1250,41 +1250,55 @@ fn binary_backward<F: Float>(
     own: &[F],
     outs: (Option<&mut Vec<F>>, Option<&mut Vec<F>>),
 ) {
-    /// Writes the derivatives for the operator `op`. The function computes
-    /// the partial derivative with respect to an operand only if the
-    /// operand has a buffer.
-    ///
-    /// Each caller gives the operator as a constant. The compiler puts a
-    /// copy of the function in each caller, so the loops of the copy have
-    /// no branch for the operator.
-    #[inline(always)]
+    /// Writes the derivatives. `left` and `right` return the partial
+    /// derivative with respect to the left operand and the right operand,
+    /// for the values of the two operands and the node. The function
+    /// calls `left` or `right` only if that operand has a buffer.
+    #[inline]
     fn run<F: Float>(
-        op: BinaryOp,
         (x, y, value): (&[F], &[F], &[F]),
         own: &[F],
         (for_a, for_b): (Option<&mut Vec<F>>, Option<&mut Vec<F>>),
+        left: impl Fn(F, F, F) -> Option<F>,
+        right: impl Fn(F, F, F) -> Option<F>,
     ) {
         let rows = || x.iter().zip(y).zip(value).zip(own);
         if let Some(out) = for_a {
             out.clear();
-            out.extend(rows().map(|(((x, y), v), s)| give(*s, left_partial(op, *x, *y, *v))));
+            out.extend(rows().map(|(((x, y), v), s)| give(*s, left(*x, *y, *v))));
         }
         if let Some(out) = for_b {
             out.clear();
-            out.extend(rows().map(|(((x, y), v), s)| give(*s, right_partial(op, *x, *y, *v))));
+            out.extend(rows().map(|(((x, y), v), s)| give(*s, right(*x, *y, *v))));
         }
     }
+    /// Calls `run` with the partial derivatives of one operator. The
+    /// closures give the operator as a constant, so each call has its own
+    /// copy of the loops, with no branch for the operator. A call with
+    /// the operator as an argument does not have this effect: the
+    /// compiler joins the arms of the `match` to one call.
+    macro_rules! run_for {
+        ($op:expr) => {
+            run(
+                columns,
+                own,
+                outs,
+                |x, y, v| left_partial($op, x, y, v),
+                |x, y, v| right_partial($op, x, y, v),
+            )
+        };
+    }
     match op {
-        BinaryOp::Add => run(BinaryOp::Add, columns, own, outs),
-        BinaryOp::Sub => run(BinaryOp::Sub, columns, own, outs),
-        BinaryOp::Mul => run(BinaryOp::Mul, columns, own, outs),
-        BinaryOp::Div => run(BinaryOp::Div, columns, own, outs),
-        BinaryOp::Pow => run(BinaryOp::Pow, columns, own, outs),
-        BinaryOp::Root => run(BinaryOp::Root, columns, own, outs),
-        BinaryOp::Min => run(BinaryOp::Min, columns, own, outs),
-        BinaryOp::Max => run(BinaryOp::Max, columns, own, outs),
+        BinaryOp::Add => run_for!(BinaryOp::Add),
+        BinaryOp::Sub => run_for!(BinaryOp::Sub),
+        BinaryOp::Mul => run_for!(BinaryOp::Mul),
+        BinaryOp::Div => run_for!(BinaryOp::Div),
+        BinaryOp::Pow => run_for!(BinaryOp::Pow),
+        BinaryOp::Root => run_for!(BinaryOp::Root),
+        BinaryOp::Min => run_for!(BinaryOp::Min),
+        BinaryOp::Max => run_for!(BinaryOp::Max),
         // A comparison and `±` have no derivative.
-        op @ (BinaryOp::Cmp(_) | BinaryOp::PlusOrMinus) => run(op, columns, own, outs),
+        BinaryOp::Cmp(_) | BinaryOp::PlusOrMinus => run_for!(op),
     }
 }
 
@@ -1908,7 +1922,9 @@ impl<F: Float> Block<'_, F> {
     ///
     /// The values agree with [Block::derivatives]. A caller that needs the
     /// derivatives of few constants for each sample of the block reads
-    /// one column for each constant, with no list for each sample.
+    /// one column for each constant, with no list for each sample. For
+    /// the entries of an embedding, [Block::derivatives] is faster: a
+    /// sample selects one entry, so most items of each column are zero.
     ///
     /// ```
     /// # use minicas_core::ast::Node;
