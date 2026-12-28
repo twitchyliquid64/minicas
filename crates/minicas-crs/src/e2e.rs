@@ -1087,3 +1087,37 @@ mod collection {
         simplifies("(3x) / (2x)", "1.5");
     }
 }
+
+/// Tests for the sine and the cosine.
+mod trig {
+    use super::*;
+
+    /// The rules use the symmetry of the sine and the cosine.
+    #[test]
+    fn sine_and_cosine_use_their_symmetry() {
+        simplifies("sin(-x)", "-sin(x)");
+        simplifies("cos(-x)", "cos(x)");
+        simplifies("cos(|x + 1|)", "cos(x + 1)");
+        simplifies("cos(-|x|)", "cos(x)");
+        simplifies("sin(-x) + sin(x)", "0");
+        simplifies("-sin(-(x + y))", "sin(x + y)");
+    }
+
+    /// The sine and the cosine of zero have exact values.
+    #[test]
+    fn sine_and_cosine_of_zero() {
+        simplifies("sin(0)", "0");
+        simplifies("cos(0)", "1");
+        simplifies("sin(x - x) + 2 * cos(y - y)", "2");
+        simplifies("x * cos(0 * y)", "x");
+    }
+
+    /// A sine or a cosine is a term or a factor as each other expression.
+    #[test]
+    fn sine_and_cosine_combine_as_like_terms() {
+        simplifies("sin(x) + sin(x)", "2 * sin(x)");
+        simplifies("cos(x) * cos(x)", "pow(cos(x), 2)");
+        simplifies("sin(x + 0) / sin(x)", "1");
+        simplifies("sin(x) + cos(x)", "sin(x) + cos(x)");
+    }
+}

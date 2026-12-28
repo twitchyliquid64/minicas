@@ -1,0 +1,69 @@
+# Rules for the sine and the cosine.
+
+# The sine is an odd function.
+[sin-of-negation]
+meta = {is_simplify = true}
+match.op = 'sin'
+match.operand = {op = 'neg'}
+tests = [
+	{from = 'sin(-a)', to = '-sin(a)'},
+	{from = 'sin(-(x - 1))', to = '-sin(x - 1)'},
+]
+no_match = ['sin(a)', '-sin(a)', 'cos(-a)']
+[sin-of-negation.rewrite]
+base = "-sin(1)"
+replace = [
+    [[0, 0], [0, 0]],
+]
+
+# The cosine is an even function.
+[cos-of-negation]
+meta = {is_simplify = true}
+match.op = 'cos'
+match.operand = {op = 'neg'}
+replace.from = [0, 0]
+replace.to = [0]
+tests = [
+	{from = 'cos(-a)', to = 'cos(a)'},
+	{from = 'cos(-(x - 1))', to = 'cos(x - 1)'},
+]
+no_match = ['cos(a)', '-cos(a)', 'sin(-a)']
+
+# The cosine is an even function, so the cosine of an absolute value is the
+# cosine of the operand.
+[cos-of-abs]
+meta = {is_simplify = true}
+match.op = 'cos'
+match.operand = {op = 'abs'}
+replace.from = [0, 0]
+replace.to = [0]
+tests = [
+	{from = 'cos(|a|)', to = 'cos(a)'},
+	{from = 'cos(|2x + 1|)', to = 'cos(2x + 1)'},
+]
+no_match = ['cos(a)', '|cos(a)|', 'sin(|a|)']
+
+# The sine of zero is zero.
+[sin-of-zero]
+meta = {is_simplify = true}
+match.op = 'sin'
+match.operand = {const = '0'}
+replace.from = [0]
+replace.to = []
+tests = [
+	{from = 'sin(0)', to = '0'},
+]
+no_match = ['sin(1)', 'sin(x)', 'cos(0)']
+
+# The cosine of zero is one.
+[cos-of-zero]
+meta = {is_simplify = true}
+match.op = 'cos'
+match.operand = {const = '0'}
+tests = [
+	{from = 'cos(0)', to = '1'},
+]
+no_match = ['cos(1)', 'cos(x)', 'sin(0)']
+[cos-of-zero.rewrite]
+base = "1"
+replace = []

@@ -45,6 +45,18 @@ assert_eq!(n.finite_eval(&[("x", 42.into()), ("y", 4.into())]), Ok(42.into()));
 
 The values of the variables can be in a slice, an array, a `Vec` or a map.
 
+`sin(a)` and `cos(a)` are the sine and the cosine of an operand in radians.
+Their values are not exact: a value is the nearest `f64` value, as a
+rational number. A root that is not rational has such a value too.
+
+```rust
+use minicas::prelude::*;
+
+let n: Node = "2 * sin(x) + cos(0)".parse().unwrap();
+let value = n.finite_eval(&[("x", 1.into())]).unwrap().to_f64().unwrap();
+assert!((value - (2.0 * 1f64.sin() + 1.0)).abs() < 1e-12);
+```
+
 ### Embeddings
 
 An embedding is a table with one entry for each variant of an enumeration.
@@ -383,8 +395,8 @@ assert_eq!(fitted.redundant.len(), 1);
 
 The rules are TOML files in `crates/minicas-crs/rules/`, one file for each
 class of rule: identities, negation, like terms, factoring, powers, roots,
-fractions, absolute values, minimum and maximum, comparisons and piecewise
-functions. The build script of `minicas-crs` validates each file and embeds
+fractions, absolute values, the sine and the cosine, minimum and maximum,
+comparisons and piecewise functions. The build script of `minicas-crs` validates each file and embeds
 it in the crate. Each rule has:
 
 - `match`: the predicate that selects the node. `match.op` is the operator.
