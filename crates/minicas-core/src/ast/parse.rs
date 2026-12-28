@@ -2,7 +2,7 @@ use nom::{
     IResult, Parser,
     branch::alt,
     bytes::complete::{tag, take_while1},
-    character::complete::{alpha1, digit0, digit1, multispace0, multispace1},
+    character::complete::{digit1, multispace0, multispace1},
     combinator::{fail, map, map_res, verify},
     multi::{many0, separated_list1},
     sequence::{delimited, preceded, separated_pair},
@@ -52,14 +52,21 @@ pub enum ParseNode<'a> {
     },
 }
 
-/// Parses the name of a variant: a letter or `_`, then letters, digits and
-/// `_`.
-fn variant_name(i: &str) -> IResult<&str, &str> {
+/// Parses an identifier: a letter or `_`, then letters, digits and `_`. An
+/// identifier is the name of a variable or the name of a variant.
+fn identifier(i: &str) -> IResult<&str, &str> {
     verify(
         take_while1(|c: char| c.is_ascii_alphanumeric() || c == '_'),
         |name: &str| !name.starts_with(|c: char| c.is_ascii_digit()),
     )
     .parse(i)
+}
+
+/// Parses an identifier that starts with a letter. An identifier after an
+/// integer coefficient must start with a letter, because `2_x` is not a
+/// clear multiplication.
+fn identifier_after_coefficient(i: &str) -> IResult<&str, &str> {
+    verify(identifier, |name: &str| !name.starts_with('_')).parse(i)
 }
 
 /// Parses the table of an embedding: `[Name: expression, ...]`.
@@ -69,7 +76,7 @@ fn embed_table(i: &str) -> IResult<&str, Vec<(&str, ParseNode<'_>)>> {
         separated_list1(
             (multispace0, tag(",")),
             separated_pair(
-                preceded(multispace0, variant_name),
+                preceded(multispace0, identifier),
                 (multispace0, tag(":")),
                 parser,
             ),
@@ -108,9 +115,9 @@ fn parser(i: &str) -> IResult<&str, ParseNode<'_>> {
                 |(major, _dot, minor): (&str, &str, &str)| ParseNode::Decimal(major, minor),
             ),
             map(
-                preceded(multispace0, (digit1, alpha1, digit0)),
-                |(co_eff, ident, trailing_num): (&str, &str, &str)| {
-                    ParseNode::IdentWithCoefficient(co_eff, String::from(ident) + trailing_num)
+                preceded(multispace0, (digit1, identifier_after_coefficient)),
+                |(co_eff, ident): (&str, &str)| {
+                    ParseNode::IdentWithCoefficient(co_eff, String::from(ident))
                 },
             ),
             map_res(
@@ -202,24 +209,22 @@ fn parser(i: &str) -> IResult<&str, ParseNode<'_>> {
                 |(l, r): (ParseNode, ParseNode)| ParseNode::Rem(Box::new(l), Box::new(r)),
             ),
             map(preceded(multispace0, digit1), ParseNode::Int),
-            map_res(preceded(multispace0, tag("true")), |_| {
-                Ok::<ParseNode<'_>, ()>(ParseNode::Bool(true))
-            }),
-            map_res(preceded(multispace0, tag("false")), |_| {
-                Ok::<ParseNode<'_>, ()>(ParseNode::Bool(false))
-            }),
             map(
-                preceded(multispace0, (alpha1, digit0, embed_table)),
-                |(s, t, entries): (&str, &str, _)| ParseNode::Embed {
-                    selector: String::from(s) + t,
+                preceded(multispace0, (identifier, embed_table)),
+                |(selector, entries): (&str, _)| ParseNode::Embed {
+                    selector: String::from(selector),
                     entries,
                 },
             ),
-            map_res(
-                preceded(multispace0, (alpha1, digit0)),
-                |(s, t): (&str, &str)| {
-                    let ident = String::from(s) + t;
-                    Ok::<ParseNode<'_>, ()>(ParseNode::Ident(ident))
+            // The identifiers `true` and `false` are the boolean literals.
+            // A longer identifier that starts with one of them, such as
+            // `true_rate`, is a variable.
+            map(
+                preceded(multispace0, identifier),
+                |ident: &str| match ident {
+                    "true" => ParseNode::Bool(true),
+                    "false" => ParseNode::Bool(false),
+                    _ => ParseNode::Ident(String::from(ident)),
                 },
             ),
             preceded(multispace0, delimited(tag("("), parser, tag(")"))),
@@ -293,6 +298,38 @@ fn vars() {
     assert_eq!(
         parser("2x11"),
         Ok(("", ParseNode::IdentWithCoefficient("2", "x11".into())))
+    );
+}
+
+#[test]
+fn vars_with_underscores() {
+    assert_eq!(parser("x_1"), Ok(("", ParseNode::Ident("x_1".into()))));
+    assert_eq!(
+        parser("max_rate2_b"),
+        Ok(("", ParseNode::Ident("max_rate2_b".into())))
+    );
+    assert_eq!(parser("_tmp"), Ok(("", ParseNode::Ident("_tmp".into()))));
+    assert_eq!(
+        parser("2x_1"),
+        Ok(("", ParseNode::IdentWithCoefficient("2", "x_1".into())))
+    );
+    // An identifier after a coefficient starts with a letter.
+    assert_eq!(parser("2_x"), Ok(("_x", ParseNode::Int("2"))));
+    // An identifier that starts with a boolean literal is a variable.
+    assert_eq!(
+        parser("true_rate"),
+        Ok(("", ParseNode::Ident("true_rate".into())))
+    );
+    assert_eq!(
+        parser("a_b - c_d"),
+        Ok((
+            "",
+            ParseNode::Binary {
+                op: "-",
+                lhs: Box::new(ParseNode::Ident("a_b".into())),
+                rhs: Box::new(ParseNode::Ident("c_d".into())),
+            }
+        ))
     );
 }
 

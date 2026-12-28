@@ -32,9 +32,10 @@ python3 -m http.server --directory crates/wasm 8000
 
 ### Parse and evaluate
 
-Parse an expression from a string. A number before a variable is a
-coefficient, so `2y` is `2 * y`. A piecewise expression has the form
-`{a if condition; otherwise b}`.
+Parse an expression from a string. The name of a variable is a letter or
+`_`, then letters, digits and `_`, for example `flow_rate2`. A number before
+a variable is a coefficient, so `2y` is `2 * y`. A piecewise expression has
+the form `{a if condition; otherwise b}`.
 
 ```rust
 use minicas::prelude::*;
