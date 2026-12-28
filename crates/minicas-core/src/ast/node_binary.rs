@@ -4,6 +4,50 @@ use itertools::Itertools;
 use num::{BigInt, BigRational, CheckedDiv};
 use std::fmt;
 
+/// Returns the remainder of the floored division of `value` by `divisor`:
+/// `value - divisor * floor(value / divisor)`.
+///
+/// The remainder is zero or has the sign of the divisor, and its magnitude
+/// is less than the magnitude of the divisor.
+///
+/// # Errors
+///
+/// Returns [EvalError::DivByZero] if `divisor` is zero.
+fn floored_rem(value: &BigRational, divisor: &BigRational) -> Result<BigRational, EvalError> {
+    value
+        .checked_div(divisor)
+        .map(|quotient| value - divisor * quotient.floor())
+        .ok_or(EvalError::DivByZero)
+}
+
+/// Returns the interval of `rem(x, divisor)` for `x` in the interval from
+/// `min` to `max`.
+///
+/// # Errors
+///
+/// Returns [EvalError::DivByZero] if `divisor` is zero.
+fn interval_rem(
+    min: &BigRational,
+    max: &BigRational,
+    divisor: &BigRational,
+) -> Result<(BigRational, BigRational), EvalError> {
+    use num::Zero;
+    let quotient = |x: &BigRational| x.checked_div(divisor).map(|q| q.floor());
+    let (low, high) = quotient(min)
+        .zip(quotient(max))
+        .ok_or(EvalError::DivByZero)?;
+    Ok(if low == high {
+        // The floored quotient is the same for each operand in the
+        // interval, so the remainder increases with the operand.
+        (min - divisor * &low, max - divisor * &high)
+    } else {
+        // The interval contains a multiple of the divisor. The remainder
+        // has each value from zero to the divisor, but not the divisor.
+        let zero = BigRational::zero();
+        (zero.clone().min(divisor.clone()), zero.max(divisor.clone()))
+    })
+}
+
 /// Returns the real `index`-th root of `value`.
 ///
 /// The result is exact if the numerator and the denominator of `value` are
@@ -123,6 +167,10 @@ pub enum BinaryOp {
     Min,
     /// Maximum
     Max,
+    /// The remainder of the floored division of the left operand by the
+    /// right operand: `a - b * floor(a / b)`. The remainder is zero or has
+    /// the sign of the right operand.
+    Rem,
 }
 
 impl BinaryOp {
@@ -137,8 +185,8 @@ impl BinaryOp {
             (Add | Sub | Mul | Div | PlusOrMinus, _, _) => false,
             (Pow | Root, Some(Rational) | None, Some(Rational) | None) => true,
             (Pow | Root, _, _) => false,
-            (Min | Max, Some(Rational) | None, Some(Rational) | None) => true,
-            (Min | Max, _, _) => false,
+            (Min | Max | Rem, Some(Rational) | None, Some(Rational) | None) => true,
+            (Min | Max | Rem, _, _) => false,
             (Cmp(CmpOp::Equals), Some(Rational) | None, Some(Rational) | None) => true,
             (Cmp(CmpOp::Equals), Some(Bool) | None, Some(Bool) | None) => true,
             (Cmp(CmpOp::Equals), _, _) => false,
@@ -160,7 +208,7 @@ impl BinaryOp {
             PlusOrMinus => Some((true, 2)),
             Mul => Some((true, 3)),
             Div => Some((true, 3)),
-            Pow | Root | Min | Max => None,
+            Pow | Root | Min | Max | Rem => None,
             Cmp(CmpOp::Equals) => Some((true, 4)),
             Cmp(CmpOp::LessThan(_)) => Some((true, 4)),
             Cmp(CmpOp::GreaterThan(_)) => Some((true, 4)),
@@ -193,6 +241,7 @@ impl fmt::Display for BinaryOp {
             Root => write!(f, "root"),
             Min => write!(f, "min"),
             Max => write!(f, "max"),
+            Rem => write!(f, "rem"),
             Cmp(CmpOp::Equals) => write!(f, "=="),
             Cmp(CmpOp::LessThan(false)) => write!(f, "<"),
             Cmp(CmpOp::LessThan(true)) => write!(f, "<="),
@@ -291,6 +340,18 @@ impl Binary {
             rhs: Box::new(rhs.into()),
         }
     }
+    /// Returns the remainder of the floored division of `lhs` by `rhs`.
+    ///
+    /// ```
+    /// # use minicas_core::ast::{Binary, Node};
+    /// let n: Node = Binary::rem(Node::var("x"), 3).into();
+    /// assert_eq!(n, "rem(x, 3)".parse().unwrap());
+    /// assert_eq!(n.finite_eval(&[("x", 7.into())]), Ok(1.into()));
+    /// assert_eq!(n.finite_eval(&[("x", (-1).into())]), Ok(2.into()));
+    /// ```
+    pub fn rem<V1: Into<Node>, V2: Into<Node>>(lhs: V1, rhs: V2) -> Self {
+        Self::new(BinaryOp::Rem, lhs, rhs)
+    }
     /// Constructs a new equals node.
     pub fn equals<V1: Into<Node>, V2: Into<Node>>(lhs: V1, rhs: V2) -> Self {
         Self {
@@ -345,6 +406,7 @@ impl Binary {
             Root => self.lhs.returns(),
             Min => self.lhs.returns(),
             Max => self.lhs.returns(),
+            Rem => self.lhs.returns(),
             Cmp(CmpOp::Equals) => Some(Ty::Bool),
             Cmp(CmpOp::LessThan(_)) => Some(Ty::Bool),
             Cmp(CmpOp::GreaterThan(_)) => Some(Ty::Bool),
@@ -416,6 +478,10 @@ impl Binary {
             (Min, lv, rv) => Err(EvalError::UnexpectedType(vec![lv.ty(), rv.ty()])),
             (Max, TyValue::Rational(l), TyValue::Rational(r)) => Ok(TyValue::Rational(l.max(r))),
             (Max, lv, rv) => Err(EvalError::UnexpectedType(vec![lv.ty(), rv.ty()])),
+            (Rem, TyValue::Rational(l), TyValue::Rational(r)) => {
+                floored_rem(&l, &r).map(TyValue::Rational)
+            }
+            (Rem, lv, rv) => Err(EvalError::UnexpectedType(vec![lv.ty(), rv.ty()])),
 
             (Cmp(CmpOp::Equals), TyValue::Rational(l), TyValue::Rational(r)) => {
                 Ok(TyValue::Bool(l == r))
@@ -544,7 +610,7 @@ impl Binary {
             Cmp(_) => COMPARISON,
             Add | Sub | PlusOrMinus => SUM,
             Mul | Div => PRODUCT,
-            Pow | Root | Min | Max => ATOM,
+            Pow | Root | Min | Max | Rem => ATOM,
         }
     }
 
@@ -730,6 +796,13 @@ fn interval_op(
                 TyValue::Rational(real_root(&l_max, &index)?),
             ))
         }
+
+        (
+            Rem,
+            (TyValue::Rational(l_min), TyValue::Rational(l_max)),
+            (TyValue::Rational(r_min), TyValue::Rational(r_max)),
+        ) if r_min == r_max => interval_rem(&l_min, &l_max, &r_min)
+            .map(|(min, max)| (TyValue::Rational(min), TyValue::Rational(max))),
 
         (
             Cmp(op),
@@ -1172,6 +1245,106 @@ mod tests {
                 .collect::<Result<Vec<_>, _>>(),
             // `a == b` is true for a = b = 4 and false for other values.
             Err(EvalError::IndeterminatePredicate),
+        );
+    }
+
+    /// Returns the value of the constant expression.
+    fn value(text: &str) -> Result<TyValue, EvalError> {
+        Node::try_from(text).unwrap().finite_eval(&())
+    }
+
+    /// Returns the interval of the expression for `x` in the interval from
+    /// the value of `min` to the value of `max`.
+    fn rem_interval(expr: &str, min: &str, max: &str) -> Result<(TyValue, TyValue), EvalError> {
+        let bounds = (value(min).unwrap(), value(max).unwrap());
+        let intervals = Node::try_from(expr)
+            .unwrap()
+            .eval_interval(&vec![("x", bounds)])?
+            .collect::<Result<Vec<_>, _>>()?;
+        match intervals.as_slice() {
+            [interval] => Ok(interval.clone()),
+            other => panic!("the result is not one interval: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rem_is_the_remainder_of_the_floored_division() {
+        assert_eq!(value("rem(7, 3)"), value("1"));
+        assert_eq!(value("rem(6, 3)"), value("0"));
+        assert_eq!(value("rem(7.5, 2)"), value("1.5"));
+        assert_eq!(value("rem(1 / 3, 1 / 4)"), value("1 / 12"));
+    }
+
+    #[test]
+    fn rem_is_zero_or_has_the_sign_of_the_divisor() {
+        assert_eq!(value("rem(-1, 3)"), value("2"));
+        assert_eq!(value("rem(-7.5, 2)"), value("0.5"));
+        assert_eq!(value("rem(7, -3)"), value("-2"));
+        assert_eq!(value("rem(-7, -3)"), value("-1"));
+        assert_eq!(value("rem(-6, 3)"), value("0"));
+    }
+
+    #[test]
+    fn rem_by_zero_is_a_division_by_zero() {
+        assert_eq!(value("rem(1, 0)"), Err(EvalError::DivByZero));
+        assert_eq!(value("rem(0, 0)"), Err(EvalError::DivByZero));
+    }
+
+    #[test]
+    fn rem_does_not_accept_a_boolean() {
+        assert_eq!(
+            value("rem(true, 2)"),
+            Err(EvalError::UnexpectedType(vec![Ty::Bool, Ty::Rational]))
+        );
+    }
+
+    #[test]
+    fn rem_prints_as_a_function_call() {
+        ["rem(x, 3)", "2 * rem(x + 1, y)", "rem(rem(x, 4), 2)"]
+            .into_iter()
+            .for_each(|text| {
+                let n = Node::try_from(text).unwrap();
+                assert_eq!(n.to_string(), text);
+            });
+    }
+
+    #[test]
+    fn rem_interval_between_two_multiples_has_the_remainders_of_the_bounds() {
+        let interval = |min: &str, max: &str| (value(min).unwrap(), value(max).unwrap());
+        assert_eq!(rem_interval("rem(x, 3)", "7", "8"), Ok(interval("1", "2")));
+        assert_eq!(
+            rem_interval("rem(x, 3)", "0 - 2", "0 - 1"),
+            Ok(interval("1", "2"))
+        );
+        assert_eq!(
+            rem_interval("rem(x, -3)", "7", "8"),
+            Ok(interval("0 - 2", "0 - 1"))
+        );
+    }
+
+    #[test]
+    fn rem_interval_with_a_multiple_is_from_zero_to_the_divisor() {
+        let interval = |min: &str, max: &str| (value(min).unwrap(), value(max).unwrap());
+        assert_eq!(rem_interval("rem(x, 3)", "2", "4"), Ok(interval("0", "3")));
+        assert_eq!(
+            rem_interval("rem(x, 3)", "0 - 10", "10"),
+            Ok(interval("0", "3"))
+        );
+        assert_eq!(
+            rem_interval("rem(x, -3)", "2", "4"),
+            Ok(interval("0 - 3", "0"))
+        );
+    }
+
+    #[test]
+    fn rem_interval_needs_a_divisor_with_one_value() {
+        assert_eq!(
+            rem_interval("rem(5, x)", "2", "4"),
+            Err(EvalError::UnsupportedInterval)
+        );
+        assert_eq!(
+            rem_interval("rem(x, 0)", "2", "4"),
+            Err(EvalError::DivByZero)
         );
     }
 }

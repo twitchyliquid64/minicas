@@ -695,6 +695,9 @@ pub(crate) fn left_partial<F: Float>(op: BinaryOp, a: F, b: F, value: F) -> Opti
         // The derivative of `min` and `max` is 1 for the selected operand.
         BinaryOp::Min => Some(if a <= b { F::ONE } else { F::ZERO }),
         BinaryOp::Max => Some(if a >= b { F::ONE } else { F::ZERO }),
+        // The remainder is a - b * floor(a / b). The floored quotient is
+        // constant between two multiples of `b`.
+        BinaryOp::Rem => Some(F::ONE),
         // A comparison has a boolean value, so it has no derivative. `±`
         // has more than one value.
         BinaryOp::Cmp(_) | BinaryOp::PlusOrMinus => None,
@@ -720,6 +723,9 @@ pub(crate) fn right_partial<F: Float>(op: BinaryOp, a: F, b: F, value: F) -> Opt
         BinaryOp::Root => (a > F::ZERO).then(|| -value * a.ln() / (b * b)),
         BinaryOp::Min => Some(if a <= b { F::ZERO } else { F::ONE }),
         BinaryOp::Max => Some(if a >= b { F::ZERO } else { F::ONE }),
+        // The remainder is a - b * floor(a / b), so d/db = -floor(a / b).
+        // The floored quotient is (a - value) / b.
+        BinaryOp::Rem => Some((value - a) / b),
         BinaryOp::Cmp(_) | BinaryOp::PlusOrMinus => None,
     }
 }

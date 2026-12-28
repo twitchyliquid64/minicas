@@ -254,6 +254,7 @@ impl<'a> TryFrom<parse::ParseNode<'a>> for Node {
             ParseNode::Pow(l, r) => Ok(Binary::pow(convert(l)?, convert(r)?).into()),
             ParseNode::Min(l, r) => Ok(Binary::min(convert(l)?, convert(r)?).into()),
             ParseNode::Max(l, r) => Ok(Binary::max(convert(l)?, convert(r)?).into()),
+            ParseNode::Rem(l, r) => Ok(Binary::rem(convert(l)?, convert(r)?).into()),
             ParseNode::Binary { op, lhs, rhs } => {
                 let op = match op {
                     "-" => BinaryOp::Sub,

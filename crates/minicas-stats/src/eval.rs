@@ -499,10 +499,26 @@ pub(crate) fn arithmetic<F: Float>(op: BinaryOp, x: F, y: F) -> Result<F, ErrorK
         BinaryOp::Pow if x == F::ZERO && y < F::ZERO => Err(ErrorKind::DivByZero),
         BinaryOp::Pow => Ok(power(x, y)),
         BinaryOp::Root => root(x, y),
+        BinaryOp::Rem if y == F::ZERO => Err(ErrorKind::DivByZero),
+        BinaryOp::Rem => Ok(floored_rem(x, y)),
         BinaryOp::Min => Ok(if x <= y { x } else { y }),
         BinaryOp::Max => Ok(if x >= y { x } else { y }),
         BinaryOp::Cmp(_) => Err(ErrorKind::UnexpectedType),
         BinaryOp::PlusOrMinus => Err(ErrorKind::Multiple),
+    }
+}
+
+/// Returns the remainder of the floored division of `x` by `y`. The
+/// remainder is zero or has the sign of `y`. `y` is not zero.
+#[inline(always)]
+pub(crate) fn floored_rem<F: Float>(x: F, y: F) -> F {
+    // The `%` operator gives the remainder of the truncated division, with
+    // no rounding error. That remainder is zero or has the sign of `x`.
+    let remainder = x % y;
+    if remainder != F::ZERO && (remainder < F::ZERO) != (y < F::ZERO) {
+        remainder + y
+    } else {
+        remainder
     }
 }
 

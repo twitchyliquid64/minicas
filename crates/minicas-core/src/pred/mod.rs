@@ -83,6 +83,7 @@ impl TryFrom<&str> for PredicateOp {
             "*" => Ok(Self::Binary(BinaryOp::Mul)),
             "min" => Ok(Self::Binary(BinaryOp::Min)),
             "max" => Ok(Self::Binary(BinaryOp::Max)),
+            "rem" => Ok(Self::Binary(BinaryOp::Rem)),
             "==" => Ok(Self::Binary(BinaryOp::Cmp(CmpOp::Equals))),
             "<" => Ok(Self::Binary(BinaryOp::Cmp(CmpOp::LessThan(false)))),
             "<=" => Ok(Self::Binary(BinaryOp::Cmp(CmpOp::LessThan(true)))),

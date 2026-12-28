@@ -1,6 +1,6 @@
 //! The float types that evaluate a program.
 use std::fmt::Debug;
-use std::ops::{Add, Div, Mul, Neg, Sub};
+use std::ops::{Add, Div, Mul, Neg, Rem, Sub};
 
 mod sealed {
     /// A trait that only this crate can implement. It prevents an
@@ -38,6 +38,7 @@ pub trait Float:
     + Sub<Output = Self>
     + Mul<Output = Self>
     + Div<Output = Self>
+    + Rem<Output = Self>
     + Neg<Output = Self>
 {
     /// The number 0.

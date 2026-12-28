@@ -228,6 +228,15 @@ pub(crate) fn signs(n: &Node) -> Signs {
                 BinaryOp::Div if r.recip().is_none() => Signs::NONE,
                 BinaryOp::Div => l.mul(r.recip()),
                 BinaryOp::Min => l.min(r),
+                // A remainder of a division by an expression that is always
+                // zero has no value.
+                BinaryOp::Rem if r.recip().is_none() => Signs::NONE,
+                // A remainder is zero or has the sign of the divisor.
+                BinaryOp::Rem => Signs {
+                    negative: r.negative,
+                    zero: true,
+                    positive: r.positive,
+                },
                 BinaryOp::Max => l.max(r),
                 // A power or a root with an exponent that is not a constant
                 // integer has a known sign only if the operand is not
@@ -308,6 +317,19 @@ mod tests {
         assert!(!proves("sin(|x| + 1)", ValueClass::Positive));
         // The operand has no value, so the sine has no value.
         assert!(!proves("|sin(1 / 0)|", ValueClass::NonNegative));
+    }
+
+    #[test]
+    fn remainder_is_zero_or_has_the_sign_of_the_divisor() {
+        assert!(proves("rem(x, 3)", ValueClass::NonNegative));
+        assert!(proves("rem(x, |y| + 1)", ValueClass::NonNegative));
+        assert!(proves("rem(x, 3) + 1", ValueClass::Positive));
+        assert!(!proves("rem(x, 3)", ValueClass::Positive));
+        assert!(!proves("rem(x, -3)", ValueClass::NonNegative));
+        assert!(proves("-rem(x, -3)", ValueClass::NonNegative));
+        assert!(!proves("rem(x, y)", ValueClass::NonNegative));
+        // The divisor is zero, so the remainder has no value.
+        assert!(!proves("rem(x, 0)", ValueClass::NonNegative));
     }
 
     #[test]

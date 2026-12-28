@@ -34,6 +34,7 @@ pub enum ParseNode<'a> {
     Root(Box<ParseNode<'a>>, Box<ParseNode<'a>>),
     Min(Box<ParseNode<'a>>, Box<ParseNode<'a>>),
     Max(Box<ParseNode<'a>>, Box<ParseNode<'a>>),
+    Rem(Box<ParseNode<'a>>, Box<ParseNode<'a>>),
     Binary {
         op: &'a str,
         lhs: Box<ParseNode<'a>>,
@@ -189,6 +190,17 @@ fn parser(i: &str) -> IResult<&str, ParseNode<'_>> {
                     Ok::<ParseNode<'_>, ()>(ParseNode::Max(Box::new(l), Box::new(r)))
                 },
             ),
+            map(
+                preceded(
+                    multispace0,
+                    delimited(
+                        tag("rem("),
+                        separated_pair(parser, (multispace0, tag(",")), parser),
+                        tag(")"),
+                    ),
+                ),
+                |(l, r): (ParseNode, ParseNode)| ParseNode::Rem(Box::new(l), Box::new(r)),
+            ),
             map(preceded(multispace0, digit1), ParseNode::Int),
             map_res(preceded(multispace0, tag("true")), |_| {
                 Ok::<ParseNode<'_>, ()>(ParseNode::Bool(true))
@@ -308,6 +320,20 @@ fn sin_and_cos() {
     );
     // A name with no parenthesis after it is a variable.
     assert_eq!(parser("sin"), Ok(("", ParseNode::Ident("sin".into()))));
+}
+
+#[test]
+fn rem() {
+    assert_eq!(
+        parser("rem(7, x)"),
+        Ok((
+            "",
+            ParseNode::Rem(
+                Box::new(ParseNode::Int("7")),
+                Box::new(ParseNode::Ident("x".into()))
+            )
+        ))
+    );
 }
 
 #[test]

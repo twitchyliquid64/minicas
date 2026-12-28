@@ -34,7 +34,7 @@ implemented" lists the rest.
 - `Loss`: `SquaredError` (half of the square of the residual) or `AbsoluteError`.
 - The residual `r` is the target minus the root.
 - Forward: evaluate each sample with `f64` floats (`Evaluator`, section 6). Reverse: the root has the sensitivity 1, and each operand gets the sensitivity of its node times the local partial derivative.
-- `abs`, `min`, `max` use a subgradient. The derivative of `sin` is `cos`, and the derivative of `cos` is `-sin`. A piecewise function passes the sensitivity to the selected branch only, and an embedding to the selected entry only. A condition and its subexpressions have no sensitivity; a comparison records its margin (`lhs - rhs`).
+- `abs`, `min`, `max` use a subgradient. The derivative of `sin` is `cos`, and the derivative of `cos` is `-sin`. `rem(a, b)` has the derivative 1 for `a` and `-floor(a / b)` for `b`. A piecewise function passes the sensitivity to the selected branch only, and an embedding to the selected entry only. A condition and its subexpressions have no sensitivity; a comparison records its margin (`lhs - rhs`).
 - Each sample gives, per node: the value `v`, the sensitivity `s` (d root / d node), the gradient `g` (d loss / d node) and an estimate of the rounding error.
 
 ### 4. Statistics per node (`NodeStats`)

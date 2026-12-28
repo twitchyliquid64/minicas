@@ -523,6 +523,8 @@ mod tests {
             "|x|",
             "a + max(x, b)",
             "sin(x)",
+            "rem(x, 3)",
+            "rem(3, x)",
             "2 * cos(x + 1)",
         ]
         .into_iter()

@@ -1299,6 +1299,7 @@ fn binary_backward<F: Float>(
         BinaryOp::Root => run_for!(BinaryOp::Root),
         BinaryOp::Min => run_for!(BinaryOp::Min),
         BinaryOp::Max => run_for!(BinaryOp::Max),
+        BinaryOp::Rem => run_for!(BinaryOp::Rem),
         // A comparison and `±` have no derivative.
         BinaryOp::Cmp(_) | BinaryOp::PlusOrMinus => run_for!(op),
     }
@@ -1599,6 +1600,9 @@ fn arithmetic_block<F: Float>(
         }),
         BinaryOp::Max => zip_into(x, y, len, out, |x, y| {
             value(arithmetic(BinaryOp::Max, x, y))
+        }),
+        BinaryOp::Rem => zip_into(x, y, len, out, |x, y| {
+            value(arithmetic(BinaryOp::Rem, x, y))
         }),
         op => zip_into(x, y, len, out, |x, y| value(arithmetic(op, x, y))),
     }
@@ -2080,7 +2084,7 @@ mod tests {
             }
             let operand = |random: &mut Self| random.expr(depth - 1);
             let (a, b, c) = (operand(self), operand(self), operand(self));
-            match self.below(16) {
+            match self.below(17) {
                 0 => format!("({a} + {b})"),
                 1 => format!("({a} - {b})"),
                 2 | 3 => format!("({a} * {b})"),
@@ -2095,6 +2099,7 @@ mod tests {
                 12 => format!("({a} ± {b})"),
                 13 => format!("sin({a})"),
                 14 => format!("cos({a})"),
+                15 => format!("rem({a}, {})", self.pick(&["2", "0.5", "-3", "0", "y"])),
                 _ => {
                     let first = self.condition(depth - 1);
                     let second = self.condition(depth - 1);
@@ -2260,6 +2265,8 @@ mod tests {
         "sin(x) * 2 + cos(3 * y) * 0.5",
         "sin(2 * cos(x) + y) / g",
         "cos(x < y)",
+        "rem(x, 0.5) * 2 + rem(3 * y, x) * 0.5",
+        "rem(x, g) + rem(-x, -0.75)",
         "min(x, 0.5) * 2 + max(y, 2 * x) * 3",
         "sqrt(y) * 2 + root(x, 3) * 5",
         "root(x, 2) * 3",
