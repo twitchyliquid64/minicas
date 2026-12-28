@@ -30,7 +30,7 @@ implemented" lists the rest.
 
 ### 3. Batch and reverse pass (`minicas-stats`)
 
-- `Batch`: one column for each variable, plus an optional target column. A rational variable has a column of finite `f64` values. A variable that selects the entry of an embedding has a column of variants of one enumeration type (`Batch::with_categories`). The batch has no boolean variables.
+- `Batch`: one column for each variable, plus an optional target column. A rational variable has a column of finite `f64` values. A variable that selects the entry of an embedding has a column of variants of one enumeration type (`Batch::with_categories`). The batch has no boolean variables. A clone of a batch shares the values of each column and the targets, so `batch.clone().with_column(name, values)` gives a batch with one more column and copies no other column.
 - `Loss`: `SquaredError` (half of the square of the residual) or `AbsoluteError`.
 - The residual `r` is the target minus the root.
 - Forward: evaluate each sample with `f64` floats (`Evaluator`, section 6). Reverse: the root has the sensitivity 1, and each operand gets the sensitivity of its node times the local partial derivative.

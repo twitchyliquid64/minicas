@@ -1,5 +1,6 @@
 //! A batch of samples for an expression.
 use minicas_core::{EnumTy, NonFiniteFloat, Variant};
+use std::sync::Arc;
 
 /// An error from the construction of a [Batch].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -134,6 +135,12 @@ impl Column {
 /// a variant of an enumeration type for each sample. The batch has no
 /// boolean variables.
 ///
+/// The batch shares the values of each column and the targets with its
+/// clones. A clone does not copy the values, and its cost does not depend
+/// on the number of samples. To get a batch with one more column and no
+/// copy of the other columns, clone the batch and call
+/// [Batch::with_column] or [Batch::with_categories].
+///
 /// ```
 /// # use minicas_stats::Batch;
 /// let batch = Batch::new([("x", vec![1.0, 2.0, 3.0]), ("y", vec![0.5, 0.5, 0.5])])
@@ -165,8 +172,10 @@ impl Column {
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct Batch {
-    columns: Vec<Column>,
-    targets: Option<Vec<f64>>,
+    /// The columns. A clone of the batch shares each column.
+    columns: Vec<Arc<Column>>,
+    /// The targets. A clone of the batch shares them.
+    targets: Option<Arc<Vec<f64>>>,
     sample_count: usize,
 }
 
@@ -185,7 +194,7 @@ impl Batch {
     ) -> Result<Self, BatchError> {
         let columns = columns
             .into_iter()
-            .map(|(name, floats)| Column::new(name.into(), floats))
+            .map(|(name, floats)| Column::new(name.into(), floats).map(Arc::new))
             .collect::<Result<Vec<_>, _>>()?;
         let sample_count = columns.first().map_or(0, |column| column.len());
         if let Some(column) = columns.iter().find(|c| c.len() != sample_count) {
@@ -238,12 +247,57 @@ impl Batch {
     /// assert_eq!(batch.column("a"), None);
     /// ```
     pub fn with_categories<S: Into<String>>(
-        mut self,
+        self,
         name: S,
         ty: EnumTy,
         variants: impl IntoIterator<Item = Variant>,
     ) -> Result<Self, BatchError> {
-        let column = Column::categories(name.into(), ty, variants.into_iter().collect())?;
+        Column::categories(name.into(), ty, variants.into_iter().collect())
+            .and_then(|column| self.with(column))
+    }
+
+    /// Returns the batch with one more column, for a rational variable.
+    /// `floats` has the value of the variable for each sample. If the
+    /// batch has no columns and no targets, the column gives the number of
+    /// samples.
+    ///
+    /// The function does not copy the other columns. A clone of a batch
+    /// shares its columns, so a clone with one more column has the cost of
+    /// the new column only.
+    ///
+    /// # Errors
+    ///
+    /// Returns [BatchError::NonFinite] if a value is NaN or infinite,
+    /// [BatchError::LengthMismatch] if `floats` does not have one value
+    /// for each sample, and [BatchError::DuplicateColumn] if the batch has
+    /// a column with the name.
+    ///
+    /// ```
+    /// # use minicas_stats::Batch;
+    /// let base = Batch::new([("x", vec![1.0, 2.0])])
+    ///     .unwrap()
+    ///     .with_targets(vec![3.0, 5.0])
+    ///     .unwrap();
+    /// // Each batch shares the column `x` and the targets with `base`.
+    /// let first = base.clone().with_column("s", vec![0.0, 1.0]).unwrap();
+    /// let second = base.clone().with_column("s", vec![1.0, 0.0]).unwrap();
+    /// assert_eq!(first.names().collect::<Vec<_>>(), vec!["x", "s"]);
+    /// assert_eq!(first.column("s"), Some(&[0.0, 1.0][..]));
+    /// assert_eq!(second.column("s"), Some(&[1.0, 0.0][..]));
+    /// assert_eq!(second.column("x"), base.column("x"));
+    /// assert_eq!(second.targets(), base.targets());
+    /// ```
+    pub fn with_column<S: Into<String>>(
+        self,
+        name: S,
+        floats: Vec<f64>,
+    ) -> Result<Self, BatchError> {
+        Column::new(name.into(), floats).and_then(|column| self.with(column))
+    }
+
+    /// Returns the batch with one more column. If the batch has no columns
+    /// and no targets, the column gives the number of samples.
+    fn with(mut self, column: Column) -> Result<Self, BatchError> {
         if self.columns.is_empty() && self.targets.is_none() {
             self.sample_count = column.len();
         }
@@ -257,7 +311,7 @@ impl Batch {
         if self.columns.iter().any(|known| known.name == column.name) {
             return Err(BatchError::DuplicateColumn(column.name));
         }
-        self.columns.push(column);
+        self.columns.push(Arc::new(column));
         Ok(self)
     }
 
@@ -284,7 +338,7 @@ impl Batch {
             });
         }
         Ok(Self {
-            targets: Some(targets),
+            targets: Some(Arc::new(targets)),
             ..self
         })
     }
@@ -345,7 +399,7 @@ impl Batch {
     /// Returns the target value for each sample, or `None` if the batch
     /// has no targets.
     pub fn targets(&self) -> Option<&[f64]> {
-        self.targets.as_deref()
+        self.targets.as_deref().map(Vec::as_slice)
     }
 
     /// Returns the batch with the samples at the given rows, in that
@@ -356,9 +410,9 @@ impl Batch {
             columns: self
                 .columns
                 .iter()
-                .map(|column| column.select(rows))
+                .map(|column| Arc::new(column.select(rows)))
                 .collect(),
-            targets: self.targets.as_deref().map(pick),
+            targets: self.targets().map(pick).map(Arc::new),
             sample_count: rows.len(),
         }
     }
@@ -474,6 +528,54 @@ mod tests {
             .unwrap();
         assert_eq!(batch.sample_count(), 2);
         assert_eq!(batch.categories("s").unwrap().collect::<Vec<_>>(), variants);
+    }
+
+    #[test]
+    fn clone_with_a_column_shares_the_other_columns() {
+        let base = Batch::new([("x", vec![1.0, 2.0])])
+            .unwrap()
+            .with_targets(vec![10.0, 20.0])
+            .unwrap();
+        let wider = base.clone().with_column("s", vec![3.0, 4.0]).unwrap();
+        assert!(std::ptr::eq(
+            base.column("x").unwrap(),
+            wider.column("x").unwrap()
+        ));
+        assert!(std::ptr::eq(
+            base.targets().unwrap(),
+            wider.targets().unwrap()
+        ));
+        assert_eq!(base.names().collect::<Vec<_>>(), vec!["x"]);
+    }
+
+    #[test]
+    fn with_column_rejects_an_invalid_column() {
+        let batch = Batch::new([("x", vec![1.0, 2.0])]).unwrap();
+        assert_eq!(
+            batch.clone().with_column("x", vec![1.0, 2.0]),
+            Err(BatchError::DuplicateColumn("x".to_string()))
+        );
+        assert_eq!(
+            batch.clone().with_column("s", vec![1.0]),
+            Err(BatchError::LengthMismatch {
+                name: "s".to_string(),
+                expected: 2,
+                found: 1
+            })
+        );
+        assert!(matches!(
+            batch.with_column("s", vec![1.0, f64::NAN]),
+            Err(BatchError::NonFinite { name, .. }) if name == "s"
+        ));
+    }
+
+    #[test]
+    fn first_column_gives_the_number_of_samples() {
+        let batch = Batch::new(Vec::<(String, Vec<f64>)>::new())
+            .unwrap()
+            .with_column("x", vec![1.0, 2.0, 3.0])
+            .unwrap();
+        assert_eq!(batch.sample_count(), 3);
     }
 
     #[test]
