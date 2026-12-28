@@ -1,0 +1,47 @@
+# Rules for the remainder of the floored division.
+
+# The remainder of zero is zero. The rule does not match the divisor zero,
+# because `rem(0, 0)` has no value.
+[rem-of-zero]
+meta = {is_simplify = true}
+match.op = 'rem'
+match.lhs = {const = '0'}
+match.rhs = {not = {const = '0'}}
+replace.from = [0]
+replace.to = []
+tests = [
+	{from = 'rem(0, a)', to = '0'},
+	{from = 'rem(0, x - 1)', to = '0'},
+]
+no_match = ['rem(a, 0)', 'rem(1, a)', 'rem(0, 0)']
+
+# The remainder of a term divided by itself is zero. The rule does not match
+# the constant zero, because `rem(0, 0)` has no value.
+[rem-with-identical-operands]
+meta = {is_simplify = true}
+match.op = 'rem'
+match.lhs = {not = {const = '0'}}
+match.equal = [{l = [0], r = [1]}]
+tests = [
+	{from = 'rem(a, a)', to = '0'},
+	{from = 'rem(x + 1, x + 1)', to = '0'},
+]
+no_match = ['rem(a, b)', 'rem(a, 2a)', 'rem(0, 0)']
+[rem-with-identical-operands.rewrite]
+base = "0"
+replace = []
+
+# A remainder is less than its divisor, so a second remainder with the same
+# divisor does not change it.
+[rem-of-rem]
+meta = {is_simplify = true}
+match.op = 'rem'
+match.lhs = {op = 'rem'}
+match.equal = [{l = [0, 1], r = [1]}]
+replace.from = [0]
+replace.to = []
+tests = [
+	{from = 'rem(rem(a, b), b)', to = 'rem(a, b)'},
+	{from = 'rem(rem(x + 1, 24), 24)', to = 'rem(x + 1, 24)'},
+]
+no_match = ['rem(a, b)', 'rem(rem(a, b), c)', 'rem(rem(a, 24), 12)']

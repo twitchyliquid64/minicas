@@ -1121,3 +1121,32 @@ mod trig {
         simplifies("sin(x) + cos(x)", "sin(x) + cos(x)");
     }
 }
+
+/// Tests for the remainder of the floored division.
+mod remainder {
+    use super::*;
+
+    #[test]
+    fn remainder_with_a_known_value() {
+        simplifies("rem(0, x)", "0");
+        simplifies("rem(x, x)", "0");
+        simplifies("rem(x + y, y + x)", "0");
+        simplifies("rem(x - x, 3) + 1", "1");
+    }
+
+    #[test]
+    fn second_remainder_with_the_same_divisor_is_removed() {
+        simplifies("rem(rem(x, 24), 24)", "rem(x, 24)");
+        simplifies("rem(rem(rem(x, y), y), y)", "rem(x, y)");
+        simplifies("rem(rem(x, 24), 12)", "rem(rem(x, 24), 12)");
+    }
+
+    /// A remainder is a term or a factor as each other expression.
+    #[test]
+    fn remainder_combines_as_a_like_term() {
+        simplifies("rem(x, 3) + rem(x, 3)", "2 * rem(x, 3)");
+        simplifies("rem(x + 0, 3) - rem(x, 3)", "0");
+        simplifies("|rem(x, 3)|", "rem(x, 3)");
+        simplifies("|rem(x, y)|", "|rem(x, y)|");
+    }
+}

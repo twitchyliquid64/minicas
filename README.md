@@ -45,6 +45,10 @@ assert_eq!(n.finite_eval(&[("x", 42.into()), ("y", 4.into())]), Ok(42.into()));
 
 The values of the variables can be in a slice, an array, a `Vec` or a map.
 
+`rem(a, b)` is the remainder of the floored division of `a` by `b`:
+`a - b * floor(a / b)`. The remainder is exact. It is zero or has the sign
+of `b`, so `rem(-1, 3)` is 2.
+
 `sin(a)` and `cos(a)` are the sine and the cosine of an operand in radians.
 Their values are not exact: a value is the nearest `f64` value, as a
 rational number. A root that is not rational has such a value too.
@@ -395,7 +399,8 @@ assert_eq!(fitted.redundant.len(), 1);
 
 The rules are TOML files in `crates/minicas-crs/rules/`, one file for each
 class of rule: identities, negation, like terms, factoring, powers, roots,
-fractions, absolute values, the sine and the cosine, minimum and maximum,
+fractions, absolute values, remainders, the sine and the cosine, minimum and
+maximum,
 comparisons and piecewise functions. The build script of `minicas-crs` validates each file and embeds
 it in the crate. Each rule has:
 

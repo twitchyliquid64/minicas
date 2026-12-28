@@ -229,7 +229,7 @@
     </div>
   </div>
 
-  <footer>Operators: <code>+ - * / ±</code>, <code>pow(a, b)</code>, <code>root(a, n)</code>, <code>sqrt(a)</code>, <code>abs(a)</code> or <code>|a|</code>, <code>sin(a)</code>, <code>cos(a)</code>, <code>min(a, b)</code>, <code>max(a, b)</code>, the comparisons <code>&lt; &lt;= &gt; &gt;= ==</code>, piecewise functions such as <code>{x if x &gt; 0; otherwise -x}</code>, and embeddings such as <code>a[Yes: 2x, No: 1]</code>, where the variable <code>a</code> selects the entry.</footer>
+  <footer>Operators: <code>+ - * / ±</code>, <code>pow(a, b)</code>, <code>root(a, n)</code>, <code>sqrt(a)</code>, <code>abs(a)</code> or <code>|a|</code>, <code>sin(a)</code>, <code>cos(a)</code>, <code>min(a, b)</code>, <code>max(a, b)</code>, <code>rem(a, b)</code>, the comparisons <code>&lt; &lt;= &gt; &gt;= ==</code>, piecewise functions such as <code>{x if x &gt; 0; otherwise -x}</code>, and embeddings such as <code>a[Yes: 2x, No: 1]</code>, where the variable <code>a</code> selects the entry.</footer>
 </main>
 
 <script type="module">
@@ -397,6 +397,7 @@ examples("s-examples", ["s-input"], [
   ["embedding", "a[Yes: x + x, No: 1 + 2, Maybe: 0] * 2"],
   ["plus or minus", "sqrt(16) ± 1"],
   ["sine and cosine", "sin(-x) + cos(-x) * cos(0)"],
+  ["remainder", "rem(rem(t, 24), 24) + rem(x, x)"],
   ["no value", "x + 1/0"],
 ], runSimplify);
 
@@ -407,6 +408,7 @@ examples("e-examples", ["e-input", "e-values"], [
   ["interval", "x - 2y", "x = 1..2, y = 5..6"],
   ["square", "pow(x, 2)", "x = -1..2"],
   ["sine", "2 * sin(x)", "x = 1..2"],
+  ["remainder", "{1 if rem(t, 24) < 8; otherwise 0}", "t = 30"],
   ["quadratic", "(-b ± sqrt(b*b - 4*a*c)) / (2a)", "a = 1, b = -3, c = 2"],
 ], runEvaluate);
 
