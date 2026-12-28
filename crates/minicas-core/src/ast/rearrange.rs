@@ -123,7 +123,7 @@ impl ReverseOp {
 ///
 /// Returns [RaiseError::Unhandled] if the target occurs in an expression
 /// that the rearrangement does not support, such as an exponent, the index
-/// of a root or an operand of `max`.
+/// of a root, an operand of `max` or the operand of a sine.
 pub fn make_subject(lhs: &mut Node, rhs: &Node, target: &Node) -> Result<(), RaiseError> {
     match raise_for(rhs, target)? {
         None => Err(RaiseError::TargetNotFound),
@@ -517,9 +517,16 @@ mod tests {
 
     #[test]
     fn make_subject_target_in_unsupported_expression() {
-        ["pow(2, x)", "root(2, x)", "|x|", "a + max(x, b)"]
-            .into_iter()
-            .for_each(|rhs| assert_eq!(solve_for_x(rhs), Err(RaiseError::Unhandled), "y = {rhs}"));
+        [
+            "pow(2, x)",
+            "root(2, x)",
+            "|x|",
+            "a + max(x, b)",
+            "sin(x)",
+            "2 * cos(x + 1)",
+        ]
+        .into_iter()
+        .for_each(|rhs| assert_eq!(solve_for_x(rhs), Err(RaiseError::Unhandled), "y = {rhs}"));
     }
 
     #[test]

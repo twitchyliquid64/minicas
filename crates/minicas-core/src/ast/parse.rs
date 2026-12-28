@@ -28,6 +28,8 @@ pub enum ParseNode<'a> {
         operand: Box<ParseNode<'a>>,
     },
     Abs(Box<ParseNode<'a>>),
+    Sin(Box<ParseNode<'a>>),
+    Cos(Box<ParseNode<'a>>),
     Pow(Box<ParseNode<'a>>, Box<ParseNode<'a>>),
     Root(Box<ParseNode<'a>>, Box<ParseNode<'a>>),
     Min(Box<ParseNode<'a>>, Box<ParseNode<'a>>),
@@ -117,6 +119,14 @@ fn parser(i: &str) -> IResult<&str, ParseNode<'_>> {
             map_res(
                 preceded(multispace0, delimited(tag("abs("), parser, tag(")"))),
                 |n| Ok::<ParseNode<'_>, ()>(ParseNode::Abs(Box::new(n))),
+            ),
+            map(
+                preceded(multispace0, delimited(tag("sin("), parser, tag(")"))),
+                |n| ParseNode::Sin(Box::new(n)),
+            ),
+            map(
+                preceded(multispace0, delimited(tag("cos("), parser, tag(")"))),
+                |n| ParseNode::Cos(Box::new(n)),
             ),
             map_res(
                 preceded(multispace0, delimited(tag("sqrt("), parser, tag(")"))),
@@ -284,6 +294,20 @@ fn abs() {
         parser("abs(2)"),
         Ok(("", ParseNode::Abs(Box::new(ParseNode::Int("2")))))
     );
+}
+
+#[test]
+fn sin_and_cos() {
+    assert_eq!(
+        parser("sin(3)"),
+        Ok(("", ParseNode::Sin(Box::new(ParseNode::Int("3")))))
+    );
+    assert_eq!(
+        parser("cos(x)"),
+        Ok(("", ParseNode::Cos(Box::new(ParseNode::Ident("x".into())))))
+    );
+    // A name with no parenthesis after it is a variable.
+    assert_eq!(parser("sin"), Ok(("", ParseNode::Ident("sin".into()))));
 }
 
 #[test]

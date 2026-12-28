@@ -647,7 +647,8 @@ pub(crate) fn selected_operand<F: Float>(
 }
 
 /// Returns the derivative of a unary operation with the operand `a`. `abs`
-/// has the subgradient 0 at zero.
+/// has the subgradient 0 at zero. The derivative of the sine is the cosine,
+/// and the derivative of the cosine is the negation of the sine.
 #[inline]
 pub(crate) fn unary_partial<F: Float>(op: UnaryOp, a: F) -> F {
     match op {
@@ -655,6 +656,8 @@ pub(crate) fn unary_partial<F: Float>(op: UnaryOp, a: F) -> F {
         UnaryOp::Abs if a > F::ZERO => F::ONE,
         UnaryOp::Abs if a < F::ZERO => -F::ONE,
         UnaryOp::Abs => F::ZERO,
+        UnaryOp::Sin => a.cos(),
+        UnaryOp::Cos => -a.sin(),
     }
 }
 

@@ -68,6 +68,10 @@ pub trait Float:
     fn cbrt(self) -> Self;
     /// Returns the natural logarithm.
     fn ln(self) -> Self;
+    /// Returns the sine of the value in radians.
+    fn sin(self) -> Self;
+    /// Returns the cosine of the value in radians.
+    fn cos(self) -> Self;
 }
 
 /// Implements [Float] for a primitive float type. The methods call the
@@ -109,6 +113,12 @@ macro_rules! impl_float {
             }
             fn ln(self) -> Self {
                 <$ty>::ln(self)
+            }
+            fn sin(self) -> Self {
+                <$ty>::sin(self)
+            }
+            fn cos(self) -> Self {
+                <$ty>::cos(self)
             }
         }
     };

@@ -434,7 +434,9 @@ pub(crate) fn unary<F: Float>(op: UnaryOp, a: NodeValue<F>) -> NodeValue<F> {
         (UnaryOp::Negate, NodeValue::Real(x)) => NodeValue::Real(-x),
         (UnaryOp::Negate, NodeValue::Bool(b)) => NodeValue::Bool(!b),
         (UnaryOp::Abs, NodeValue::Real(x)) => NodeValue::Real(x.abs()),
-        (UnaryOp::Abs, NodeValue::Bool(_))
+        (UnaryOp::Sin, NodeValue::Real(x)) => NodeValue::Real(x.sin()),
+        (UnaryOp::Cos, NodeValue::Real(x)) => NodeValue::Real(x.cos()),
+        (UnaryOp::Abs | UnaryOp::Sin | UnaryOp::Cos, NodeValue::Bool(_))
         | (_, NodeValue::Variant(_))
         | (_, NodeValue::NotReached) => origin(ErrorKind::UnexpectedType),
     }

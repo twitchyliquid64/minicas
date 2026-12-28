@@ -71,6 +71,8 @@ impl TryFrom<&str> for PredicateOp {
 
             "neg" => Ok(Self::Unary(UnaryOp::Negate)),
             "abs" => Ok(Self::Unary(UnaryOp::Abs)),
+            "sin" => Ok(Self::Unary(UnaryOp::Sin)),
+            "cos" => Ok(Self::Unary(UnaryOp::Cos)),
 
             "pow" => Ok(Self::Binary(BinaryOp::Pow)),
             "root" => Ok(Self::Binary(BinaryOp::Root)),

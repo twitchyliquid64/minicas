@@ -244,6 +244,8 @@ impl<'a> TryFrom<parse::ParseNode<'a>> for Node {
                 Ok(Binary::mul(Node::constant(integer(coefficient)?), Node::var(i)).into())
             }
             ParseNode::Abs(operand) => Ok(Unary::abs(convert(operand)?).into()),
+            ParseNode::Sin(operand) => Ok(Unary::sin(convert(operand)?).into()),
+            ParseNode::Cos(operand) => Ok(Unary::cos(convert(operand)?).into()),
             ParseNode::Unary { op: "-", operand } => Ok(-convert(operand)?),
             ParseNode::Unary { op, .. } => Err(ParseError::UnknownOperator(op.to_string())),
             ParseNode::Root(operand, index) => {

@@ -1107,6 +1107,8 @@ impl<'a, F: Float> BlockEvaluator<'a, F> {
                         let partial = |x: &F| match op {
                             UnaryOp::Negate => unary_partial(UnaryOp::Negate, *x),
                             UnaryOp::Abs => unary_partial(UnaryOp::Abs, *x),
+                            UnaryOp::Sin => unary_partial(UnaryOp::Sin, *x),
+                            UnaryOp::Cos => unary_partial(UnaryOp::Cos, *x),
                         };
                         write(
                             sensitivities,
@@ -1479,6 +1481,16 @@ fn unary_block<F: Float>(op: UnaryOp, a: View<'_, F>, len: usize, out: &mut Buff
         (UnaryOp::Abs, View::Reals(x)) => {
             out.reals.clear();
             out.reals.extend(x.iter().map(|x| x.abs()));
+            Kind::Reals
+        }
+        (UnaryOp::Sin, View::Reals(x)) => {
+            out.reals.clear();
+            out.reals.extend(x.iter().map(|x| x.sin()));
+            Kind::Reals
+        }
+        (UnaryOp::Cos, View::Reals(x)) => {
+            out.reals.clear();
+            out.reals.extend(x.iter().map(|x| x.cos()));
             Kind::Reals
         }
         (UnaryOp::Negate, View::Bools(b)) => {
@@ -2068,7 +2080,7 @@ mod tests {
             }
             let operand = |random: &mut Self| random.expr(depth - 1);
             let (a, b, c) = (operand(self), operand(self), operand(self));
-            match self.below(14) {
+            match self.below(16) {
                 0 => format!("({a} + {b})"),
                 1 => format!("({a} - {b})"),
                 2 | 3 => format!("({a} * {b})"),
@@ -2081,6 +2093,8 @@ mod tests {
                 10 => format!("max({a}, {b})"),
                 11 => format!("s[A: {a}, B: {b}, C: {c}]"),
                 12 => format!("({a} ± {b})"),
+                13 => format!("sin({a})"),
+                14 => format!("cos({a})"),
                 _ => {
                     let first = self.condition(depth - 1);
                     let second = self.condition(depth - 1);
@@ -2243,6 +2257,9 @@ mod tests {
         "x * (2 * (3 * 5)) + (1 + 2) * y",
         "x * -3 + -(2 * y)",
         "|x| * 2 + |y - 2| * 3",
+        "sin(x) * 2 + cos(3 * y) * 0.5",
+        "sin(2 * cos(x) + y) / g",
+        "cos(x < y)",
         "min(x, 0.5) * 2 + max(y, 2 * x) * 3",
         "sqrt(y) * 2 + root(x, 3) * 5",
         "root(x, 2) * 3",

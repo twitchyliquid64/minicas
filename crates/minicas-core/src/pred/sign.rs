@@ -207,6 +207,10 @@ pub(crate) fn signs(n: &Node) -> Signs {
         Node::Unary(u) => match u.op {
             UnaryOp::Negate => signs(u.operand()).negate(),
             UnaryOp::Abs => signs(u.operand()).abs(),
+            // A sine or a cosine of an operand with no value has no value.
+            // Otherwise the analysis has no information about its sign.
+            UnaryOp::Sin | UnaryOp::Cos if signs(u.operand()).is_none() => Signs::NONE,
+            UnaryOp::Sin | UnaryOp::Cos => Signs::ANY,
         },
         Node::Binary(b) => {
             let (l, r) = (signs(b.lhs()), signs(b.rhs()));
@@ -295,6 +299,15 @@ mod tests {
         assert!(proves("(|x| + 1) / (|y| + 2)", ValueClass::Positive));
         assert!(!proves("|x| - |y|", ValueClass::NonNegative));
         assert!(!proves("|x| * y", ValueClass::NonNegative));
+    }
+
+    #[test]
+    fn sine_and_cosine_have_each_sign() {
+        assert!(!proves("sin(x)", ValueClass::NonNegative));
+        assert!(!proves("cos(x)", ValueClass::NonZero));
+        assert!(!proves("sin(|x| + 1)", ValueClass::Positive));
+        // The operand has no value, so the sine has no value.
+        assert!(!proves("|sin(1 / 0)|", ValueClass::NonNegative));
     }
 
     #[test]
