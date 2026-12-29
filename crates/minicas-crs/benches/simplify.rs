@@ -18,7 +18,7 @@ use std::hint::black_box;
 
 /// The expressions, each with a name. The names say which step of a pass
 /// has the most work.
-const CASES: [(&str, &str); 5] = [
+const CASES: [(&str, &str); 7] = [
     // No rule matches, and the passes do not change the expression.
     (
         "fixed_point",
@@ -50,6 +50,23 @@ const CASES: [(&str, &str); 5] = [
         "piecewise",
         "{0.8 * x0 + x1 * x2 if x3 < 1.5; pow(x1, 2) - 0.3 * x4 if x3 < 4.25; otherwise x2 / (x0 + 2.1)} \
          * (x4 + 0.6) + {x1 if x0 >= x2; otherwise x1} - 1.7 * min(x3, x4 * x0)",
+    ),
+    // The expression has embeddings with different selectors. No
+    // embedding changes.
+    (
+        "embeddings_fixed_point",
+        "0.37 * e1[H: x0, C: 1.5, O: x1, N: 2.5] * x2 + e2[A: x3 + 1, B: x4] \
+         - 1.2 * e1[H: 2, C: x2, O: 3.5, N: x0] / e2[A: x1, B: x3 + 0.5] \
+         + pow(e1[H: x4, C: 1, O: 2, N: x3], 2) + min(e2[A: 1, B: 2], x0)",
+    ),
+    // The embeddings combine with the constants and with each other, and
+    // the common subexpressions of their entries move out.
+    (
+        "embeddings",
+        "698.1 * x0 - 224700 + 0.9998 * e1[H: 224700, C: 224600, O: 224600, N: 224700] \
+         + x1 * e1[H: x2 + 1, C: x2 + 3, O: x2, N: x2 + 2] \
+         + e1[H: 2 * x3, C: 3 * x3, O: x3, N: 4 * x3] * e1[H: x4, C: 1, O: 2, N: x4] \
+         + pow(e1[H: x0, C: 2, O: 3, N: 4], e1[H: 2, C: 2, O: 3, N: 2]) - e2[A: 1, B: 2]",
     ),
 ];
 

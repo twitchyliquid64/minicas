@@ -1,7 +1,8 @@
 //! Benchmarks of the float evaluation of a batch: the collection of a
 //! [BatchTrace] and of an [ExprStats], the search for a dependence, the
-//! fit of the constants, the search for thresholds and the backward pass
-//! of a [BlockEvaluator](minicas_stats::BlockEvaluator).
+//! fit of the constants, the search for thresholds, the proposals of
+//! [prune] and the backward pass of a
+//! [BlockEvaluator](minicas_stats::BlockEvaluator).
 //!
 //! Run all benchmarks with `cargo bench -p minicas-stats`. Give a filter to
 //! run a part of them, for example `cargo bench -p minicas-stats -- trace`.
@@ -20,8 +21,8 @@ use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_m
 use minicas_core::EnumTy;
 use minicas_core::ast::Node;
 use minicas_stats::{
-    Batch, BatchTrace, DependenceOptions, ExprStats, FitOptions, Loss, Pass, Program, dependences,
-    fit_constants, fittable_constants, tune_thresholds,
+    Batch, BatchTrace, ConstantForm, DependenceOptions, ExprStats, FitOptions, Loss, Pass, Program,
+    PruneOptions, dependences, fit_constants, fittable_constants, prune, tune_thresholds,
 };
 use std::hint::black_box;
 
@@ -184,6 +185,28 @@ fn stats(c: &mut Criterion) {
     group.finish();
 }
 
+/// Measures [prune] with the statistics of each case. The statistics are
+/// collected before the measurement.
+fn pruning(c: &mut Criterion) {
+    let mut group = c.benchmark_group("prune");
+    let options = PruneOptions {
+        constants: ConstantForm::SimplestFraction {
+            max_denominator: 1000,
+        },
+    };
+    for case in cases() {
+        let stats = ExprStats::collect(&case.expr, &case.batch, Loss::SquaredError);
+        group.bench_function(case.name, |b| {
+            b.iter(|| {
+                prune(black_box(&case.expr), &stats, &options)
+                    .expect("the statistics come from the expression")
+                    .len()
+            });
+        });
+    }
+    group.finish();
+}
+
 /// Measures [dependences] with the default options: one backward
 /// evaluation of 1024 samples, and the sums for each pair of a
 /// subexpression and a column of the batch.
@@ -310,5 +333,7 @@ fn backward(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, trace, stats, dependence, fit, thresholds, backward);
+criterion_group!(
+    benches, trace, stats, pruning, dependence, fit, thresholds, backward
+);
 criterion_main!(benches);
