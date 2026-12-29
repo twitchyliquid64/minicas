@@ -18,7 +18,7 @@ use std::hint::black_box;
 
 /// The expressions, each with a name. The names say which step of a pass
 /// has the most work.
-const CASES: [(&str, &str); 7] = [
+const CASES: [(&str, &str); 8] = [
     // No rule matches, and the passes do not change the expression.
     (
         "fixed_point",
@@ -58,6 +58,14 @@ const CASES: [(&str, &str); 7] = [
         "0.37 * e1[H: x0, C: 1.5, O: x1, N: 2.5] * x2 + e2[A: x3 + 1, B: x4] \
          - 1.2 * e1[H: 2, C: x2, O: 3.5, N: x0] / e2[A: x1, B: x3 + 0.5] \
          + pow(e1[H: x4, C: 1, O: 2, N: x3], 2) + min(e2[A: 1, B: 2], x0)",
+    ),
+    // The embeddings have constant entries, as after a fit. No embedding
+    // changes.
+    (
+        "embedding_tables",
+        "0.37 * x0 + e1[H: 1.5, C: 2.5, O: 3, N: 4] + x1 * e2[A: 1, B: 2] \
+         + x2 * e1[H: 0.1, C: 0.2, O: 0.3, N: 0.4] + pow(x3, 2) * e3[P: 7, Q: 8, R: 9] \
+         - x4 / e2[A: 3, B: 5]",
     ),
     // The embeddings combine with the constants and with each other, and
     // the common subexpressions of their entries move out.
