@@ -18,7 +18,7 @@ use std::hint::black_box;
 
 /// The expressions, each with a name. The names say which step of a pass
 /// has the most work.
-const CASES: [(&str, &str); 8] = [
+const CASES: [(&str, &str); 9] = [
     // No rule matches, and the passes do not change the expression.
     (
         "fixed_point",
@@ -75,6 +75,17 @@ const CASES: [(&str, &str); 8] = [
          + x1 * e1[H: x2 + 1, C: x2 + 3, O: x2, N: x2 + 2] \
          + e1[H: 2 * x3, C: 3 * x3, O: x3, N: 4 * x3] * e1[H: x4, C: 1, O: 2, N: x4] \
          + pow(e1[H: x0, C: 2, O: 3, N: 4], e1[H: 2, C: 2, O: 3, N: 2]) - e2[A: 1, B: 2]",
+    ),
+    // The terms with a constant embedding as a coefficient combine. An
+    // embedding in an entry of an embedding with the same selector becomes
+    // its selected entry. An operation on a constant embedding and a
+    // constant becomes one embedding.
+    (
+        "embedding_operations",
+        "e1[H: 1.5, C: 2.5, O: 3, N: 4] * x0 + 2.2 * x0 + x0 * e1[H: 0.1, C: 0.2, O: 0.3, N: 0.4] \
+         + e1[H: x1, C: e1[H: 1, C: x2, O: 3, N: 4], O: x3 * e1[H: 1, C: 2, O: x4, N: 4], N: 2] \
+         + pow(e2[A: 3, B: 5], 2) * x1 + max(e2[A: 1, B: 2], 1.5) \
+         + |e3[P: -7, Q: 8, R: -9]| * x2 + e2[A: x3 * x4, B: -(x3 * x4)]",
     ),
 ];
 

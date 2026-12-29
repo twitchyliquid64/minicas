@@ -151,6 +151,68 @@ mod expansion {
     }
 
     #[test]
+    fn embedding_in_an_entry_with_the_same_selector_is_its_entry() {
+        simplifies("s[Yes: s[Yes: x, No: y], No: z]", "s[Yes: x, No: z]");
+        simplifies(
+            "s[Yes: x * s[Yes: 2, No: 3], No: s[Yes: 7, No: y + y]]",
+            "s[Yes: 2x, No: 2y]",
+        );
+    }
+
+    #[test]
+    fn terms_with_a_constant_embedding_as_coefficient_combine() {
+        simplifies(
+            "s[Yes: 1, No: 2] * x + y + s[Yes: 3, No: 4] * x",
+            "s[Yes: 4, No: 6] * x + y",
+        );
+        simplifies("s[Yes: 1, No: 2] * x + 3x", "s[Yes: 4, No: 5] * x");
+        simplifies("s[Yes: 1, No: 2] * x + s[Yes: 2, No: 1] * x", "3x");
+        simplifies(
+            "s[Yes: 1, No: 2] * x + t[Yes: 3, No: 4] * x",
+            "s[Yes: 1, No: 2] * x + t[Yes: 3, No: 4] * x",
+        );
+    }
+
+    #[test]
+    fn operation_on_a_constant_embedding_and_a_constant_is_one_embedding() {
+        simplifies("pow(s[Yes: 2, No: 3], 2) * x", "s[Yes: 4, No: 9] * x");
+        simplifies("|s[Yes: 1, No: 3] - 2| + x", "x + 1");
+        simplifies("max(s[Yes: 1, No: 3], 2) + 1", "s[Yes: 3, No: 4]");
+        simplifies("{x if s[Yes: 1, No: 3] > 0; otherwise y}", "x");
+        simplifies("s[Yes: 1, No: 3] > 2", "s[Yes: 1, No: 3] > 2");
+        simplifies("root(s[Yes: 4, No: 2], 2)", "root(s[Yes: 4, No: 2], 2)");
+    }
+
+    #[test]
+    fn common_factor_moves_out_of_a_negated_entry() {
+        simplifies(
+            "s[Yes: t * u, No: -(t * u)] + s[Yes: 0, No: 2] * u * t",
+            "t * u",
+        );
+    }
+
+    #[test]
+    fn simplify_reaches_a_fixed_point_with_constant_embeddings() {
+        for source in [
+            "s[Yes: 1, No: 2] * x + 3x - s[Yes: t, No: -t] * x",
+            "pow(s[Yes: 2, No: 3], 2) * x + s[Yes: x, No: s[Yes: 1, No: -x]]",
+            "s[Yes: 1, No: 2] * (x + 1) + 2 * (x + 1) - s[Yes: 3, No: 4] * x",
+            "|s[Yes: -1, No: 3]| * x * y + y * min(s[Yes: 1, No: 3], 2) * x",
+        ] {
+            let mut once = Node::try_from(source).unwrap();
+            crate::simplify(&mut once).unwrap();
+            let mut twice = once.clone();
+            crate::simplify(&mut twice).unwrap();
+            assert_eq!(
+                once, twice,
+                "`{source}` simplifies to `{once}`, then to `{twice}`"
+            );
+            let mut all = Node::try_from(source).unwrap();
+            crate::simplify_with(&mut all, crate::RuleSet::All).unwrap();
+        }
+    }
+
+    #[test]
     fn operand_with_plus_or_minus_is_not_copied() {
         // Each copy of `a ± b` chooses its sign independently, so a result
         // with two copies has more values.
