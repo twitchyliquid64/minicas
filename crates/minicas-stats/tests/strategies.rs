@@ -315,6 +315,94 @@ fn prune_replaces_a_subexpression_with_values_that_differ_by_rounding() {
     );
 }
 
+/// Returns the subexpression `(x + 0.1) - x`. Its value is 0.1 for each
+/// sample, but each sample rounds differently.
+const ROUNDED_TENTH: &str = "x * ((x + 0.1) - x)";
+
+#[test]
+fn values_that_differ_by_rounding_are_one_value() {
+    let n = parse(ROUNDED_TENTH);
+    let stats = collect(&n, &xs(&XS));
+    let tenth = stats.index().id_at([1]).unwrap();
+    let node = stats.node(tenth).unwrap();
+    assert_eq!(node.distinct(), minicas_stats::Distinct::Many);
+    assert_ne!(node.values().min(), node.values().max());
+
+    let proposals = prune(&n, &stats, &PruneOptions::default()).unwrap();
+    assert_eq!(proposals.len(), 1);
+    assert_eq!(proposals[0].kind, ProposalKind::ConstantValue);
+    assert_eq!(
+        proposals[0].path,
+        stats.index().path(tenth).unwrap().clone()
+    );
+}
+
+#[test]
+fn constant_for_values_that_differ_by_rounding_is_their_mean() {
+    let n = parse(ROUNDED_TENTH);
+    let stats = collect(&n, &xs(&XS));
+    let mean = stats
+        .node(stats.index().id_at([1]).unwrap())
+        .unwrap()
+        .values()
+        .mean()
+        .unwrap();
+    let expected = Node::var("x") * Node::constant(minicas_core::TyValue::try_from(mean).unwrap());
+    assert_eq!(pruned(&n, &xs(&XS)), expected);
+}
+
+#[test]
+fn constant_for_values_that_differ_by_rounding_can_be_a_fraction() {
+    let n = parse(ROUNDED_TENTH);
+    let options = PruneOptions {
+        constants: ConstantForm::SimplestFraction {
+            max_denominator: 1000,
+        },
+    };
+    let proposals = prune(&n, &collect(&n, &xs(&XS)), &options).unwrap();
+    let expected = Node::var("x") * Node::constant(num_rational(1, 10));
+    assert_eq!(proposals[0].apply(&n), Some(expected));
+}
+
+#[test]
+fn prune_keeps_the_value_of_each_sample_within_rounding() {
+    let n =
+        parse("x * ((x + 0.1) - x) + y * pow(1.62 * sqrt(pow(ux, 2) + pow(uy, 2) - 0.0017), -12)");
+    let batch = unit_vectors();
+    let batch = Batch::new([
+        ("x", batch.column("y").unwrap().to_vec()),
+        ("y", batch.column("y").unwrap().to_vec()),
+        ("ux", batch.column("ux").unwrap().to_vec()),
+        ("uy", batch.column("uy").unwrap().to_vec()),
+    ])
+    .unwrap();
+    let pruned = prune(&n, &collect(&n, &batch), &PruneOptions::default())
+        .unwrap()
+        .iter()
+        .try_fold(n.clone(), |n, proposal| proposal.apply(&n))
+        .unwrap();
+    assert!(pruned.iter().count() < n.iter().count());
+    let (before, after) = (collect(&n, &batch), collect(&pruned, &batch));
+    let root = |stats: &ExprStats| *stats.node(stats.index().root()).unwrap().values();
+    let (before, after) = (root(&before), root(&after));
+    let close = |a: f64, b: f64| (a - b).abs() <= 1e-13 * a.abs().max(b.abs());
+    assert!(close(before.mean().unwrap(), after.mean().unwrap()));
+    assert!(close(before.min().unwrap(), after.min().unwrap()));
+    assert!(close(before.max().unwrap(), after.max().unwrap()));
+}
+
+#[test]
+fn prune_keeps_a_subexpression_with_a_spread_above_the_rounding_error() {
+    // The values differ by about 1e-13 of their magnitude. The rounding
+    // error is much smaller.
+    let n = parse("x * (1 + x * 0.0000000000001)");
+    assert!(
+        prune(&n, &collect(&n, &xs(&XS)), &PruneOptions::default())
+            .unwrap()
+            .is_empty()
+    );
+}
+
 #[test]
 fn prune_keeps_a_subexpression_with_a_small_spread() {
     // The values differ by about 1e-9, which is much more than the
