@@ -275,6 +275,58 @@ fn prune_keeps_the_float_with_no_fraction_below_the_denominator_limit() {
     assert_eq!(proposals[0].apply(&n), Some(expected));
 }
 
+/// Returns a batch of unit vectors `(ux, uy)` in the plane, and the
+/// variable `y`.
+fn unit_vectors() -> Batch {
+    let angles: Vec<f64> = (0..200).map(|i| f64::from(i) * 0.0317).collect();
+    Batch::new([
+        ("ux", angles.iter().map(|a| a.cos()).collect()),
+        ("uy", angles.iter().map(|a| a.sin()).collect()),
+        ("y", angles.clone()),
+    ])
+    .unwrap()
+}
+
+#[test]
+fn prune_replaces_a_subexpression_with_values_that_differ_by_rounding() {
+    let n = parse("y * pow(1.62 * sqrt(pow(ux, 2) + pow(uy, 2) - 0.0017), -12)");
+    let batch = unit_vectors();
+    let stats = collect(&n, &batch);
+    // The sum is near 1 for each sample, but not exactly 1.
+    let sum = stats.index().id_at([1, 0, 1, 0, 0]).unwrap();
+    assert_eq!(
+        stats.node(sum).unwrap().distinct(),
+        minicas_stats::Distinct::Many
+    );
+
+    // The whole factor becomes one constant.
+    let proposals = prune(&n, &stats, &PruneOptions::default()).unwrap();
+    assert_eq!(proposals.len(), 1);
+    assert_eq!(proposals[0].kind, ProposalKind::ConstantValue);
+    let factor = proposals[0]
+        .apply(&n)
+        .and_then(|pruned| pruned.as_binary().map(|b| b.rhs().clone()))
+        .and_then(|rhs| rhs.as_const().and_then(|c| c.value().to_f64()))
+        .unwrap();
+    let exact = (1.62f64 * (1.0f64 - 0.0017).sqrt()).powi(-12);
+    assert!(
+        (factor - exact).abs() <= 1e-15 * exact,
+        "{factor} is not {exact}"
+    );
+}
+
+#[test]
+fn prune_keeps_a_subexpression_with_a_small_spread() {
+    // The values differ by about 1e-9, which is much more than the
+    // rounding error.
+    let n = parse("x * (1 + x * 0.000000001)");
+    assert!(
+        prune(&n, &collect(&n, &xs(&XS)), &PruneOptions::default())
+            .unwrap()
+            .is_empty()
+    );
+}
+
 /// Returns the exact value of the fraction.
 fn num_rational(numerator: i32, denominator: i32) -> minicas_core::TyValue {
     let ctx: [(&str, minicas_core::TyValue); 0] = [];

@@ -31,8 +31,9 @@ pub enum ProposalKind {
         /// prediction is to first order.
         predicted_gain: f64,
     },
-    /// The subexpression had the same value for each sample. The proposal
-    /// keeps the value of the expression for each sample.
+    /// The subexpression had the same value for each sample, within the
+    /// rounding error of its evaluation. The proposal keeps the value of
+    /// the expression for each sample, within that rounding error.
     ConstantValue,
     /// No sample selected some branches of the piecewise function. The
     /// proposal keeps the value of the expression for each sample.
@@ -382,6 +383,42 @@ pub(crate) fn simplest_fraction(x: f64, tolerance: f64, max_denominator: u32) ->
     })
 }
 
+/// The largest spread of the values of a subexpression, relative to their
+/// magnitude, that [prune] accepts as one value. The rounding error of the
+/// subexpression gives a larger limit, up to [MAX_RELATIVE_SPREAD].
+const MIN_RELATIVE_SPREAD: f64 = 16.0 * f64::EPSILON;
+
+/// The upper limit of the spread of the values of a subexpression,
+/// relative to their magnitude, that [prune] accepts as one value.
+const MAX_RELATIVE_SPREAD: f64 = 1e-12;
+
+/// Returns the value of a subexpression that had one value for each
+/// sample, within the rounding error of its evaluation.
+///
+/// The values of the samples have a spread if the inputs or the operations
+/// round differently for each sample. For example, `pow(x, 2) + pow(y, 2)`
+/// gives a value near 1 for each unit vector `(x, y)`. The values are one
+/// value if their spread, relative to their largest magnitude, is at most
+/// twice the estimate of [NodeStats::rounding_error], with a lower limit of
+/// [MIN_RELATIVE_SPREAD] and an upper limit of [MAX_RELATIVE_SPREAD]. The
+/// lower limit covers the rounding error of the inputs, which the estimate
+/// does not include. The value is the mean.
+fn single_value(node: &NodeStats) -> Option<f64> {
+    match node.distinct() {
+        Distinct::One(value) => Some(value),
+        Distinct::None => None,
+        Distinct::Many => {
+            let values = node.values();
+            let (min, max) = (values.min()?, values.max()?);
+            let limit = (2.0 * node.rounding_error().max().unwrap_or(0.0))
+                .clamp(MIN_RELATIVE_SPREAD, MAX_RELATIVE_SPREAD);
+            (max - min <= limit * min.abs().max(max.abs()))
+                .then(|| values.mean())
+                .flatten()
+        }
+    }
+}
+
 /// Returns the constant for a subexpression that had the value `x` for
 /// each sample. `node` holds the statistics of the subexpression.
 fn constant_value(x: f64, node: &NodeStats, form: ConstantForm) -> Option<Node> {
@@ -412,12 +449,12 @@ fn prune_node(
         return None;
     }
     let subexpression = stats.index().node(expr, id)?;
-    let (replacement, kind) = match (subexpression, node.distinct()) {
+    let (replacement, kind) = match (subexpression, single_value(node)) {
         (Node::Const(_) | Node::Var(_), _) => return None,
         // An embedding keeps one entry for each variant, also for a
         // variant that no sample selects. Its entries can get proposals.
         (Node::Embed(_), _) => return None,
-        (_, Distinct::One(value)) => (
+        (_, Some(value)) => (
             constant_value(value, node, options.constants)?,
             ProposalKind::ConstantValue,
         ),
@@ -459,8 +496,10 @@ fn prune_node(
 /// redundant:
 ///
 /// - a subexpression that had the same real value for each sample becomes
-///   a constant. [PruneOptions::constants] selects the value of the
-///   constant: the exact value of that float, or a fraction near it,
+///   a constant. The values can differ by the rounding error of the
+///   evaluation, and then the constant is their mean.
+///   [PruneOptions::constants] selects the value of the constant: the
+///   exact value of that float, or a fraction near it,
 /// - a `min` or `max` that selected the same operand for each sample
 ///   becomes that operand,
 /// - a piecewise function loses the branches that no sample selected. If
@@ -473,7 +512,7 @@ fn prune_node(
 /// that an entry is redundant.
 ///
 /// Each proposal keeps the value of the expression for each sample of the
-/// batch. It can change the value for other inputs, so the batch must
+/// batch, within the rounding error of the evaluation. It can change the value for other inputs, so the batch must
 /// cover the inputs that the expression is used for. A node with an error
 /// for a sample gets no proposal. A subexpression of a node with a
 /// proposal gets no proposal.
