@@ -13,8 +13,9 @@
 //!
 //! Two embeddings with the same selector select the entries at the same
 //! position, so an operation on the two embeddings is one embedding of
-//! the operation on each pair of entries. A term or a factor that each
-//! entry of an embedding has moves out of the embedding. The constants
+//! the operation on each pair of entries. A factor that each entry of an
+//! embedding has moves out of the embedding. A term that each entry has
+//! moves out of an embedding that is a term of a sum. The constants
 //! move into the embeddings and the other subexpressions move out, so the
 //! two changes do not undo each other.
 
@@ -169,7 +170,8 @@ pub fn product_factors(n: &Node) -> Vec<(Side, &Node)> {
 /// A comparison of two embeddings does not change, because the result
 /// would be an embedding with boolean entries. A term that is not a
 /// constant moves out of an embedding if each entry has it: `a[Yes: t + 1,
-/// No: t + 3]` is `t + a[Yes: 1, No: 3]`. A factor that is not a constant
+/// No: t + 3]` is `t + a[Yes: 1, No: 3]`, but only if the embedding is a
+/// term of a sum or the whole expression. A factor that is not a constant
 /// moves out of an embedding if each entry has it: `a[Yes: 2t, No: 3t]` is
 /// `a[Yes: 2, No: 3] * t`. A term or a factor that contains `±` does not
 /// move.
@@ -238,7 +240,7 @@ pub enum Coefficients {
 /// ```
 pub fn collect_like_terms_with(n: &mut Node, coefficients: Coefficients) -> bool {
     n.get_mut(std::iter::empty())
-        .map(|n| collect_recursive(n, None, coefficients))
+        .map(|n| collect_recursive(n, Parent::Root, coefficients))
         .expect("an empty path refers to the node itself")
 }
 
@@ -264,14 +266,24 @@ pub(super) fn kind(n: &Node) -> Option<Kind> {
     }
 }
 
-/// Combines the like terms and factors in `n`. `parent` is the kind of the
-/// parent node of `n`. Returns true if `n` changed.
-fn collect_recursive(n: &mut Node, parent: Option<Kind>, coefficients: Coefficients) -> bool {
+/// The parent of a node in [collect_recursive].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Parent {
+    /// The node is the root node of the expression.
+    Root,
+    /// The node has a parent node. The parent node is part of an
+    /// expression of this kind, or of no associative and commutative kind.
+    Node(Option<Kind>),
+}
+
+/// Combines the like terms and factors in `n`. `parent` is the parent of
+/// `n`. Returns true if `n` changed.
+fn collect_recursive(n: &mut Node, parent: Parent, coefficients: Coefficients) -> bool {
     let kind = kind(n);
     // Combine the subexpressions first. Do not stop at the first change.
     let children_changed = n
         .children_mut()
-        .map(|child| collect_recursive(child, kind, coefficients))
+        .map(|child| collect_recursive(child, Parent::Node(kind), coefficients))
         .fold(false, |changed, child_changed| changed | child_changed);
 
     // Only the root node of a sum or a product combines its terms. A node
@@ -280,11 +292,18 @@ fn collect_recursive(n: &mut Node, parent: Option<Kind>, coefficients: Coefficie
     // A result that is equal to `n` is not a change. For example, `1 / x`
     // becomes `1 / x` again.
     let combined = match kind {
-        Some(_) if kind == parent => None,
+        Some(_) if parent == Parent::Node(kind) => None,
         Some(Kind::Sum) => combine_sum(n, coefficients),
         Some(Kind::Product) => combine_product(n, coefficients),
         None => match n {
-            Node::Embed(embed) => pull_common_terms(embed).or_else(|| pull_common_factors(embed)),
+            // A common term moves out only into a sum. In a product or in
+            // another operation, the term would make a new sum inside the
+            // operation, and the cancellation of terms expands each such
+            // sum again in each pass.
+            Node::Embed(embed) => matches!(parent, Parent::Root | Parent::Node(Some(Kind::Sum)))
+                .then(|| pull_common_terms(embed))
+                .flatten()
+                .or_else(|| pull_common_factors(embed)),
             Node::Binary(b) => combine_embedding_operands(b),
             _ => None,
         },
@@ -306,6 +325,16 @@ pub(super) fn rational(n: &Node) -> Option<BigRational> {
             Some(TyValue::Rational(r)) => Some(r.clone()),
             _ => None,
         },
+    }
+}
+
+/// Returns true if the node is a rational constant or a negated rational
+/// constant. The test is the same as `rational(n).is_some()`, but it does
+/// not copy the value, so it does not allocate memory.
+fn is_rational(n: &Node) -> bool {
+    match n {
+        Node::Unary(u) if u.op == UnaryOp::Negate => is_rational(u.operand()),
+        _ => matches!(n.as_const().map(|c| c.value()), Some(TyValue::Rational(_))),
     }
 }
 
@@ -833,6 +862,16 @@ fn raw_product(factors: impl IntoIterator<Item = (Side, Node)>) -> Node {
 /// for the groups with more than one embedding. `items` is the list of
 /// terms of a sum or factors of a product.
 fn selector_groups<T>(items: &[(T, &Node)]) -> Vec<Vec<usize>> {
+    // Most sums and products have fewer than two embeddings. The test does
+    // not allocate memory.
+    if items
+        .iter()
+        .filter(|(_, n)| n.as_embed().is_some())
+        .nth(1)
+        .is_none()
+    {
+        return Vec::new();
+    }
     items
         .iter()
         .enumerate()
@@ -904,15 +943,29 @@ fn merge_sum_selectors(terms: &[(Sign, &Node)]) -> Option<Node> {
                 .collect::<Option<Vec<_>>>()
                 .map(|values| constant(values.into_iter().fold(BigRational::zero(), add)))
                 .unwrap_or_else(|| {
-                    // The constant terms are last, as in [combine_sum].
+                    // The constant terms add to one constant. It is the last
+                    // term, as in [combine_sum], and the sum subtracts a
+                    // negative constant.
                     let (constants, others): (Vec<_>, Vec<_>) = signed
                         .into_iter()
-                        .partition(|(_, entry)| rational(entry).is_some());
+                        .partition(|(_, entry)| is_rational(entry));
+                    let offset = constants
+                        .into_iter()
+                        .filter_map(|(sign, entry)| {
+                            rational(entry).map(|c| match sign {
+                                Sign::Plus => c,
+                                Sign::Minus => -c,
+                            })
+                        })
+                        .fold(BigRational::zero(), add);
                     build_sum(
                         others
                             .into_iter()
-                            .chain(constants)
-                            .map(|(sign, entry)| (sign == Sign::Minus, entry.clone())),
+                            .map(|(sign, entry)| (sign == Sign::Minus, entry.clone()))
+                            .chain(
+                                (!offset.is_zero())
+                                    .then(|| (offset.is_negative(), constant(offset.abs()))),
+                            ),
                     )
                 })
         });
@@ -959,9 +1012,8 @@ fn merge_product_selectors(factors: &[(Side, &Node)]) -> Option<Node> {
                 .map(constant)
                 .unwrap_or_else(|| {
                     // The constant factors are first, as in [build_product].
-                    let (constants, others): (Vec<_>, Vec<_>) = sided
-                        .into_iter()
-                        .partition(|(_, entry)| rational(entry).is_some());
+                    let (constants, others): (Vec<_>, Vec<_>) =
+                        sided.into_iter().partition(|(_, entry)| is_rational(entry));
                     raw_product(
                         constants
                             .into_iter()
@@ -1003,7 +1055,58 @@ fn combine_embedding_operands(b: &Binary) -> Option<Node> {
 /// embeddings. A subexpression that contains `±` does not move, because
 /// each `±` chooses its sign independently.
 fn can_move_out(n: &Node) -> bool {
-    rational(n).is_none() && !is_bool(n) && !n.has_plus_or_minus()
+    !is_rational(n) && !is_bool(n) && !n.has_plus_or_minus()
+}
+
+/// Returns true if `f` is true for a term of the sum `n`, with its sign.
+/// The terms are the terms of [sum_terms]. The function does not allocate
+/// memory.
+fn any_sum_term<'a>(n: &'a Node, f: &mut dyn FnMut((Sign, &'a Node)) -> bool) -> bool {
+    fn any<'a>(n: &'a Node, sign: Sign, f: &mut dyn FnMut((Sign, &'a Node)) -> bool) -> bool {
+        match n {
+            Node::Binary(b) if b.op == BinaryOp::Add => {
+                any(b.lhs(), sign, f) || any(b.rhs(), sign, f)
+            }
+            Node::Binary(b) if b.op == BinaryOp::Sub => {
+                any(b.lhs(), sign, f) || any(b.rhs(), sign.flip(), f)
+            }
+            Node::Unary(u) if u.op == UnaryOp::Negate => any(u.operand(), sign.flip(), f),
+            _ => f((sign, n)),
+        }
+    }
+    any(n, Sign::Plus, f)
+}
+
+/// Returns true if `f` is true for a factor of the product `n`, with its
+/// side. The factors are the factors of [product_factors]. The function
+/// does not allocate memory.
+fn any_product_factor<'a>(n: &'a Node, f: &mut dyn FnMut((Side, &'a Node)) -> bool) -> bool {
+    fn any<'a>(n: &'a Node, side: Side, f: &mut dyn FnMut((Side, &'a Node)) -> bool) -> bool {
+        match n {
+            Node::Binary(b) if b.op == BinaryOp::Mul => {
+                any(b.lhs(), side, f) || any(b.rhs(), side, f)
+            }
+            Node::Binary(b) if b.op == BinaryOp::Div => {
+                any(b.lhs(), side, f) || any(b.rhs(), side.flip(), f)
+            }
+            _ => f((side, n)),
+        }
+    }
+    any(n, Side::Numerator, f)
+}
+
+/// A test of an item of an entry of an embedding, with its sign or side.
+/// `'f` is the lifetime of the test.
+type ItemTest<'a, 'f, T> = dyn FnMut((T, &'a Node)) -> bool + 'f;
+
+/// The two ways to get the items of an entry of an embedding: a list, and
+/// a test of each item that does not allocate memory.
+struct Items<'a, T> {
+    /// Returns the items of an entry, such as [sum_terms].
+    list: fn(&'a Node) -> Vec<(T, &'a Node)>,
+    /// Returns true if the function is true for an item of an entry, such
+    /// as [any_sum_term].
+    any: for<'f> fn(&'a Node, &'f mut ItemTest<'a, 'f, T>) -> bool,
 }
 
 /// Splits the items of the entries of an embedding into the items that
@@ -1014,9 +1117,28 @@ fn can_move_out(n: &Node) -> bool {
 #[allow(clippy::type_complexity)] // The pair of lists is the result of the split.
 fn split_common<'a, T: Copy + PartialEq>(
     embed: &'a Embed,
-    items: impl Fn(&'a Node) -> Vec<(T, &'a Node)>,
+    items: Items<'a, T>,
 ) -> Option<(Vec<(T, &'a Node)>, Vec<Vec<(T, &'a Node)>>)> {
-    let mut entries = embed.entries.iter().map(items);
+    // [collect_like_terms] tries the split for each embedding in each pass,
+    // and the split makes a list for each entry. Two tests that do not
+    // allocate memory come first. An entry that is a constant has no item
+    // that can move out, and most embeddings that a fit makes have a
+    // constant entry. Then an item of the first entry must be in each
+    // other entry.
+    if embed.entries.iter().any(|e| is_rational(e) || is_bool(e)) {
+        return None;
+    }
+    let (first, others) = embed.entries.split_first()?;
+    let has_common = (items.any)(first, &mut |item| {
+        can_move_out(item.1)
+            && others
+                .iter()
+                .all(|other| (items.any)(other, &mut |o| o == item))
+    });
+    if !has_common {
+        return None;
+    }
+    let mut entries = embed.entries.iter().map(items.list);
     let first = entries.next()?;
     let others: Vec<Vec<(T, &Node)>> = entries.collect();
     let (common, rest, others) = first.into_iter().fold(
@@ -1058,10 +1180,11 @@ fn is_boolean(embed: &Embed) -> bool {
 /// embedding: `a[Yes: t + 1, No: t + 3]` is `t + a[Yes: 1, No: 3]`.
 /// Returns `None` if no term is common.
 fn pull_common_terms(embed: &Embed) -> Option<Node> {
-    if is_boolean(embed) {
-        return None;
-    }
-    let (common, rest) = split_common(embed, sum_terms)?;
+    let items = Items {
+        list: sum_terms,
+        any: any_sum_term,
+    };
+    let (common, rest) = split_common(embed, items).filter(|_| !is_boolean(embed))?;
     let signed = |terms: Vec<(Sign, &Node)>| {
         terms
             .into_iter()
@@ -1081,10 +1204,11 @@ fn pull_common_terms(embed: &Embed) -> Option<Node> {
 /// embedding: `a[Yes: 2t, No: 3t]` is `a[Yes: 2, No: 3] * t`. Returns
 /// `None` if no factor is common.
 fn pull_common_factors(embed: &Embed) -> Option<Node> {
-    if is_boolean(embed) {
-        return None;
-    }
-    let (common, rest) = split_common(embed, product_factors)?;
+    let items = Items {
+        list: product_factors,
+        any: any_product_factor,
+    };
+    let (common, rest) = split_common(embed, items).filter(|_| !is_boolean(embed))?;
     let owned = |factors: Vec<(Side, &Node)>| {
         factors
             .into_iter()
@@ -1107,13 +1231,15 @@ fn combine_sum(n: &Node, coefficients: Coefficients) -> Option<Node> {
     if terms.iter().any(|(_, t)| is_bool(t)) || terms.iter().all(|(_, t)| rational(t).is_some()) {
         return None;
     }
-    // Combine the embeddings with the same selector first, then the
-    // constant embeddings and the constant terms. Then combine the like
-    // terms of the new sum.
-    if let Some(merged) = merge_sum_selectors(&terms) {
+    // Add the constant terms to the constant embeddings first, then combine
+    // the embeddings with the same selector. Then combine the like terms of
+    // the new sum. In the other order, a constant embedding can merge with
+    // an embedding that is not constant, and the constant terms then go to
+    // an embedding with a different selector.
+    if let Some(merged) = merge_embeddings(&terms) {
         return Some(combine_sum(&merged, coefficients).unwrap_or(merged));
     }
-    if let Some(merged) = merge_embeddings(&terms) {
+    if let Some(merged) = merge_sum_selectors(&terms) {
         return Some(combine_sum(&merged, coefficients).unwrap_or(merged));
     }
 
@@ -1181,14 +1307,15 @@ fn combine_product(n: &Node, coefficients: Coefficients) -> Option<Node> {
     {
         return None;
     }
-    // Multiply the embeddings with the same selector first, then multiply
-    // the constant factors into an embedding. Then combine the like factors
-    // of the new product.
-    if let Some(merged) = merge_product_selectors(&factors) {
-        return Some(combine_product(&merged, coefficients).unwrap_or(merged));
-    }
+    // Multiply the constant factors into a constant embedding first, then
+    // multiply the embeddings with the same selector. Then combine the like
+    // factors of the new product. The order is the same as in
+    // [combine_sum].
     if let Some(scaled) = scale_embedding(&factors) {
         return Some(combine_product(&scaled, coefficients).unwrap_or(scaled));
+    }
+    if let Some(merged) = merge_product_selectors(&factors) {
+        return Some(combine_product(&merged, coefficients).unwrap_or(merged));
     }
 
     // The constant factors multiply into one coefficient. A division by the
@@ -1555,6 +1682,17 @@ mod tests {
     }
 
     #[test]
+    fn common_term_moves_out_only_into_a_sum() {
+        collects("x + a[Yes: t + 1, No: t + 3]", "x + (t + a[Yes: 1, No: 3])");
+        let mut negated = Node::try_from("-a[Yes: t + 1, No: t + 3]").unwrap();
+        assert!(collect_like_terms(&mut negated));
+        assert_eq!(negated.to_string(), "-t + a[Yes: -1, No: -3]");
+        unchanged("x * a[Yes: t + 1, No: t + 3]");
+        unchanged("pow(a[Yes: t + 1, No: t + 3], 2)");
+        unchanged("min(a[Yes: t + 1, No: t + 3], x)");
+    }
+
+    #[test]
     fn common_factor_moves_out_of_an_embedding() {
         collects_to("a[Yes: 2t, No: 3t]", yes_no(2, 3) * Node::var("t"));
         collects_to("a[Yes: t, No: 2t]", yes_no(1, 2) * Node::var("t"));
@@ -1574,6 +1712,27 @@ mod tests {
         // Each `±` chooses its sign independently.
         unchanged("a[Yes: (t ± 1) + x, No: (t ± 1) + y]");
         unchanged("a[Yes: x > 1, No: x > 2]");
+    }
+
+    #[test]
+    fn constant_term_goes_to_the_constant_embedding_before_the_selectors_merge() {
+        let collected = |from: &str| {
+            let mut n = Node::try_from(from).unwrap();
+            (0..10).take_while(|_| collect_like_terms(&mut n)).count();
+            n.to_string()
+        };
+        // The offset cancels the large entries of `a`. It does not go to `b`.
+        // The parser gives a negation for `-99`, so the test compares text.
+        assert_eq!(
+            collected(
+                "x - 224700 + 2 * a[Yes: 112350, No: 112300] + a[Yes: y, No: 1] + b[Yes: 1, No: 2]"
+            ),
+            "x + a[Yes: y, No: -99] + b[Yes: 1, No: 2]",
+        );
+        assert_eq!(
+            collected("2 * a[Yes: 1, No: 3] * a[Yes: x, No: 1] * b[Yes: 1, No: 2]"),
+            "a[Yes: 2x, No: 6] * b[Yes: 1, No: 2]",
+        );
     }
 
     #[test]
