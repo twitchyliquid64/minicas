@@ -627,6 +627,67 @@ fn constant_table(n: &Node) -> Option<(&Embed, Vec<BigRational>)> {
     })
 }
 
+/// Returns the embedding if the node is an embedding whose entries are all
+/// numeric constants. The test is the same as `constant_table(n)`, but it
+/// does not copy the values, so it does not allocate memory.
+fn as_constant_table(n: &Node) -> Option<&Embed> {
+    n.as_embed()
+        .filter(|embed| embed.entries.iter().all(is_rational))
+}
+
+/// Returns true if two constant nodes have the same value. Each node must
+/// be a rational constant or a negated rational constant. The function
+/// copies a value only if exactly one of the nodes is negated.
+fn same_rational(a: &Node, b: &Node) -> bool {
+    fn parts(n: &Node) -> Option<(bool, &BigRational)> {
+        match n {
+            Node::Unary(u) if u.op == UnaryOp::Negate => {
+                parts(u.operand()).map(|(negated, r)| (!negated, r))
+            }
+            _ => match n.as_const().map(|c| c.value()) {
+                Some(TyValue::Rational(r)) => Some((false, r)),
+                _ => None,
+            },
+        }
+    }
+    match (parts(a), parts(b)) {
+        (Some((x_negated, x)), Some((y_negated, y))) if x_negated == y_negated => x == y,
+        (Some((_, x)), Some((_, y))) => *x == -y.clone(),
+        _ => false,
+    }
+}
+
+/// Returns true if [merge_embeddings] changes the sum. The sum must have a
+/// constant embedding. Also the sum must have a constant term, subtract a
+/// constant embedding, have a constant embedding with equal entries, or
+/// have two constant embeddings with the same selector. The test does not
+/// allocate memory in most cases, and most sums in each pass do not
+/// change.
+fn merge_embeddings_has_work(terms: &[(Sign, &Node)]) -> bool {
+    let tables = || {
+        terms
+            .iter()
+            .filter_map(|(sign, t)| as_constant_table(t).map(|embed| (*sign, embed)))
+    };
+    let is_uniform = |embed: &Embed| {
+        embed
+            .entries
+            .windows(2)
+            .all(|pair| same_rational(&pair[0], &pair[1]))
+    };
+    let same_selector = |embed: &Embed| {
+        tables()
+            .filter(|(_, other)| other.selector == embed.selector)
+            .nth(1)
+            .is_some()
+    };
+    tables().next().is_some()
+        && (terms.iter().any(|(_, t)| is_rational(t))
+            || tables().any(|(sign, embed)| {
+                sign == Sign::Minus || is_uniform(embed) || same_selector(embed)
+            }))
+}
+
 /// Returns an embedding with the selector of `embed`. Its entries are
 /// constants with the values, in order.
 fn table(embed: &Embed, values: impl IntoIterator<Item = BigRational>) -> Node {
@@ -661,6 +722,9 @@ struct TableTerm<'a> {
 /// embeddings have the same selector, if it subtracts one of the
 /// embeddings, or if the entries of one of the embeddings are equal.
 fn merge_embeddings(terms: &[(Sign, &Node)]) -> Option<Node> {
+    if !merge_embeddings_has_work(terms) {
+        return None;
+    }
     let signed = |sign: Sign, value: BigRational| match sign {
         Sign::Plus => value,
         Sign::Minus => -value,
@@ -771,6 +835,15 @@ fn merge_embeddings(terms: &[(Sign, &Node)]) -> Option<Node> {
 /// factor, if a constant divisor is zero, or if the constant coefficient
 /// is zero.
 fn scale_embedding(factors: &[(Side, &Node)]) -> Option<Node> {
+    // Test for a constant factor and a constant embedding first. The tests
+    // do not copy the values of the constants, so they do not allocate
+    // memory.
+    let has_table = factors
+        .iter()
+        .any(|(side, f)| *side == Side::Numerator && as_constant_table(f).is_some());
+    if !has_table || !factors.iter().any(|(_, f)| is_rational(f)) {
+        return None;
+    }
     let (position, embed, values) =
         factors
             .iter()
