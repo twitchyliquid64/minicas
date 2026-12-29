@@ -93,6 +93,54 @@ mod expansion {
     }
 
     #[test]
+    fn embeddings_with_the_same_selector_combine() {
+        simplifies("s[Yes: x, No: 1] * s[Yes: 2, No: y]", "s[Yes: 2x, No: y]");
+        simplifies(
+            "s[Yes: x, No: 1] + s[Yes: x, No: y] + z",
+            "s[Yes: 2x, No: y + 1] + z",
+        );
+        simplifies(
+            "pow(s[Yes: x, No: 2], s[Yes: 2, No: 3])",
+            "s[Yes: pow(x, 2), No: pow(2, 3)]",
+        );
+        simplifies("s[Yes: x, No: 1] - s[Yes: x, No: 1]", "0");
+        simplifies(
+            "s[Yes: x, No: 1] > s[Yes: 2, No: y]",
+            "s[Yes: x, No: 1] > s[Yes: 2, No: y]",
+        );
+    }
+
+    #[test]
+    fn common_subexpression_moves_out_of_an_embedding() {
+        simplifies("s[Yes: t + 1, No: t + 3]", "t + s[Yes: 1, No: 3]");
+        simplifies("s[Yes: 2t, No: 3t]", "s[Yes: 2, No: 3] * t");
+        simplifies("2 + s[Yes: t + 1, No: t + 3]", "t + s[Yes: 3, No: 5]");
+        simplifies(
+            "s[Yes: 2t + 2, No: 3t + 2] + s[Yes: x, No: y]",
+            "s[Yes: 2t + 2 + x, No: 3t + 2 + y]",
+        );
+    }
+
+    #[test]
+    fn simplify_reaches_a_fixed_point_with_embeddings() {
+        for source in [
+            "2 + s[Yes: t + 1, No: t + 3]",
+            "s[Yes: 2t, No: 3t] * s[Yes: x, No: y] + 1",
+            "s[Yes: t + 1, No: t + 3] - s[Yes: 1, No: t] + 3 * s[Yes: t, No: 2]",
+            "pow(s[Yes: t + 1, No: t], 2) * s[Yes: 2, No: 3] - s[Yes: 1, No: 0]",
+        ] {
+            let mut once = Node::try_from(source).unwrap();
+            crate::simplify(&mut once).unwrap();
+            let mut twice = once.clone();
+            crate::simplify(&mut twice).unwrap();
+            assert_eq!(
+                once, twice,
+                "`{source}` simplifies to `{once}`, then to `{twice}`"
+            );
+        }
+    }
+
+    #[test]
     fn constants_combine_with_a_constant_embedding() {
         simplifies(
             "x - 5 + 2 * s[Yes: 3, No: 4] + y",
