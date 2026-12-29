@@ -93,6 +93,16 @@ mod expansion {
     }
 
     #[test]
+    fn constants_combine_with_a_constant_embedding() {
+        simplifies(
+            "x - 5 + 2 * s[Yes: 3, No: 4] + y",
+            "x + s[Yes: 1, No: 3] + y",
+        );
+        simplifies("s[Yes: 1, No: 2] + s[Yes: 2, No: 1] + x", "x + 3");
+        simplifies("s[Yes: x, No: 2] + 1", "s[Yes: x, No: 2] + 1");
+    }
+
+    #[test]
     fn operand_with_plus_or_minus_is_not_copied() {
         // Each copy of `a ± b` chooses its sign independently, so a result
         // with two copies has more values.

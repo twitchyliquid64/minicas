@@ -6,9 +6,13 @@
 //! in `x + y + x`. This module flattens a sum or a product into a list of
 //! operands, combines the operands that are alike, and builds the result
 //! again.
+//!
+//! An embedding whose entries are all numeric constants is a table of
+//! constants. A constant coefficient of the table multiplies into the
+//! entries, and a constant term in the same sum adds to the entries.
 
 use crate::TyValue;
-use crate::ast::{Binary, BinaryOp, Node, Unary, UnaryOp};
+use crate::ast::{Binary, BinaryOp, Embed, Node, Unary, UnaryOp};
 use num::{BigInt, BigRational, Integer, One, Signed, ToPrimitive, Zero};
 
 /// The sign of a term in a sum.
@@ -139,7 +143,20 @@ pub fn product_factors(n: &Node) -> Vec<(Side, &Node)> {
 /// `x * pow(y, 2)`. The constant coefficients of a product reduce to a
 /// fraction in lowest terms: `(6x) / 4` is `(3 * x) / 2`.
 ///
-/// A sum changes only if it has fewer terms after the combination. A product
+/// An embedding whose entries are all numeric constants takes the constants
+/// around it. In a product, the constant factors multiply into the entries:
+/// `2 * a[Yes: 1, No: 3]` is `a[Yes: 2, No: 6]`. In a sum, the constant
+/// terms add to the entries of the first such embedding, and the embeddings
+/// with the same selector add entry by entry: `a[Yes: 1, No: 3] - 1 +
+/// a[Yes: 0, No: 2]` is `a[Yes: 0, No: 4]`. The sum subtracts no such
+/// embedding: `x - a[Yes: 1, No: 3]` is `x + a[Yes: -1, No: -3]`. An
+/// embedding whose entries are equal after the addition is a constant
+/// term: `x + a[Yes: 1, No: 3] + a[Yes: 2, No: 0]` is `x + 3`. The
+/// embedding must be in the numerator of the product. An embedding with an
+/// entry that is not a constant does not change.
+///
+/// Apart from these embeddings, a sum changes only if it has fewer terms
+/// after the combination. A product
 /// changes only if it has fewer factors, or if its constant coefficients
 /// change. A sum or a product with only constants does not change, because
 /// that is constant folding. A term that contains `±` does not combine,
@@ -545,12 +562,219 @@ impl<'a> Term<'a> {
     }
 }
 
+/// Returns the embedding and the values of its entries, if the node is an
+/// embedding whose entries are all numeric constants.
+fn constant_table(n: &Node) -> Option<(&Embed, Vec<BigRational>)> {
+    n.as_embed().and_then(|embed| {
+        embed
+            .entries
+            .iter()
+            .map(rational)
+            .collect::<Option<Vec<_>>>()
+            .map(|values| (embed, values))
+    })
+}
+
+/// Returns an embedding with the selector of `embed`. Its entries are
+/// constants with the values, in order.
+fn table(embed: &Embed, values: impl IntoIterator<Item = BigRational>) -> Node {
+    Embed {
+        selector: embed.selector.clone(),
+        entries: values.into_iter().map(constant).collect(),
+    }
+    .into()
+}
+
+/// A term of a sum that is an embedding whose entries are all numeric
+/// constants.
+struct TableTerm<'a> {
+    /// The position of the term in the sum.
+    position: usize,
+    embed: &'a Embed,
+    /// The values of the entries, with the sign of the term applied.
+    values: Vec<BigRational>,
+}
+
+/// Adds the constant terms of a sum and the embeddings with the same
+/// selector into one embedding for each selector. Only an embedding whose
+/// entries are all numeric constants takes part. The first such embedding
+/// in the sum takes the constant terms. The other terms keep their order
+/// and their signs.
+///
+/// An embedding whose entries are equal after the addition is a constant
+/// term. With no other embedding, the constant is the last term of the sum.
+///
+/// Returns `None` if the sum has no such embedding, or if the sum does not
+/// change. The sum changes if it has a constant term, if two of the
+/// embeddings have the same selector, if it subtracts one of the
+/// embeddings, or if the entries of one of the embeddings are equal.
+fn merge_embeddings(terms: &[(Sign, &Node)]) -> Option<Node> {
+    let signed = |sign: Sign, value: BigRational| match sign {
+        Sign::Plus => value,
+        Sign::Minus => -value,
+    };
+    let tables: Vec<TableTerm> = terms
+        .iter()
+        .enumerate()
+        .filter_map(|(position, (sign, t))| {
+            constant_table(t).map(|(embed, values)| TableTerm {
+                position,
+                embed,
+                values: values.into_iter().map(|v| signed(*sign, v)).collect(),
+            })
+        })
+        .collect();
+    if tables.is_empty() {
+        return None;
+    }
+    let constants: Vec<BigRational> = terms
+        .iter()
+        .filter_map(|(sign, t)| rational(t).map(|c| signed(*sign, c)))
+        .collect();
+    let table_positions: Vec<usize> = tables.iter().map(|t| t.position).collect();
+    let is_subtracted = table_positions
+        .iter()
+        .any(|position| terms[*position].0 == Sign::Minus);
+
+    // Add the entries of the embeddings with the same selector. The
+    // selectors are equal, so the enumeration types are equal, and the
+    // embeddings have the same number of entries.
+    let merged = tables
+        .into_iter()
+        .fold(Vec::<TableTerm>::new(), |mut merged, term| {
+            match merged
+                .iter_mut()
+                .find(|m| m.embed.selector == term.embed.selector)
+            {
+                Some(m) => {
+                    m.values = std::mem::take(&mut m.values)
+                        .into_iter()
+                        .zip(term.values)
+                        .map(|(a, b)| add(a, b))
+                        .collect();
+                }
+                None => merged.push(term),
+            }
+            merged
+        });
+    // An embedding with equal entries has the value of that entry for each
+    // variant, so it is a constant term.
+    let is_uniform = |m: &TableTerm| m.values.windows(2).all(|pair| pair[0] == pair[1]);
+    let (uniform, mut merged): (Vec<TableTerm>, Vec<TableTerm>) =
+        merged.into_iter().partition(is_uniform);
+    if constants.is_empty()
+        && uniform.is_empty()
+        && merged.len() == table_positions.len()
+        && !is_subtracted
+    {
+        return None;
+    }
+
+    let offset = constants
+        .into_iter()
+        .chain(
+            uniform
+                .into_iter()
+                .filter_map(|m| m.values.into_iter().next()),
+        )
+        .fold(BigRational::zero(), add);
+    // The first embedding takes the constant. With no embedding, the
+    // constant is the last term of the sum.
+    let constant_term = match merged.first_mut() {
+        Some(first) => {
+            first.values = std::mem::take(&mut first.values)
+                .into_iter()
+                .map(|v| add(v, offset.clone()))
+                .collect();
+            None
+        }
+        None => Some((offset.is_negative(), constant(offset.abs()))),
+    };
+
+    let rebuilt = terms
+        .iter()
+        .enumerate()
+        .filter_map(|(position, (sign, t))| {
+            if rational(t).is_some() {
+                None
+            } else if table_positions.contains(&position) {
+                merged
+                    .iter()
+                    .find(|m| m.position == position)
+                    .map(|m| (false, table(m.embed, m.values.iter().cloned())))
+            } else {
+                Some((*sign == Sign::Minus, (*t).clone()))
+            }
+        })
+        .chain(constant_term);
+    Some(build_sum(rebuilt))
+}
+
+/// Multiplies the constant factors of a product into the entries of an
+/// embedding whose entries are all numeric constants. The embedding is the
+/// first such factor in the numerator of the product. The other factors
+/// that are not constants stay.
+///
+/// Returns `None` if the product has no such embedding or no constant
+/// factor, if a constant divisor is zero, or if the constant coefficient
+/// is zero.
+fn scale_embedding(factors: &[(Side, &Node)]) -> Option<Node> {
+    let (position, embed, values) =
+        factors
+            .iter()
+            .enumerate()
+            .find_map(|(position, (side, f))| {
+                (*side == Side::Numerator)
+                    .then(|| constant_table(f))
+                    .flatten()
+                    .map(|(embed, values)| (position, embed, values))
+            })?;
+    let constants: Vec<(Side, BigRational)> = factors
+        .iter()
+        .filter_map(|(side, f)| rational(f).map(|c| (*side, c)))
+        .collect();
+    if constants.is_empty() {
+        return None;
+    }
+    let coefficient = constant_product(constants).filter(|c| !c.is_zero())?;
+    let scaled = table(
+        embed,
+        values.into_iter().map(|v| multiply(coefficient.clone(), v)),
+    );
+    let exponent = |side: Side| match side {
+        Side::Numerator => BigInt::one(),
+        Side::Denominator => -BigInt::one(),
+    };
+    let powers = factors
+        .iter()
+        .enumerate()
+        .filter(|(_, (_, f))| rational(f).is_none())
+        .map(|(i, (side, f))| {
+            if i == position {
+                (scaled.clone(), BigInt::one())
+            } else {
+                ((*f).clone(), exponent(*side))
+            }
+        })
+        .collect();
+    Some(build_product(
+        &BigRational::one(),
+        powers,
+        Coefficients::Split,
+    ))
+}
+
 /// Returns the sum with its like terms combined, or `None` if the sum does
 /// not change.
 fn combine_sum(n: &Node, coefficients: Coefficients) -> Option<Node> {
     let terms = sum_terms(n);
     if terms.iter().any(|(_, t)| is_bool(t)) || terms.iter().all(|(_, t)| rational(t).is_some()) {
         return None;
+    }
+    // Combine the embeddings and the constant terms first. Then combine the
+    // like terms of the new sum.
+    if let Some(merged) = merge_embeddings(&terms) {
+        return Some(combine_sum(&merged, coefficients).unwrap_or(merged));
     }
 
     // Add the coefficients of the terms with the same factors.
@@ -616,6 +840,11 @@ fn combine_product(n: &Node, coefficients: Coefficients) -> Option<Node> {
     if factors.iter().any(|(_, f)| is_bool(f)) || factors.iter().all(|(_, f)| rational(f).is_some())
     {
         return None;
+    }
+    // Multiply the constant factors into an embedding first. Then combine
+    // the like factors of the new product.
+    if let Some(scaled) = scale_embedding(&factors) {
+        return Some(combine_product(&scaled, coefficients).unwrap_or(scaled));
     }
 
     // The constant factors multiply into one coefficient. A division by the
@@ -828,6 +1057,84 @@ mod tests {
     fn inner_sums_and_products_combine() {
         collects("pow(x + x, 2)", "pow(2x, 2)");
         collects("(x * x) + y + (x * x)", "2 * pow(x, 2) + y");
+    }
+
+    /// Returns an embedding with the selector `a` and the two constant
+    /// entries.
+    fn yes_no(yes: i64, no: i64) -> Node {
+        let ty = crate::EnumTy::new(["Yes", "No"]).unwrap();
+        Embed::new("a", ty, [yes.into(), no.into()]).unwrap().into()
+    }
+
+    /// Checks that [collect_like_terms] changes `from` to `to`.
+    #[track_caller]
+    fn collects_to(from: &str, to: Node) {
+        let mut n = Node::try_from(from).unwrap();
+        assert!(collect_like_terms(&mut n), "`{from}` did not change");
+        assert_eq!(n, to, "`{from}` became `{n}`");
+    }
+
+    #[test]
+    fn constant_factors_multiply_into_a_constant_embedding() {
+        collects_to("2 * a[Yes: 1, No: 3]", yes_no(2, 6));
+        collects_to("a[Yes: 2, No: 6] / 2", yes_no(1, 3));
+        collects_to("a[Yes: 1, No: 3] * x * 2", yes_no(2, 6) * Node::var("x"));
+        collects_to(
+            "(2x) / y * a[Yes: 1, No: 3]",
+            Binary::div(Node::var("x") * yes_no(2, 6), Node::var("y")).into(),
+        );
+    }
+
+    #[test]
+    fn constant_terms_add_to_a_constant_embedding() {
+        collects_to("a[Yes: 1, No: 3] + 1", yes_no(2, 4));
+        collects_to("5 - a[Yes: 1, No: 3]", yes_no(4, 2));
+        collects_to(
+            "x - 1 + a[Yes: 1, No: 3] + 3",
+            Node::var("x") + yes_no(3, 5),
+        );
+        collects_to("-a[Yes: 1, No: 3]", yes_no(-1, -3));
+        collects_to("x - a[Yes: 1, No: 3]", Node::var("x") + yes_no(-1, -3));
+    }
+
+    #[test]
+    fn large_offsets_of_an_embedding_cancel() {
+        collects_to(
+            "3x - 224700 + 2 * a[Yes: 112350, No: 112300] + y",
+            Node::from(3) * Node::var("x") + yes_no(0, -100) + Node::var("y"),
+        );
+    }
+
+    #[test]
+    fn constant_embeddings_with_the_same_selector_add() {
+        collects_to("a[Yes: 1, No: 3] + a[Yes: 4, No: 5]", yes_no(5, 8));
+        collects_to("a[Yes: 1, No: 3] - 2 * a[Yes: 4, No: 6]", yes_no(-7, -9));
+        collects_to(
+            "a[Yes: 1, No: 3] + b[Yes: 1, No: 2] + 1 + a[Yes: 1, No: 1]",
+            yes_no(3, 5) + Node::try_from("b[Yes: 1, No: 2]").unwrap(),
+        );
+    }
+
+    #[test]
+    fn embedding_with_equal_entries_is_a_constant_term() {
+        collects("x + a[Yes: 1, No: 3] + a[Yes: 2, No: 0]", "x + 3");
+        collects("a[Yes: 1, No: 3] - a[Yes: 3, No: 5] + x", "x - 2");
+        collects(
+            "a[Yes: 2, No: 2] + x + b[Yes: 1, No: 2]",
+            "x + b[Yes: 3, No: 4]",
+        );
+        collects("a[Yes: 1, No: 3] - a[Yes: 1, No: 3] + x", "x");
+    }
+
+    #[test]
+    fn embedding_that_takes_no_constant_does_not_change() {
+        unchanged("a[Yes: 1, No: 3] + x");
+        unchanged("a[Yes: 1, No: 3] * x");
+        unchanged("a[Yes: 1, No: 3] + b[Yes: 1, No: 2]");
+        unchanged("a[Yes: x, No: 3] + 1");
+        unchanged("2 * a[Yes: x, No: 3]");
+        unchanged("2 / a[Yes: 1, No: 3]");
+        unchanged("a[Yes: true, No: false]");
     }
 
     #[test]
